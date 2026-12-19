@@ -1,0 +1,172 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "01",
+  "spec_name": "server_team_and_sign_in",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Start the server and bootstrap the team",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Create the Go module github.com/agent-fox-dev/outpost (go 1.27) requiring github.com/txsvc/apikit v0.6.0",
+        "Add the start behaviours to cmd/outpost/serve_test.go, building the binary once in TestMain and running it against temporary XDG configuration and data directories, and confirm they fail",
+        "Add the `outpost` command tree on apikit.RootCommand() with a `serve` subcommand taking --admin-email and --team-name, each falling back to OUTPOST_ADMIN_EMAIL and OUTPOST_TEAM_NAME, the team name defaulting to `team`",
+        "In internal/server, load the configuration with apikit.LoadConfig before touching the data directory; on its error return it unchanged so that serve prints it to stderr and exits 1",
+        "Force the API mount point to /api/v1 whatever config.toml says, then open the database with apikit.OpenDatabase",
+        "When the database has never been bootstrapped and no admin email was given, stop with an error naming --admin-email (apikit's Bootstrap does nothing in that case, so Outpost checks it itself) and exit 1 without serving",
+        "Run apikit.Bootstrap; on ErrBootstrapComplete read the token from the admin_token file in apikit.ConfigDir(), print it alone on one stdout line, delete the file, and go on starting instead of exiting",
+        "Keep Outpost's own tables in apikit's SQLite database, created at start when missing, beginning with the record of the team's organization id",
+        "On a start with no team recorded, create the team as one apikit organization with the configured name and record it in the same transaction; on every later start use the recorded one",
+        "Create the apikit server with a readiness check that pings the database, mount apikit's handlers, and start serving; SIGTERM shuts it down through apikit"
+      ],
+      "touches": [
+        "go.mod",
+        "go.sum",
+        "cmd/outpost/main.go",
+        "cmd/outpost/serve.go",
+        "cmd/outpost/serve_test.go",
+        "internal/server/server.go",
+        "internal/server/server_test.go",
+        "internal/store/schema.go",
+        "internal/team/store.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Sign members in and gate the team's endpoints on membership",
+      "criteria": [
+        "REQ-2",
+        "REQ-4.1"
+      ],
+      "steps": [
+        "Add a test helper serving a fake OAuth provider over httptest that apikit's `github` provider type can be pointed at through its authorize, token and userinfo URLs, returning an email the test chooses",
+        "Add the sign-in and team-read behaviours to internal/server/signin_test.go and internal/team/members_test.go and confirm they fail",
+        "Answer POST /api/v1/auth/callback naming a provider absent from the configuration with 404 \"unknown provider: <name>\" in apikit's envelope before apikit's handler runs, through middleware on the server's Echo instance that reads the provider name and restores the request body for apikit",
+        "Register an after-user-create hook that adds a new user apikit gave the role admin (the bootstrap admin email's first sign-in) to the team's organization in the same transaction",
+        "Add the membership check for every team endpoint: the admin token passes, a user in the team's organization passes, any other signed-in user gets 403 \"not a member of the team\"; apikit's /user, /user/keys and /user/tokens routes and the invite accept route stay outside it",
+        "Serve GET /api/v1/team behind the membership check, requiring the `team:read` scope of a PAT through apikit.RequirePermission, answering the team's name and its members with id, username, email and role in join order, role `admin` for apikit's admin and `member` for apikit's user"
+      ],
+      "touches": [
+        "internal/server/signin.go",
+        "internal/server/signin_test.go",
+        "internal/server/server.go",
+        "internal/team/members.go",
+        "internal/team/members_test.go",
+        "internal/team/store.go",
+        "internal/testutil/fakeoauth.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Create, list, revoke and accept invites",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the invite behaviours to internal/team/invites_test.go and confirm they fail",
+        "Add the Admin check used by every Admin endpoint: the admin token, the API key of a user whose apikit role is admin, or a PAT carrying `team:admin` whose user is an admin; anything else is 403",
+        "Add the invites table: id, role, the SHA-256 hash of the token, expires_at, created_by, revoked_at, used_at, used_by",
+        "Serve POST /api/v1/team/invites: validate role (member or admin, default member) and expires_days (whole number 1 to 30, default 7), answering 400 naming the field; generate a random token, store its hash, answer 201 with id, role, expires_at, token and url `<external_url>/join/<token>`",
+        "Serve GET /api/v1/team/invites listing pending invites (not used, not revoked, not expired) without token or url, and DELETE /api/v1/team/invites/{id} answering 204 for a pending invite and 404 for an unknown id",
+        "Serve POST /api/v1/invites/{token}/accept to any signed-in user: 404 for an unknown token, 410 \"invite expired\", \"invite revoked\" or \"invite already used\", 409 \"already a member of the team\" for a member with the invite left pending",
+        "Accept inside one transaction whose conditional update marks the invite used only while it is still unused, then adds the user to the team's organization and sets their apikit role from the invite's role, so that of concurrent accepts exactly one wins and the others answer 410"
+      ],
+      "touches": [
+        "internal/team/invites.go",
+        "internal/team/invites_test.go",
+        "internal/team/admin.go",
+        "internal/team/store.go",
+        "internal/store/schema.go",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Change members' roles and remove members, keeping the last Admin",
+      "criteria": [
+        "REQ-4.2",
+        "REQ-4.3",
+        "REQ-4.4",
+        "REQ-4.5",
+        "REQ-4.6",
+        "REQ-4.7"
+      ],
+      "steps": [
+        "Add the role, removal, authorization and last-Admin behaviours to internal/team/members_test.go, the concurrent property among them, and confirm they fail",
+        "Serve PATCH /api/v1/team/members/{id} behind the Admin check: 400 naming `role` unless it is admin or member, 404 unless the id is a member of the team, otherwise set the apikit role (admin or user) and answer 200 with the member",
+        "Serve DELETE /api/v1/team/members/{id} behind the Admin check: 404 unless the id is a member; otherwise, in one transaction, remove them from the team's organization and set revoked_at on every API key and PAT they hold, keeping their user row, and answer 204",
+        "Guard both against losing the last Admin inside the same transaction as the change, with a conditional statement that counts the team's active admins, so that concurrent requests cannot both pass; refuse with 409 \"cannot remove the last admin\"",
+        "Confirm the Admin check refuses a Member's API key, an Admin's PAT without `team:admin` and a non-Admin's PAT with it on all five Admin endpoints, invites included"
+      ],
+      "touches": [
+        "internal/team/members.go",
+        "internal/team/members_test.go",
+        "internal/team/admin.go",
+        "internal/team/store.go",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Register Outpost's scopes and serve the OpenAPI document",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the scope, credential and document behaviours to internal/server/scopes_test.go and internal/server/openapi_test.go and confirm they fail",
+        "Register Outpost's scopes with apikit through MountHandlers: tasks:read, tasks:drive, items:read, items:write, decisions:answer, workspaces:admin, team:admin, team:read",
+        "Require `team:admin` of a PAT on the invite and member management endpoints and `team:read` on GET /api/v1/team, answering apikit's 403 \"insufficient permissions\"",
+        "Confirm every Outpost route except the document sits behind apikit's auth middleware so that a missing, malformed, revoked or expired credential answers 401 in the envelope",
+        "Write api/openapi.yaml as an OpenAPI 3.1 document describing every route served under /api/v1, apikit's own included, with their request and response bodies and the error envelope; embed it with go:embed in package api",
+        "Serve the embedded document at GET /api/v1/openapi.yaml with Content-Type application/yaml, registered on the API group before MountHandlers so it needs no credential",
+        "Compare the server's registered routes under /api/v1 with the document's operations in both directions in a test that builds the server as `outpost serve` does"
+      ],
+      "touches": [
+        "internal/server/scopes.go",
+        "internal/server/scopes_test.go",
+        "internal/server/openapi.go",
+        "internal/server/openapi_test.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "api/openapi.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the team CLI commands and the docker compose install",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the command behaviours to internal/cli/team_test.go and confirm they fail",
+        "Add apikit's login, user, keys and tokens commands to the `outpost` command tree",
+        "Add `outpost team show`, `outpost team invites create [--role] [--expires-days]`, `outpost team invites list`, `outpost team invites revoke <id>`, `outpost invites accept <token>`, `outpost team members set-role <id> <role>` and `outpost team members remove <id>`, each calling its endpoint through apikit.CLIClientFromCmd",
+        "Print the response body as JSON through apikit.CLIPrintResult when --json is set, and otherwise a one-line-per-item summary naming the team, invite or member",
+        "Report an API error through apikit.CLIHandleError and exit with apikit.CLIExitCode, so an API error exits 1 with the API's message and an unreachable server exits 2 with a message holding the endpoint URL",
+        "Add a Dockerfile that builds the binary with CGO disabled and runs `outpost serve` as a non-root user, with XDG_CONFIG_HOME and XDG_DATA_HOME on /data",
+        "Add compose.yaml at the repository root building that image, mounting a named volume on /data, publishing 8080 and passing OUTPOST_ADMIN_EMAIL and OUTPOST_TEAM_NAME from the environment, with restart: unless-stopped",
+        "Add test/compose/compose_test.go behind the `docker` build tag, running the install, restart and token checks against a uniquely named compose project and removing its volume at the end"
+      ],
+      "touches": [
+        "internal/cli/team.go",
+        "internal/cli/team_test.go",
+        "cmd/outpost/main.go",
+        "Dockerfile",
+        ".dockerignore",
+        "compose.yaml",
+        "test/compose/compose_test.go"
+      ],
+      "done_when": [
+        "`go test -tags docker ./test/compose/... -count=1` passes on a host with Docker"
+      ]
+    }
+  ]
+}
