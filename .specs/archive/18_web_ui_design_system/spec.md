@@ -4,12 +4,14 @@
 
 - **Spec:** `18_web_ui_design_system` (id `18`, name `web_ui_design_system`)
 - **Title:** Web UI on the design system
-- **Status:** active
+- **Status:** superseded
 - **Schema version:** 3
 - **Created:** 2026-12-19T19:18:48Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md
 - **Supersedes:** `16`
 - **Intent hash:** `93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d`
+
+> **DEPRECATED:** This specification has been superseded by spec 19. Refer to the replacement specification for current requirements.
 
 
 # Web UI on the design system
