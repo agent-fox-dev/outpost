@@ -32,7 +32,7 @@ import (
 const AdminEmail = "admin@example.com"
 
 // TeamName is the name of every test server's team.
-const TeamName = "acme"
+const TeamName = "team"
 
 // ExternalURL is the external_url every test server is configured with.
 const ExternalURL = "http://outpost.test"
@@ -55,6 +55,10 @@ type Server struct {
 
 	t   testing.TB
 	srv *server.Server
+
+	mu       sync.Mutex
+	adminKey string
+	adminID  string
 }
 
 type config struct {
@@ -283,6 +287,70 @@ func (s *Server) CreatePAT(t testing.TB, apiKey string, scopes ...string) string
 		t.Fatalf("creating a PAT: no token in %s", r.Body)
 	}
 	return a.Token
+}
+
+// AdminKey signs the bootstrap admin in once and returns their user id and
+// API key; they are the team's first Admin. Later calls return the same key
+// (signing in again would revoke it).
+func (s *Server) AdminKey(t testing.TB) (userID, apiKey string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.adminKey == "" {
+		s.adminID, s.adminKey = s.SignIn(t, "admin", AdminEmail)
+	}
+	return s.adminID, s.adminKey
+}
+
+// Invite is a created invite.
+type Invite struct {
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	ExpiresAt string `json:"expires_at"`
+	Token     string `json:"token"`
+	URL       string `json:"url"`
+}
+
+// CreateInvite creates an invite with the role through the credential.
+func (s *Server) CreateInvite(t testing.TB, credential, role string) Invite {
+	t.Helper()
+	r := s.Do(t, http.MethodPost, "/api/v1/team/invites", credential, map[string]any{"role": role})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("creating a %s invite: status %d: %s", role, r.Status, r.Body)
+	}
+	var inv Invite
+	r.JSON(t, &inv)
+	return inv
+}
+
+// Accept accepts the invite token with the API key and returns the answer.
+func (s *Server) Accept(t testing.TB, apiKey, token string) *Response {
+	t.Helper()
+	return s.Do(t, http.MethodPost, "/api/v1/invites/"+token+"/accept", apiKey, nil)
+}
+
+// MakeMember signs a person in with login and <login>@example.com and has
+// them accept a member invite the admin token created.
+func (s *Server) MakeMember(t testing.TB, login string) (userID, apiKey string) {
+	t.Helper()
+	return s.join(t, login, "member")
+}
+
+// MakeAdmin signs a person in and has them accept an admin invite the admin
+// token created.
+func (s *Server) MakeAdmin(t testing.TB, login string) (userID, apiKey string) {
+	t.Helper()
+	return s.join(t, login, "admin")
+}
+
+func (s *Server) join(t testing.TB, login, role string) (string, string) {
+	t.Helper()
+	id, key := s.SignIn(t, login, login+"@example.com")
+	inv := s.CreateInvite(t, s.AdminToken, role)
+	if r := s.Accept(t, key, inv.Token); r.Status != http.StatusOK {
+		t.Fatalf("%s accepting a %s invite: status %d: %s", login, role, r.Status, r.Body)
+	}
+	return id, key
 }
 
 // ClosedPortURL returns an http URL on the loopback interface where nothing

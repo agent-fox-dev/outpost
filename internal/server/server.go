@@ -136,6 +136,8 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	// credential check; the team's endpoints sit behind membership as well.
 	teamGroup := api.APIGroup().Group("/team", team.RequireMember(db.SqlDB, teamID))
 	teamGroup.GET("", team.GetTeam(db.SqlDB, teamID))
+	invites := &team.Invites{DB: db, TeamID: teamID, ExternalURL: cfg.Server.ExternalURL}
+	invites.Register(teamGroup, api.APIGroup())
 
 	return &Server{api: api, db: db, teamID: teamID}, nil
 }

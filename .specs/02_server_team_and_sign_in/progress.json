@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "server_team_and_sign_in",
   "schema_version": 3,
-  "updated_at": "2026-12-19T13:07:26Z",
+  "updated_at": "2026-12-19T13:10:17Z",
   "activation": {
     "profile": "full",
     "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
@@ -262,7 +262,239 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/team:TestCreateInvite_StoresAndReturnsTokenOnce",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/team:TestCreateInvite_RejectsBadFields",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/team:TestAcceptInvite_JoinsWithRole",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/team:TestAcceptInvite_RefusesUnusableInvites",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/team:TestAcceptInvite_RefusesExistingMember",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/team:TestRevokeInvite",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "tests": [
+            {
+              "test": "./internal/team:TestAcceptInvite_ConcurrentAcceptsAdmitOne",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.8",
+          "tests": [
+            {
+              "test": "./internal/team:TestAcceptInvite_RefusesAdminToken",
+              "failed": {
+                "at": "2026-12-19T13:09:25Z",
+                "tree": "06770c4ee31ece0b4750e42d2079618f712738bd",
+                "commit": "3b29c67bfbbea6b8711e8fc95b1d3cd712471ac3",
+                "patch": "3297695cf80e1700552feeb749ea40245b9b21085c9f7723a640c922caaacfbf"
+              },
+              "passed": {
+                "at": "2026-12-19T13:10:16Z",
+                "tree": "70efd46fff1fd0fa07f2a20077523e6febff1c40"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/invites_test.go",
+              "red": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "go.mod",
+          "sha256": "b10408b75d79b5790133537702a5958b00003a4295ac0050461223b147a89098"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "b4260798f675e7cff2fd9669d147813c64fed8d54f460178fe620d981f75d37f"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "f7fdd92f78d70f09ebaeb9a1b5cb1ce4036928abb5af7f6170c43d0e34a682d6"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "0cb680cd0d3a1264da9c914628a7ed49f27a81de5474780a0eeb2fa8b7851146"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "7c4bfce42ab29d8a758ce5f736a56c2a5e62a83dc0b9c1265454f429408025b6"
+        },
+        {
+          "path": "internal/team/admin.go",
+          "absent": true
+        },
+        {
+          "path": "internal/team/invites.go",
+          "absent": true
+        },
+        {
+          "path": "internal/team/invites_test.go",
+          "sha256": "b41725875196828b976c4d1c8c47face4004055665d196870e30080a5f4671f0"
+        },
+        {
+          "path": "internal/team/store.go",
+          "sha256": "6a3cec982356534c9128e2472881dec2e5fdef4314fa0eecb83a40f059335478"
+        }
+      ]
     },
     {
       "id": 4,

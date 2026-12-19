@@ -16,6 +16,19 @@ var schema = []string{
 	id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
 	org_id TEXT NOT NULL REFERENCES orgs(id)
 )`,
+	// outpost_invites holds the team's invites. Only the hash of an invite's
+	// token is kept: token_hash is its lowercase hex SHA-256. created_by is
+	// NULL when the admin token created the invite.
+	`CREATE TABLE IF NOT EXISTS outpost_invites (
+	id TEXT NOT NULL PRIMARY KEY,
+	role TEXT NOT NULL CHECK (role IN ('member', 'admin')),
+	token_hash TEXT NOT NULL UNIQUE,
+	expires_at TEXT NOT NULL,
+	created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+	revoked_at TEXT,
+	used_at TEXT,
+	used_by TEXT REFERENCES users(id) ON DELETE SET NULL
+)`,
 }
 
 // Migrate creates every Outpost table that does not exist yet.
