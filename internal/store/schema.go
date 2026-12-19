@@ -53,7 +53,8 @@ var schema = []string{
 	// owner_id ''). owner_id is never NULL, so the unique key holds for team
 	// rows too. sealed is the value sealed by the vault, never the value
 	// itself. id is a UUID v4; updated_at is RFC 3339 UTC with milliseconds.
-	// updated_by is NULL when the admin token wrote the row.
+	// updated_by is NULL when the admin token wrote the row. The column
+	// workspaces is added by columns below.
 	`CREATE TABLE IF NOT EXISTS outpost_secrets (
 	id TEXT NOT NULL PRIMARY KEY,
 	scope TEXT NOT NULL CHECK (scope IN ('member', 'team')),
@@ -83,13 +84,80 @@ var schema = []string{
 )`,
 	// The pruner removes entries by their time.
 	`CREATE INDEX IF NOT EXISTS outpost_audit_at ON outpost_audit (at)`,
+	// outpost_workspaces holds the registered workspaces: the repositories
+	// on their hubs that agent work happens in. name is unique. hub_url is
+	// '' for a plain Git workspace; credential_user is '' except on plain
+	// Git. credential is the hub's token sealed by the vault, never the
+	// token itself, and NULL when the workspace has none. items_allowed,
+	// weak_policy and paused are 0 or 1. models is a JSON object mapping a
+	// role to its {model, provider}. id is a UUID v4; created_at is RFC
+	// 3339 UTC with milliseconds. created_by is NULL when the admin token
+	// registered the workspace. hub_rules is a JSON array of the path rules
+	// of the hub's own policy, as the workspace lists them, stored whenever
+	// the policy is read so that reading the workspace does not call the
+	// hub.
+	`CREATE TABLE IF NOT EXISTS outpost_workspaces (
+	id TEXT NOT NULL PRIMARY KEY,
+	name TEXT NOT NULL UNIQUE,
+	hub TEXT NOT NULL CHECK (hub IN ('parley', 'github', 'git')),
+	repo TEXT NOT NULL,
+	hub_url TEXT NOT NULL,
+	credential_user TEXT NOT NULL,
+	default_branch TEXT NOT NULL,
+	health_command TEXT NOT NULL,
+	health_timeout_s INTEGER NOT NULL,
+	image TEXT NOT NULL,
+	credential BLOB,
+	items_allowed INTEGER NOT NULL,
+	items_reason TEXT NOT NULL,
+	weak_policy INTEGER NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('green', 'red', 'held')),
+	state_reason TEXT NOT NULL,
+	models TEXT NOT NULL DEFAULT '{}',
+	paused INTEGER NOT NULL DEFAULT 0,
+	hub_rules TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL,
+	created_by TEXT REFERENCES users(id) ON DELETE SET NULL
+)`,
+	// outpost_protected_paths holds the path rules Outpost wrote for a
+	// workspace: a glob that waits for the approval of the member
+	// approver_id, or that is blocked (block 1, approver_id NULL). A glob
+	// has at most one rule per workspace. On Parley the rule is also in the
+	// hub's policy, named outpost-<id>. id is a UUID v4; created_at is RFC
+	// 3339 UTC with milliseconds, and ties in time are broken by rowid.
+	// created_by is NULL when the admin token wrote the rule.
+	`CREATE TABLE IF NOT EXISTS outpost_protected_paths (
+	id TEXT NOT NULL PRIMARY KEY,
+	workspace_id TEXT NOT NULL REFERENCES outpost_workspaces(id) ON DELETE CASCADE,
+	glob TEXT NOT NULL,
+	approver_id TEXT,
+	block INTEGER NOT NULL CHECK ((block = 1) = (approver_id IS NULL)),
+	created_at TEXT NOT NULL,
+	created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+	UNIQUE (workspace_id, glob)
+)`,
 }
 
-// Migrate creates every Outpost table that does not exist yet.
+// columns are the columns added to tables that released databases already
+// hold, each added by AddColumn when it is missing.
+var columns = []struct{ table, column, decl string }{
+	// outpost_secrets.workspaces is the JSON array of the ids of the
+	// workspaces a team secret is limited to; [] gives it to every
+	// workspace. A personal secret's is always [].
+	{"outpost_secrets", "workspaces", `TEXT NOT NULL DEFAULT '[]'`},
+}
+
+// Migrate creates every Outpost table that does not exist yet, then adds
+// every column a table lacks.
 func Migrate(ctx context.Context, db *sql.DB) error {
 	for _, stmt := range schema {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("creating Outpost's tables: %w", err)
+		}
+	}
+	for _, c := range columns {
+		if err := AddColumn(ctx, db, c.table, c.column, c.decl); err != nil {
+			return err
 		}
 	}
 	return nil

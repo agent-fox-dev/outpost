@@ -50,6 +50,10 @@ const (
 	ActionTeamKeyRemove = "team_key.remove"
 	ActionSecretSet     = "secret.set"
 	ActionSecretDelete  = "secret.delete"
+	// ActionWorkspaceAcceptWeakPolicy is an Admin registering a GitHub
+	// workspace whose branch protection lacks Outpost's checks for work
+	// items all the same.
+	ActionWorkspaceAcceptWeakPolicy = "workspace.accept_weak_policy"
 )
 
 // The kinds of subject.
@@ -59,6 +63,7 @@ const (
 	SubjectTeamKey      = "team_key"
 	SubjectMemberSecret = "member_secret"
 	SubjectTeamSecret   = "team_secret"
+	SubjectWorkspace    = "workspace"
 )
 
 // The refusals of GET /team/audit.

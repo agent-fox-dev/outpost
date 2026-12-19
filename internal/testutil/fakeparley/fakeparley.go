@@ -1,0 +1,781 @@
+// Package fakeparley is a stand-in Parley hub for tests. It serves the
+// routes Outpost calls, in the shapes of Parley's API reference and of
+// nightshift's fake hub: a workspace and its sync, the landing policy with
+// its revisions and If-Match, the open issues in pages, and each
+// workspace's repository over git's smart HTTP protocol. It records every
+// request, can answer a route with an error or after a delay, and can be
+// stopped and started again on the same address.
+package fakeparley
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+)
+
+// The routes of the hub, as SetError, SetDelay and RequestsTo name them.
+const (
+	RouteWorkspace = "GET /api/v1/workspaces/{slug}"
+	RouteSync      = "POST /api/v1/workspaces/{slug}/sync"
+	RoutePolicy    = "GET /api/v1/workspaces/{slug}/policy"
+	RoutePutPolicy = "PUT /api/v1/workspaces/{slug}/policy"
+	RouteIssues    = "GET /api/v1/workspaces/{slug}/issues"
+	// RouteGit is every request of git over HTTP, under /git/.
+	RouteGit = "git"
+)
+
+// DefaultToken is the credential a new hub accepts.
+const DefaultToken = "parley_pat_t1_secret"
+
+// DefaultOrg is the organization AddWorkspace puts a workspace in.
+const DefaultOrg = "acme"
+
+// Request is one request the hub received.
+type Request struct {
+	// Route is the route it matched, one of the Route constants, or "" for
+	// none.
+	Route  string
+	Method string
+	Path   string
+	// Query is the raw query, without "?".
+	Query  string
+	Header http.Header
+	Body   []byte
+	// Status is the status the hub answered.
+	Status int
+}
+
+// SyncBranch is one branch a sync reports.
+type SyncBranch struct {
+	Name      string `json:"name"`
+	Result    string `json:"result"`
+	LocalSHA  string `json:"local_sha"`
+	OriginSHA string `json:"origin_sha"`
+}
+
+// Issue is an issue of a workspace's forge.
+type Issue struct {
+	Number int64
+	Title  string
+	Body   string
+	// State is open or closed; empty is open.
+	State string
+	// IsPR makes it a pull request.
+	IsPR bool
+	// URL is its web page; https://forge.example/<org>/<slug>/issues/<n>
+	// when empty.
+	URL string
+}
+
+// Policy is a landing policy in Parley's normal form.
+type Policy struct {
+	Revision int         `json:"revision"`
+	Default  Requirement `json:"default"`
+	Rules    []Rule      `json:"rules"`
+}
+
+// Rule is one rule of a policy.
+type Rule struct {
+	Name    string   `json:"name"`
+	Paths   []string `json:"paths"`
+	Exclude []string `json:"exclude"`
+	// Targets is absent from the document when nil.
+	Targets []string    `json:"targets,omitempty"`
+	Require Requirement `json:"require"`
+}
+
+// Requirement is what a rule, or the default, demands of a change.
+type Requirement struct {
+	Approvals   int      `json:"approvals"`
+	Approvers   []string `json:"approvers"`
+	Checks      []string `json:"checks"`
+	FreshChecks bool     `json:"fresh_checks"`
+	Block       bool     `json:"block"`
+	Agents      []string `json:"agents"`
+	FreshAgents bool     `json:"fresh_agents"`
+}
+
+// PolicyPut is one PUT of a policy the hub received, whatever it answered.
+type PolicyPut struct {
+	IfMatch string
+	Body    json.RawMessage
+}
+
+type workspace struct {
+	slug, org string
+	repo      *gitrepo.Repo
+	sync      []SyncBranch // nil: every branch of the repository up_to_date
+	issues    []Issue
+	policy    map[string]any // the document without revision, updated_at, updated_by
+	revision  int
+	updatedAt string
+	puts      []PolicyPut
+}
+
+// Hub is a running fake Parley hub.
+type Hub struct {
+	addr string
+
+	mu         sync.Mutex
+	srv        *http.Server
+	quit       chan struct{}
+	token      string
+	workspaces map[string]*workspace
+	errors     map[string]scripted
+	delays     map[string]time.Duration
+	requests   []Request
+	pageSize   int
+}
+
+type scripted struct {
+	status  int
+	message string
+}
+
+// New starts a hub on a free loopback port, stopped when the test ends.
+func New(t testing.TB) *Hub {
+	t.Helper()
+	h := &Hub{
+		token:      DefaultToken,
+		workspaces: map[string]*workspace{},
+		errors:     map[string]scripted{},
+		delays:     map[string]time.Duration{},
+		pageSize:   200,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("fakeparley: %v", err)
+	}
+	h.addr = ln.Addr().String()
+	h.serve(ln)
+	t.Cleanup(h.Stop)
+	return h
+}
+
+// URL is the hub's base URL, http://<Addr>.
+func (h *Hub) URL() string { return "http://" + h.addr }
+
+// Addr is the address the hub listens on.
+func (h *Hub) Addr() string { return h.addr }
+
+// Token is the credential the hub accepts.
+func (h *Hub) Token() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.token
+}
+
+// SetToken makes token the one credential the hub accepts.
+func (h *Hub) SetToken(token string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.token = token
+}
+
+// AddWorkspace adds the workspace slug of DefaultOrg with a new repository
+// holding main with one commit, and returns the repository.
+func (h *Hub) AddWorkspace(t testing.TB, slug string) *gitrepo.Repo {
+	t.Helper()
+	repo := gitrepo.New(t)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.workspaces[slug] = &workspace{
+		slug: slug, org: DefaultOrg, repo: repo,
+		policy: normalized(map[string]any{}),
+	}
+	return repo
+}
+
+// GitURL is the clone URL of the workspace slug,
+// <URL>/git/<org>/<slug>.git.
+func (h *Hub) GitURL(slug string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	org := DefaultOrg
+	if ws := h.workspaces[slug]; ws != nil {
+		org = ws.org
+	}
+	return h.URL() + "/git/" + org + "/" + slug + ".git"
+}
+
+// SetSync makes a sync of slug answer branches; with none, a sync answers
+// every branch of the repository up_to_date.
+func (h *Hub) SetSync(slug string, branches ...SyncBranch) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.workspace(slug).sync = slices.Clone(branches)
+}
+
+// AddIssue gives the workspace slug the issue, after those it has.
+func (h *Hub) AddIssue(slug string, is Issue) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ws := h.workspace(slug)
+	if is.State == "" {
+		is.State = "open"
+	}
+	if is.URL == "" {
+		is.URL = fmt.Sprintf("https://forge.example/%s/%s/issues/%d", ws.org, slug, is.Number)
+	}
+	ws.issues = append(ws.issues, is)
+}
+
+// SetIssuePageSize makes a page of issues hold at most n, whatever limit
+// the request asks for.
+func (h *Hub) SetIssuePageSize(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pageSize = n
+}
+
+// SetPolicy stores p as the policy of slug, at p.Revision.
+func (h *Hub) SetPolicy(slug string, p Policy) {
+	raw, _ := json.Marshal(struct {
+		Default Requirement `json:"default"`
+		Rules   []Rule      `json:"rules"`
+	}{p.Default, p.Rules})
+	h.SetPolicyJSON(slug, p.Revision, string(raw))
+}
+
+// SetPolicyJSON stores the document as the policy of slug at revision,
+// keeping every member it holds.
+func (h *Hub) SetPolicyJSON(slug string, revision int, document string) {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(document), &doc); err != nil {
+		panic("fakeparley: SetPolicyJSON: " + err.Error())
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ws := h.workspace(slug)
+	ws.policy = normalized(doc)
+	ws.revision = revision
+	ws.updatedAt = "2026-12-01T00:00:00Z"
+}
+
+// Policy is the policy of slug as the hub holds it.
+func (h *Hub) Policy(slug string) Policy {
+	raw := h.PolicyJSON(slug)
+	var p Policy
+	_ = json.Unmarshal(raw, &p)
+	return p
+}
+
+// PolicyJSON is the policy document of slug with its revision, as GET
+// answers it.
+func (h *Hub) PolicyJSON(slug string) json.RawMessage {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	raw, _ := json.Marshal(h.policyBody(h.workspace(slug)))
+	return raw
+}
+
+// PolicyPuts is every PUT of the policy of slug, in order.
+func (h *Hub) PolicyPuts(slug string) []PolicyPut {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.workspace(slug).puts)
+}
+
+// SetError makes every later request of route answer status with
+// Parley's error envelope holding message; status 0 clears it.
+func (h *Hub) SetError(route string, status int, message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if status == 0 {
+		delete(h.errors, route)
+		return
+	}
+	h.errors[route] = scripted{status: status, message: message}
+}
+
+// SetDelay makes the hub hold every later request of route for d before
+// answering it; 0 clears it.
+func (h *Hub) SetDelay(route string, d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.delays[route] = d
+}
+
+// Requests is every request the hub received, in order.
+func (h *Hub) Requests() []Request {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.requests)
+}
+
+// RequestsTo is every request of route, in order.
+func (h *Hub) RequestsTo(route string) []Request {
+	var out []Request
+	for _, r := range h.Requests() {
+		if r.Route == route {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Stop closes the hub's listener and every connection; a request then
+// fails to connect, as to a hub that is down.
+func (h *Hub) Stop() {
+	h.mu.Lock()
+	srv, quit := h.srv, h.quit
+	h.srv, h.quit = nil, nil
+	h.mu.Unlock()
+	if srv != nil {
+		close(quit)
+		_ = srv.Close()
+	}
+}
+
+// Start listens again on the address the hub had, with what it holds.
+func (h *Hub) Start() {
+	h.mu.Lock()
+	running := h.srv != nil
+	h.mu.Unlock()
+	if running {
+		return
+	}
+	var ln net.Listener
+	var err error
+	for range 100 {
+		if ln, err = net.Listen("tcp", h.addr); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		panic("fakeparley: listening again on " + h.addr + ": " + err.Error())
+	}
+	h.serve(ln)
+}
+
+func (h *Hub) serve(ln net.Listener) {
+	mux := http.NewServeMux()
+	mux.HandleFunc(RouteWorkspace, h.route(RouteWorkspace, h.getWorkspace))
+	mux.HandleFunc(RouteSync, h.route(RouteSync, h.syncWorkspace))
+	mux.HandleFunc(RoutePolicy, h.route(RoutePolicy, h.getPolicy))
+	mux.HandleFunc(RoutePutPolicy, h.route(RoutePutPolicy, h.putPolicy))
+	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
+	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		h.record(r, "", nil, http.StatusNotFound)
+		fail(w, http.StatusNotFound, "not_found", "no such route")
+	})
+	srv := &http.Server{Handler: mux}
+	h.mu.Lock()
+	h.srv, h.quit = srv, make(chan struct{})
+	h.mu.Unlock()
+	go func() { _ = srv.Serve(ln) }()
+}
+
+// statusWriter keeps the status of an answer.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// route wraps a handler: it records the request, holds it for the route's
+// delay, answers its scripted error, and checks the credential of the API.
+func (h *Hub) route(name string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		sw := &statusWriter{ResponseWriter: w}
+		defer func() { h.record(r, name, body, sw.status) }()
+
+		h.mu.Lock()
+		delay, failure, token, quit := h.delays[name], h.errors[name], h.token, h.quit
+		h.mu.Unlock()
+		if delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			case <-quit:
+				return
+			}
+		}
+		if failure.status != 0 {
+			fail(sw, failure.status, errorType(failure.status), failure.message)
+			return
+		}
+		if name != RouteGit && r.Header.Get("Authorization") != "Bearer "+token {
+			fail(sw, http.StatusUnauthorized, "unauthenticated", "missing or unknown credential")
+			return
+		}
+		next(sw, r)
+	}
+}
+
+func (h *Hub) record(r *http.Request, route string, body []byte, status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.requests = append(h.requests, Request{
+		Route: route, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		Header: r.Header.Clone(), Body: body, Status: status,
+	})
+}
+
+// errorType is Parley's error_type for a status.
+func errorType(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "invalid_request"
+	case http.StatusUnauthorized:
+		return "unauthenticated"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusPreconditionFailed:
+		return "revision_mismatch"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
+	}
+	if status >= 500 {
+		return "internal"
+	}
+	return "error"
+}
+
+// fail answers Parley's error envelope.
+func fail(w http.ResponseWriter, status int, errorType, message string) {
+	answer(w, status, map[string]any{"error": map[string]any{"code": status, "message": message, "error_type": errorType}})
+}
+
+func answer(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// workspace returns the workspace slug, made without a repository when the
+// hub has none; the caller holds h.mu.
+func (h *Hub) workspace(slug string) *workspace {
+	ws, ok := h.workspaces[slug]
+	if !ok {
+		ws = &workspace{slug: slug, org: DefaultOrg, policy: normalized(map[string]any{})}
+		h.workspaces[slug] = ws
+	}
+	return ws
+}
+
+// found answers 404 and false for a workspace the hub does not hold.
+func (h *Hub) found(w http.ResponseWriter, r *http.Request) (*workspace, bool) {
+	h.mu.Lock()
+	ws, ok := h.workspaces[r.PathValue("slug")]
+	h.mu.Unlock()
+	if !ok || ws.repo == nil {
+		fail(w, http.StatusNotFound, "not_found", "workspace not found")
+		return nil, false
+	}
+	return ws, true
+}
+
+func (h *Hub) workspaceObject(ws *workspace) map[string]any {
+	head := ws.repo.Head(gitrepo.DefaultBranch)
+	return map[string]any{
+		"slug":            ws.slug,
+		"kind":            "repository",
+		"display_name":    ws.slug,
+		"default_branch":  gitrepo.DefaultBranch,
+		"owner_id":        "u_owner",
+		"org_id":          "org_" + ws.org,
+		"org_slug":        ws.org,
+		"status":          "ready",
+		"head_sha":        head,
+		"origin_head_sha": head,
+		"hub_url":         h.URL() + "/git/" + ws.org + "/" + ws.slug + ".git",
+		"access":          "owner",
+	}
+}
+
+func (h *Hub) getWorkspace(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	answer(w, http.StatusOK, h.workspaceObject(ws))
+}
+
+func (h *Hub) syncWorkspace(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	branches := slices.Clone(ws.sync)
+	h.mu.Unlock()
+	if branches == nil {
+		for _, b := range ws.repo.Branches() {
+			sha := ws.repo.Head(b)
+			branches = append(branches, SyncBranch{Name: b, Result: "up_to_date", LocalSHA: sha, OriginSHA: sha})
+		}
+	}
+	if branches == nil {
+		branches = []SyncBranch{}
+	}
+	body := h.workspaceObject(ws)
+	body["branches"] = branches
+	answer(w, http.StatusOK, body)
+}
+
+// policyBody is the policy as GET answers it; the caller holds h.mu.
+func (h *Hub) policyBody(ws *workspace) map[string]any {
+	body := maps.Clone(ws.policy)
+	body["revision"] = ws.revision
+	if ws.revision == 0 {
+		body["updated_at"], body["updated_by"] = nil, nil
+	} else {
+		body["updated_at"] = ws.updatedAt
+		body["updated_by"] = map[string]any{"actor_type": "user", "actor_id": "u_owner", "username": "owner"}
+	}
+	return body
+}
+
+func (h *Hub) getPolicy(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	body, rev := h.policyBody(ws), ws.revision
+	h.mu.Unlock()
+	w.Header().Set("ETag", `"`+strconv.Itoa(rev)+`"`)
+	answer(w, http.StatusOK, body)
+}
+
+var ruleName = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
+
+func (h *Hub) putPolicy(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	raw, _ := io.ReadAll(r.Body)
+	ifMatch := r.Header.Get("If-Match")
+	h.mu.Lock()
+	ws.puts = append(ws.puts, PolicyPut{IfMatch: ifMatch, Body: raw})
+	current := ws.revision
+	h.mu.Unlock()
+
+	if ifMatch != "" {
+		if rev, err := strconv.Atoi(strings.Trim(ifMatch, `"`)); err != nil || rev != current {
+			fail(w, http.StatusPreconditionFailed, "revision_mismatch",
+				fmt.Sprintf("the policy is at revision %d, not %s", current, ifMatch))
+			return
+		}
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		fail(w, http.StatusBadRequest, "invalid_policy", "the body is not a policy document")
+		return
+	}
+	if msg := validate(doc); msg != "" {
+		fail(w, http.StatusBadRequest, "invalid_policy", msg)
+		return
+	}
+	h.mu.Lock()
+	ws.policy = normalized(doc)
+	ws.revision = current + 1
+	ws.updatedAt = time.Now().UTC().Format(time.RFC3339)
+	body, rev := h.policyBody(ws), ws.revision
+	h.mu.Unlock()
+	w.Header().Set("ETag", `"`+strconv.Itoa(rev)+`"`)
+	answer(w, http.StatusOK, body)
+}
+
+// validate names the first thing in a written document that breaks
+// Parley's policy format, or answers "".
+func validate(doc map[string]any) string {
+	for _, k := range []string{"revision", "updated_at", "updated_by"} {
+		if _, ok := doc[k]; ok {
+			return k + " is the hub's to set, not the writer's"
+		}
+	}
+	rules, _ := doc["rules"].([]any)
+	if _, ok := doc["rules"]; ok && doc["rules"] != nil && rules == nil {
+		return "rules must be a list"
+	}
+	seen := map[string]bool{}
+	for i, item := range rules {
+		rule, ok := item.(map[string]any)
+		if !ok {
+			return fmt.Sprintf("rules[%d] is not an object", i)
+		}
+		name, _ := rule["name"].(string)
+		switch {
+		case name == "default" || !ruleName.MatchString(name):
+			return fmt.Sprintf("rules[%d].name %q is not a rule name", i, name)
+		case seen[name]:
+			return fmt.Sprintf("rules[%d].name %q is taken by an earlier rule", i, name)
+		}
+		seen[name] = true
+		paths, _ := rule["paths"].([]any)
+		if len(paths) == 0 {
+			return fmt.Sprintf("rule %q has no paths", name)
+		}
+		if _, ok := rule["require"].(map[string]any); !ok {
+			return fmt.Sprintf("rule %q has no require", name)
+		}
+	}
+	return ""
+}
+
+// normalized gives a document Parley's normal form: every requirement
+// member present with its default, exclude present on every rule, and
+// whatever else the document holds kept as it is.
+func normalized(doc map[string]any) map[string]any {
+	out := maps.Clone(doc)
+	def, _ := doc["default"].(map[string]any)
+	out["default"] = normalRequirement(def)
+	rules, _ := doc["rules"].([]any)
+	norm := make([]any, 0, len(rules))
+	for _, item := range rules {
+		rule, _ := item.(map[string]any)
+		rule = maps.Clone(rule)
+		if _, ok := rule["exclude"]; !ok {
+			rule["exclude"] = []any{}
+		}
+		req, _ := rule["require"].(map[string]any)
+		rule["require"] = normalRequirement(req)
+		norm = append(norm, rule)
+	}
+	out["rules"] = norm
+	return out
+}
+
+func normalRequirement(req map[string]any) map[string]any {
+	out := maps.Clone(req)
+	if out == nil {
+		out = map[string]any{}
+	}
+	defaults := map[string]any{
+		"approvals": 0, "approvers": []any{"owner"}, "checks": []any{},
+		"fresh_checks": false, "block": false, "agents": []any{}, "fresh_agents": false,
+	}
+	for k, v := range defaults {
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (h *Hub) listIssues(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	state := q.Get("state")
+	if state == "" {
+		state = "open"
+	}
+	limit := 50
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 200 {
+			fail(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 200")
+			return
+		}
+		limit = n
+	}
+	offset := 0
+	if c := q.Get("cursor"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil || n < 0 {
+			fail(w, http.StatusBadRequest, "invalid_request", "cursor is not one the hub gave")
+			return
+		}
+		offset = n
+	}
+	h.mu.Lock()
+	limit = min(limit, h.pageSize)
+	var matching []Issue
+	for _, is := range ws.issues {
+		if state == "all" || is.State == state {
+			matching = append(matching, is)
+		}
+	}
+	h.mu.Unlock()
+	items := []map[string]any{}
+	end := min(offset+limit, len(matching))
+	for _, is := range matching[min(offset, len(matching)):end] {
+		var closedAt any
+		if is.State == "closed" {
+			closedAt = "2026-11-02T00:00:00Z"
+		}
+		items = append(items, map[string]any{
+			"number": is.Number, "title": is.Title, "body": is.Body, "state": is.State,
+			"url": is.URL, "author": map[string]any{"login": "someone"}, "labels": []string{},
+			"created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z",
+			"closed_at": closedAt, "is_pr": is.IsPR,
+		})
+	}
+	var next any
+	if end < len(matching) {
+		next = strconv.Itoa(end)
+	}
+	answer(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+}
+
+// git serves /git/<org>/<slug>.git/... with HTTP Basic: the password is the
+// credential and the user name is ignored, as on Parley.
+func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/git/"), "/", 3)
+	if len(parts) < 2 || !strings.HasSuffix(parts[1], ".git") {
+		fail(w, http.StatusNotFound, "not_found", "no such repository")
+		return
+	}
+	org, slug := parts[0], strings.TrimSuffix(parts[1], ".git")
+	h.mu.Lock()
+	ws := h.workspaces[slug]
+	token := h.token
+	h.mu.Unlock()
+	if _, password, _ := r.BasicAuth(); password != token {
+		w.Header().Set("WWW-Authenticate", `Basic realm="Parley"`)
+		fail(w, http.StatusUnauthorized, "unauthenticated", "missing or unknown credential")
+		return
+	}
+	if ws == nil || ws.repo == nil || ws.org != org {
+		fail(w, http.StatusNotFound, "not_found", "no such repository")
+		return
+	}
+	ws.repo.Handler("/git/"+org+"/"+slug+".git", nil).ServeHTTP(w, r)
+}

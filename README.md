@@ -5,7 +5,9 @@ command line that talks to it. This first part starts the server, creates the
 team and admits its people: sign-in through an OAuth provider, invites, roles
 and personal access tokens. It keeps the agent accounts and secrets a
 member's sessions run with, encrypted, and records who changed the team's
-access and secrets in an audit log. It is built on
+access and secrets in an audit log. It registers the team's repositories as
+workspaces on their hubs (Parley, GitHub or plain Git), after checking each
+one in a container, and shows what each hub guarantees. It is built on
 [apikit](https://github.com/txsvc/apikit), which supplies users, API keys,
 tokens and organizations; the team is one apikit organization.
 
@@ -20,6 +22,7 @@ outpost serve --admin-email you@example.com --team-name acme
 |---|---|---|
 | `--admin-email` | `OUTPOST_ADMIN_EMAIL` | The bootstrap admin email. Required on the first start. |
 | `--team-name` | `OUTPOST_TEAM_NAME` | The team's name, used on the first start only (default `team`). |
+| `--engine-socket` | `OUTPOST_ENGINE_SOCKET`, else `CONTAINER_HOST` | The container engine's API socket, `unix:///path` or `tcp://host:port` (default `unix:///run/podman/podman.sock`). |
 
 An empty flag or variable counts as unset.
 
@@ -46,6 +49,12 @@ file exits 1 with `secret key missing: <path>`, and a key file that is not
 32 bytes exits 1 with `secret key <path> is not 32 bytes`, before anything
 listens. The server never rewrites an existing key file.
 
+The server runs a workspace's health check in containers on Podman, through
+its libpod REST API on that socket. At start it pings the engine; one that
+does not answer within 5 seconds is logged as `container engine unreachable:
+<reason>` and the server serves anyway: only the calls that need the engine
+answer 503 until it answers.
+
 `GET /healthz` answers while the server runs, `GET /readyz` once its database
 answers, and `GET /api/v1/openapi.yaml` serves the API's OpenAPI 3.1 document
 without a credential.
@@ -57,9 +66,15 @@ OUTPOST_ADMIN_EMAIL=you@example.com podman compose up -d --build
 podman compose logs outpost      # holds the bootstrap admin token, once
 ```
 
-The image runs `outpost serve` as a non-root user with its configuration in
-`/data/config` (with `secret.key`) and its database in `/data/data`, on the
-named volume `outpost-data`, and publishes port 8080. `podman compose restart`, and
+The image runs `outpost serve` with its configuration in `/data/config` (with
+`secret.key`) and its database in `/data/data`, on the named volume
+`outpost-data`, and publishes port 8080; it holds `git`. compose mounts the
+host's Podman socket at `/run/podman/podman.sock`: the rootful socket
+`/run/podman/podman.sock` by default, or the one `OUTPOST_PODMAN_SOCKET`
+names (such as `$XDG_RUNTIME_DIR/podman/podman.sock` for rootless Podman).
+Holding that socket is root on that engine whatever the uid, so the service
+runs as uid 0 (which rootless Podman maps to the invoking user) with
+`label=disable`; the image itself runs as the non-root user `outpost`. `podman compose restart`, and
 `podman compose down` followed by `up`, keep the team and the token; only
 `podman compose down -v` removes them. `podman compose` runs
 [podman-compose](https://github.com/containers/podman-compose); the image is
@@ -96,9 +111,10 @@ built from `Containerfile`.
   apikit's: `tasks:read`, `tasks:drive`, `items:read`, `items:write`,
   `decisions:answer`, `workspaces:admin`, `team:admin`, `team:read` and
   `me:manage`. `GET /api/v1/team` and `GET /api/v1/team/keys` need
-  `team:read` of a token; the invite, member, team key, team secret and
-  audit endpoints need `team:admin`; the personal endpoints under
-  `/api/v1/me` need `me:manage`.
+  `team:read` of a token, as do the workspace reads; the invite, member, team
+  key, team secret and audit endpoints need `team:admin`; the workspace
+  writes need `workspaces:admin` (and not `team:admin`); the personal
+  endpoints under `/api/v1/me` need `me:manage`.
 
 ## Agent accounts, secrets and the audit log
 
@@ -126,16 +142,25 @@ secret key and no endpoint returns it again.
   bytes. `GET` on `/api/v1/me/secrets` or `/api/v1/team/secrets` lists
   `{secrets: [{name, updated_at}]}` by name, never a value; `DELETE` removes
   one (204, or 404 `secret not found`). Team secrets are the Admins' alone,
-  their list included. A secret applies to every session.
-- **Session preview.** `GET /api/v1/me/session-preview?agent=<agent>`
-  answers what a session of the caller's for that agent would run on and
+  their list included. A personal secret applies to every session. A team
+  secret's PUT may carry `workspaces`, a list of workspace ids or names
+  (stored as ids; an unknown one answers 400 `unknown workspace <ref>` and
+  stores nothing): the secret then reaches only sessions in those
+  workspaces. A PUT without `workspaces` keeps the stored list and `[]`
+  makes the secret every workspace's again; the team list shows
+  `{name, updated_at, workspaces}`.
+- **Session preview.** `GET /api/v1/me/session-preview?agent=<agent>`,
+  with `&workspace=<id or name>` for a session in a workspace, answers what a session of the caller's for that agent would run on and
   receive, without starting anything: `{account: {source, id, agent, kind,
   name}, secrets: [names]}`. The account is the caller's own for that agent
   (`source: own`; a subscription before an API key, the newest first), else
   the team's oldest key for it (`source: team`); with neither the answer is
   409 `connect an account for <agent>`. Another member's account is never
-  chosen. The secrets are every team secret and the caller's personal ones,
-  a personal secret winning over a team secret of the same name.
+  chosen. The secrets are the team secrets for that workspace (those with no
+  workspace list and those whose list names it; without `workspace`, only
+  those with no list) and the caller's personal ones, a personal secret
+  winning over a team secret of the same name. An unknown workspace answers
+  404 `workspace not found`.
 - **Personal endpoints.** Everything under `/api/v1/me` belongs to a person:
   the bootstrap admin token gets 403 `the admin token has no personal
   accounts or secrets`.
@@ -143,7 +168,7 @@ secret key and no endpoint returns it again.
   entry in the same transaction, so a refused change records nothing:
   `invite.create`, `invite.revoke`, `invite.accept`, `member.role` (with
   `{from, to}`), `member.remove`, `team_key.add`, `team_key.remove`,
-  `secret.set` and `secret.delete`. An entry is `{id, at, actor: {kind, id},
+  `secret.set`, `secret.delete` and `workspace.accept_weak_policy`. An entry is `{id, at, actor: {kind, id},
   action, subject: {kind, id}, details}`; the actor is a member
   (`{member, <user id>}`) or the admin token (`{admin_token, ""}`), and no
   entry holds a value. Admins read it with `GET /api/v1/team/audit`, newest
@@ -152,6 +177,123 @@ secret key and no endpoint returns it again.
   default 100); the answer is `{entries, next_before}`, where `next_before`
   is the id to pass as `before` for the next page, or null. Entries older
   than 365 days are removed at start and every 24 hours.
+
+## Workspaces
+
+A workspace is a repository the team keeps on a hub, registered with
+Outpost. Every workspace route takes the workspace's id or its name as
+`{ref}`. Members read them (`team:read` of a token); registering, changing,
+rechecking and protecting need the Admin role and, of a token,
+`workspaces:admin`. A member who is not an Admin gets 403 `forbidden`.
+
+- **Registering.** `POST /api/v1/workspaces` with `{name, hub, repo,
+  default_branch, health_command, image}` and, as the hub needs them,
+  `hub_url`, `credential`, `credential_user`, `health_timeout_s`,
+  `protected`, `adopt_policy`, `accept_weak_policy` and `models`:
+  - `name` matches `^[a-z0-9][a-z0-9-]{0,62}$` and is unique (409
+    `workspace <name> exists`);
+  - `hub` is `parley` (`repo` a Parley workspace's slug; `hub_url` and a
+    `credential` token required), `github` (`repo` `owner/name`; a token
+    required; `hub_url` the API base URL, default `https://api.github.com`)
+    or `git` (`repo` a clone URL; the credential optional, sent as HTTP
+    Basic with `credential_user`, default `git`). `gitlab` and anything else
+    answer 400 `hub must be parley, github or git`;
+  - `health_timeout_s` is 1 to 3600, default 600; `image` must hold `git`
+    and `sh`;
+  - neither `hub_url` nor a `repo` URL may hold a credential (400 `<field>
+    must not hold a credential; send it as credential`).
+
+  Every field is checked before any hub or the engine is called. Then four
+  checks run in order and the first that fails answers 400 `check <name>
+  failed: <reason>` and stores nothing:
+  1. `reachable`: the credential reads the repository (`hub answered
+     <status>: <message>`, or for plain Git `git ls-remote exited <n>:
+     <last line>`);
+  2. `default_branch`: the branch exists and follows origin (`branch <b> not
+     found`; on Parley a sync answering `diverged` or `name_conflict` gives
+     `<b> diverged from origin` or `<b> has a name conflict on the hub`);
+  3. `health`: a first container clones the branch's head into a volume
+     with the credential, which reaches git as an `http.extraHeader` through
+     `GIT_CONFIG_*` variables; a second container runs `sh -c
+     <health_command>` in `/workspace` on that volume without the
+     credential. Exit 0 passes; otherwise the reason is `exit code <n>` and
+     the last 20 lines of output, `clone: exit code <n>` and the clone's,
+     or `timed out after <n> s`. Both containers and the volume are
+     removed;
+  4. `policy`: see below.
+
+  A workspace that passes answers 201 with the workspace; its credential is
+  stored encrypted and never answered. Registering takes as long as the
+  health command, at most its timeout.
+- **The workspace.** `{id, name, hub, repo, hub_url, default_branch,
+  health_command, health_timeout_s, image, state, state_reason, guarantee,
+  items_allowed, items_reason, weak_policy, required_checks, capabilities,
+  protected_paths, models, paused, warnings}`. `GET /api/v1/workspaces`
+  answers `{workspaces: [...]}` by name and `GET /api/v1/workspaces/{ref}`
+  one (404 `workspace not found`); both answer from Outpost's database
+  alone. `warnings` is `["every change lands without a person: no path is
+  protected"]` while no path is protected, else `[]`.
+- **Landing policy and guarantee.** Outpost's checks are `outpost-gate`,
+  `outpost-review` and `outpost-release`. On Parley the policy check passes
+  when the policy's default and every rule that does not block require all
+  three; with `adopt_policy` Outpost first adds them, with `fresh_checks`,
+  under the policy's revision. Without it a policy that lacks them answers
+  `check policy failed: the policy does not require outpost-gate,
+  outpost-review, outpost-release; register with adopt_policy`. On GitHub
+  the check reads the default branch's required status checks: when they
+  lack the three, the workspace is still stored, for tasks only
+  (`items_allowed` false, `items_reason` `branch protection does not require
+  Outpost's checks`, `required_checks` the three), unless the Admin
+  registers with `accept_weak_policy`, which is recorded as the audit entry
+  `workspace.accept_weak_policy` and shown as `weak_policy`. A protection
+  GitHub refuses to show is treated the same way, its `items_reason`
+  `branch protection could not be read: <hub's answer>`. On plain Git
+  the policy is Outpost's own. The `guarantee` says who can land without
+  Outpost's checks: Parley `nobody can bypass the policy`, GitHub `people
+  with admin rights can bypass it`, plain Git `anyone with push rights can
+  bypass it`. `adopt_policy` applies to parley and `accept_weak_policy` to
+  github only.
+- **Protected paths.** `POST /api/v1/workspaces/{ref}/protected` with
+  `{glob, approver}` (a member's id) or `{glob, block: true}` answers 201
+  `{id, glob, approver_id, block, origin: "outpost"}`. `**` matches across
+  directories. On Parley the rule is also written first among the hub's
+  policy rules as `outpost-<id>`, requiring the three checks and, when
+  blocked, `block`. `DELETE /api/v1/workspaces/{ref}/protected?glob=<glob>`
+  removes Outpost's rule (and its Parley rule) and answers 204; a glob no
+  Outpost rule protects answers 404 `no Outpost rule protects <glob>`.
+  `protected_paths` also lists a Parley policy's own rules, read-only, as
+  `{id: "hub:<rule>", glob, approver_id: null, block, origin: "hub", rule}`,
+  as Outpost last read them. A registration's `protected` list takes the
+  same rules.
+- **State and recheck.** A workspace's `state` is `green`, `red` or `held`,
+  kept across restarts. `POST /api/v1/workspaces/{ref}/recheck` runs the
+  four checks again, never adopting a policy: `red` with the failing
+  check's message when `reachable`, `default_branch` or `health` fails,
+  `held` when a Parley policy no longer requires the checks, else `green`.
+  On GitHub it recomputes `items_allowed` from the branch protection,
+  keeping an accepted weak policy; a GitHub workspace is never `held`. A
+  recheck whose settings were changed while it ran answers 409 `workspace
+  changed during the recheck; recheck it again` and stores nothing.
+- **Capabilities and issues.** `capabilities` maps `issues`, `ci` and
+  `forks` to `{available, reason}`: everything on Parley; on GitHub forks
+  are unavailable (`this hub has no forks; task branches are used`); on
+  plain Git all three (`plain Git has no issues`, `plain Git reports no
+  CI`). `GET /api/v1/workspaces/{ref}/issues` answers the hub's open issues
+  `{issues: [{number, title, url}]}` by number, pull requests left out, or
+  409 `capability issues unavailable: <reason>`.
+- **Settings.** `PATCH /api/v1/workspaces/{ref}` changes `models` (for
+  `planner`, `implementer` and `reviewer`, `{model, provider}`, merged role
+  by role, `null` removing a role), `health_command`, `health_timeout_s`,
+  `image` and `paused`; a field that breaks its rule answers 400 and changes
+  nothing.
+- **An absent hub or engine.** A hub that does not answer within 10 seconds
+  (a Parley sync: 150 seconds) makes only the calls that need it answer 503
+  `hub <hub_url or repo URL> unreachable: <reason>`; a hub that answers an
+  error when Outpost writes its policy or lists its issues answers 502 `hub
+  answered <status>: <message>`. A
+  container engine that does not answer makes registering and rechecking
+  answer 503 `container engine unreachable: <reason>`. Neither stores
+  anything or changes a state.
 
 ## The command line
 
@@ -170,7 +312,7 @@ outpost team members remove <id>
 outpost team keys add --agent claude-code|codex --name <name> [--from-file <file>]
 outpost team keys list
 outpost team keys remove <id>
-outpost team secrets set <NAME> [--from-file <file>]
+outpost team secrets set <NAME> [--from-file <file>] [--workspace <workspace>]...
 outpost team secrets list
 outpost team secrets delete <NAME>
 outpost accounts add --agent claude-code|codex --kind subscription|api_key --name <name> [--from-file <file>]
@@ -179,9 +321,27 @@ outpost accounts remove <id>
 outpost secrets set <NAME> [--from-file <file>]
 outpost secrets list
 outpost secrets delete <NAME>
-outpost session-preview --agent claude-code|codex
+outpost session-preview --agent claude-code|codex [--workspace <workspace>]
 outpost audit [--action A] [--actor <user id>] [--since T] [--until T] [--before <id>] [--limit N]
+outpost workspaces register <name> --hub parley|github|git --repo <repo> --default-branch <branch> \
+    --health <command> --image <image> [--hub-url <url>] [--health-timeout S] [--adopt-policy] \
+    [--accept-weak-policy] [--protect GLOB=APPROVER]... [--protect-block GLOB]... [--credential-file <file>]
+outpost workspaces list
+outpost workspaces show <workspace>
+outpost workspaces set <workspace> [--model ROLE=MODEL[@PROVIDER]]... [--health <command>] [--health-timeout S] [--image <image>] [--paused|--resumed]
+outpost workspaces recheck <workspace> [--health-timeout S]
+outpost workspaces protect <workspace> <glob> --approver <member id> | --block
+outpost workspaces unprotect <workspace> <glob>
+outpost workspaces issues <workspace>
 ```
+
+A workspace is named by its id or its name. `workspaces register` reads
+the hub's credential from standard input or `--credential-file`, never from
+an argument: for Parley and GitHub an empty credential exits 2 (`no
+credential on stdin`) before any request; for plain Git standard input is
+read only when it is not a terminal, and an empty credential sends none.
+`register` and `recheck` wait for the health command, up to its timeout
+(default 600 s; `--health-timeout`) plus 120 seconds.
 
 A credential or secret value is never an argument: `add` and `set` read it
 from standard input, or from `--from-file`, with one trailing line break
@@ -200,5 +360,5 @@ cannot be reached or the command is wrong.
 ```sh
 go test ./... -count=1
 go vet ./...
-go test -tags podman ./test/compose/... -count=1   # needs Podman and podman-compose
+go test -tags podman ./internal/engine/... ./test/compose/... -count=1   # needs Podman (CONTAINER_HOST naming its socket) and podman-compose
 ```

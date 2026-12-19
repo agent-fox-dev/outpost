@@ -16,10 +16,13 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
+	"github.com/agent-fox-dev/outpost/internal/workspaces"
 )
 
 // MountPoint is where the API is served, whatever config.toml says: apikit's
@@ -42,6 +45,9 @@ type Options struct {
 	// AuditPruneEvery is how often the running server removes audit entries
 	// older than a year; zero means audit.PruneEvery.
 	AuditPruneEvery time.Duration
+	// Engine is the container engine the server runs containers on; nil
+	// means engine.Unavailable, whose every call fails as unreachable.
+	Engine engine.Engine
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -61,6 +67,7 @@ type Server struct {
 	db     *apikit.DB
 	teamID string
 	vault  *vault.Vault
+	engine engine.Engine
 
 	pruneEvery time.Duration
 	stopPruner func()
@@ -183,6 +190,15 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	memberSecrets.Register(meGroup, teamGroup)
 	teamGroup.GET("/audit", team.AdminOnly(db.SqlDB, audit.ReadHandler(db.SqlDB)))
 
+	eng := opts.Engine
+	if eng == nil {
+		eng = engine.Unavailable
+	}
+	// The workspace endpoints sit behind membership; their writes need
+	// workspaces:admin and the Admin role.
+	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
+	ws.Register(api.APIGroup())
+
 	// The pruner starts last, once nothing can fail: Shutdown, or the end of
 	// Start, stops it.
 	pruneEvery := opts.AuditPruneEvery
@@ -190,7 +206,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery = audit.PruneEvery
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
-	return &Server{api: api, db: db, teamID: teamID, vault: v, pruneEvery: pruneEvery, stopPruner: stop}, nil
+	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop}, nil
 }
 
 // requirePermission is middleware that refuses a PAT without the permission
@@ -207,11 +223,13 @@ func requirePermission(resource, action string) echo.MiddlewareFunc {
 }
 
 // loadVault loads the secret key from apikit's configuration directory,
-// creating it only while no sealed value is stored.
+// creating it only while no sealed value is stored: no agent account or
+// team key, no secret, and no workspace with a credential.
 func loadVault(ctx context.Context, db *apikit.DB) (*vault.Vault, error) {
 	var sealed int
 	if err := db.SqlDB.QueryRowContext(ctx,
-		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)`,
+		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)
+		      + (SELECT COUNT(*) FROM outpost_workspaces WHERE length(credential) > 0)`,
 	).Scan(&sealed); err != nil {
 		return nil, fmt.Errorf("counting the sealed values: %w", err)
 	}
@@ -268,6 +286,9 @@ func (s *Server) TeamID() string { return s.teamID }
 
 // Vault seals and opens values under the server's secret key.
 func (s *Server) Vault() *vault.Vault { return s.vault }
+
+// Engine is the container engine the server runs containers on.
+func (s *Server) Engine() engine.Engine { return s.engine }
 
 // AuditPruneEvery is how often the running server removes old audit
 // entries.

@@ -1,11 +1,22 @@
 # Outpost with its configuration and data on the named volume outpost-data.
 # The first start needs OUTPOST_ADMIN_EMAIL and prints the bootstrap admin
 # token once to the container log: podman compose logs outpost
+#
+# The server runs its health checks in containers on the host's Podman,
+# whose API socket is mounted at /run/podman/podman.sock: the rootful
+# socket by default, or the one OUTPOST_PODMAN_SOCKET names, such as
+# $XDG_RUNTIME_DIR/podman/podman.sock for rootless Podman. Holding that
+# socket is root on that engine whatever the uid, so the service runs as
+# uid 0, which rootless Podman maps to the invoking user, without SELinux
+# labels, which would keep it from the socket.
 services:
   outpost:
     build:
       context: .
       dockerfile: Containerfile
+    user: "0:0"
+    security_opt:
+      - label=disable
     ports:
       - "8080:8080"
     environment:
@@ -13,6 +24,7 @@ services:
       OUTPOST_TEAM_NAME: ${OUTPOST_TEAM_NAME:-team}
     volumes:
       - outpost-data:/data
+      - ${OUTPOST_PODMAN_SOCKET:-/run/podman/podman.sock}:/run/podman/podman.sock
     restart: unless-stopped
 
 volumes:

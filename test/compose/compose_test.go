@@ -138,6 +138,14 @@ func TestCompose_UpRestartKeepsTeam(t *testing.T) {
 		t.Fatalf("the start after down and up logged an admin token:\n%s", third)
 	}
 
+	// The server reaches the host's Podman through the mounted socket: its
+	// ping at start, which runs beside the start for at most 5 s, logs no
+	// warning.
+	time.Sleep(6 * time.Second)
+	if log := p.logs(); strings.Contains(log, "container engine unreachable") {
+		t.Fatalf("the server did not reach the container engine through the mounted socket:\n%s", log)
+	}
+
 	volume := p.name + "_outpost-data"
 	if out, err := exec.Command("podman", "volume", "inspect", volume).CombinedOutput(); err != nil {
 		t.Fatalf("podman volume inspect %s: %v\n%s", volume, err, out)

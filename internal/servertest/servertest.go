@@ -1,7 +1,8 @@
 // Package servertest runs a real Outpost server for tests: built through
 // server.New, the constructor `outpost serve` uses, on a temporary
 // database, listening on an ephemeral loopback port, with a fake `github`
-// OAuth provider configured.
+// OAuth provider configured and, unless WithEngine gives another, the local
+// test engine of enginetest as its container engine.
 package servertest
 
 import (
@@ -25,6 +26,8 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -70,6 +73,8 @@ type config struct {
 	configDir       string
 	dataDir         string
 	auditPruneEvery time.Duration
+	engineSet       bool
+	engine          engine.Engine
 }
 
 // Option configures New.
@@ -122,6 +127,13 @@ func WithAuditPruneEvery(d time.Duration) Option {
 	return func(c *config) { c.auditPruneEvery = d }
 }
 
+// WithEngine makes e the server's container engine; nil gives the server
+// none, so that every call needing one fails as unreachable. Without it the
+// server runs on a fresh enginetest.Local.
+func WithEngine(e engine.Engine) Option {
+	return func(c *config) { c.engine, c.engineSet = e, true }
+}
+
 // WithRecorder records every request and its answer in Server.Recorder.
 func WithRecorder() Option {
 	return func(c *config) { c.recorder = true }
@@ -170,6 +182,12 @@ userinfo_url = %q
 		s.Recorder = &Recorder{}
 		pre = append(pre, s.Recorder.middleware())
 	}
+	eng := cfg.engine
+	if !cfg.engineSet {
+		local := enginetest.New()
+		t.Cleanup(func() { _ = local.Close() })
+		eng = local
+	}
 	var stdout bytes.Buffer
 	srv, err := server.New(context.Background(), server.Options{
 		AdminEmail:      AdminEmail,
@@ -177,6 +195,7 @@ userinfo_url = %q
 		Stdout:          &stdout,
 		Pre:             pre,
 		AuditPruneEvery: cfg.auditPruneEvery,
+		Engine:          eng,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -233,6 +252,16 @@ func isBootstrapped(t testing.TB, dataDir string) bool {
 
 // TeamID is the id of the team's organization.
 func (s *Server) TeamID() string { return s.srv.TeamID() }
+
+// Engine is the server's container engine.
+func (s *Server) Engine() engine.Engine { return s.srv.Engine() }
+
+// LocalEngine is the server's engine when it is an enginetest.Local, the
+// default, and nil otherwise.
+func (s *Server) LocalEngine() *enginetest.Local {
+	local, _ := s.srv.Engine().(*enginetest.Local)
+	return local
+}
 
 // AuditPruneEvery is how often the server removes old audit entries.
 func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/agent-fox-dev/outpost/internal/servertest"
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
 // preview fetches the caller's session preview for the agent and fails the
@@ -126,5 +127,72 @@ func TestSessionPreview_Secrets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// registerWorkspace registers a plain Git workspace of the name, on a new
+// repository served over HTTP, through the Admin's key, and returns its id.
+func registerWorkspace(t *testing.T, s *servertest.Server, adminKey, name string) string {
+	t.Helper()
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", gitrepo.New(t))
+	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
+		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
+		"health_command": "true", "image": "registry.test/" + name + ":1",
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
+	}
+	var w struct {
+		ID string `json:"id"`
+	}
+	r.JSON(t, &w)
+	return w.ID
+}
+
+func TestSessionPreview_Workspace(t *testing.T) {
+	s := servertest.New(t)
+	_, adminKey := s.AdminKey(t)
+	_, keyA := s.MakeMember(t, "ann")
+	s.AddTeamKey(t, adminKey, "codex", "ci")
+	w1 := registerWorkspace(t, s, adminKey, "web")
+	registerWorkspace(t, s, adminKey, "docs")
+	w2 := registerWorkspace(t, s, adminKey, "api")
+
+	if r := s.Do(t, http.MethodPut, "/api/v1/team/secrets/A", adminKey, map[string]any{"value": "a-value", "workspaces": []string{w1}}); r.Status != http.StatusNoContent {
+		t.Fatalf("setting A for web: status %d: %s", r.Status, r.Body)
+	}
+	s.SetSecret(t, adminKey, "/api/v1/team/secrets", "B", "b-value")
+
+	for _, tc := range []struct {
+		name      string
+		workspace string
+		want      []any
+	}{
+		{"web by id", w1, []any{"A", "B"}},
+		{"web by name", "web", []any{"A", "B"}},
+		{"api by id", w2, []any{"B"}},
+		{"docs by name", "docs", []any{"B"}},
+		{"no workspace", "", []any{"B"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/api/v1/me/session-preview?agent=codex"
+			if tc.workspace != "" {
+				path += "&workspace=" + tc.workspace
+			}
+			r := s.Do(t, http.MethodGet, path, keyA, nil)
+			if r.Status != http.StatusOK {
+				t.Fatalf("status %d, want 200: %s", r.Status, r.Body)
+			}
+			var body map[string]any
+			r.JSON(t, &body)
+			if !reflect.DeepEqual(body["secrets"], tc.want) {
+				t.Fatalf("secrets %#v, want %#v", body["secrets"], tc.want)
+			}
+		})
+	}
+
+	r := s.Do(t, http.MethodGet, "/api/v1/me/session-preview?agent=codex&workspace=nope", keyA, nil)
+	if r.Status != http.StatusNotFound || r.ErrorMessage() != "workspace not found" {
+		t.Fatalf("an unknown workspace: got %d %q, want 404 %q", r.Status, r.ErrorMessage(), "workspace not found")
 	}
 }

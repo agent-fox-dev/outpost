@@ -1,0 +1,323 @@
+// Package enginetest holds Local, an engine.Engine for tests that runs each
+// container's command on the host, in temporary directories that stand in
+// for the volumes.
+package enginetest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/agent-fox-dev/outpost/internal/engine"
+)
+
+// Local is an engine that runs a container's Cmd on the host, with the
+// host's sh, in place of the image. Each volume is a temporary directory,
+// and every occurrence of a mount path (such as /workspace) in Cmd's
+// arguments, in Workdir and in Env's values is rewritten to its volume's
+// directory. It records every Run for assertions, kills a run's process
+// group at its Timeout, can be told that an image lacks git, and can be set
+// unreachable. It is safe for concurrent use.
+type Local struct {
+	mu          sync.Mutex
+	unreachable bool
+	noGit       map[string]bool
+	volumes     map[string]string // name → directory
+	runs        []Run
+	running     int
+}
+
+// Run is one recorded run: the spec as given, before any path was
+// rewritten, and its outcome.
+type Run struct {
+	Image   string
+	Cmd     []string
+	Env     map[string]string
+	Volumes map[string]string
+	Workdir string
+	// ExitCode is the command's exit code, 127 for a command not found.
+	ExitCode int
+	// TimedOut is true when the run reached its Timeout.
+	TimedOut bool
+	// Killed is true when the run's process group was killed, at its
+	// Timeout, and KilledAfter is how long after its start that was.
+	Killed      bool
+	KilledAfter time.Duration
+}
+
+// New returns a local engine with no volumes.
+func New() *Local {
+	return &Local{noGit: map[string]bool{}, volumes: map[string]string{}}
+}
+
+// Close removes the directories of the volumes that still exist.
+func (l *Local) Close() error {
+	l.mu.Lock()
+	dirs := slices.Collect(maps.Values(l.volumes))
+	clear(l.volumes)
+	l.mu.Unlock()
+	var errs []error
+	for _, dir := range dirs {
+		errs = append(errs, os.RemoveAll(dir))
+	}
+	return errors.Join(errs...)
+}
+
+// SetUnreachable makes every later call fail as an engine that does not
+// answer, or, with false, answer again.
+func (l *Local) SetUnreachable(unreachable bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unreachable = unreachable
+}
+
+// SetLacksGit makes the image one without git: a run of it whose command
+// is git, or a sh -c script calling git, finds no git and exits 127.
+func (l *Local) SetLacksGit(image string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.noGit[image] = true
+}
+
+// Runs returns a copy of every run so far, in order.
+func (l *Local) Runs() []Run {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Run, len(l.runs))
+	for i, r := range l.runs {
+		r.Cmd = slices.Clone(r.Cmd)
+		r.Env = maps.Clone(r.Env)
+		r.Volumes = maps.Clone(r.Volumes)
+		out[i] = r
+	}
+	return out
+}
+
+// Volumes returns the names of the volumes that exist, sorted.
+func (l *Local) Volumes() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Sorted(maps.Keys(l.volumes))
+}
+
+// VolumeDir returns the directory of the named volume, or "" when it does
+// not exist.
+func (l *Local) VolumeDir(name string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.volumes[name]
+}
+
+// Running returns how many runs are in progress.
+func (l *Local) Running() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.running
+}
+
+func (l *Local) check() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.unreachable {
+		return engine.Unreachable("the local engine is set unreachable")
+	}
+	return nil
+}
+
+// Ping answers unless the engine is set unreachable.
+func (l *Local) Ping(context.Context) error { return l.check() }
+
+// CreateVolume creates the named volume's directory; a volume that exists
+// is an error.
+func (l *Local) CreateVolume(_ context.Context, name string) error {
+	if err := l.check(); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "outpost-volume-")
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.volumes[name]; ok {
+		os.RemoveAll(dir)
+		return fmt.Errorf("volume %s exists", name)
+	}
+	l.volumes[name] = dir
+	return nil
+}
+
+// RemoveVolume removes the named volume and its directory; a volume that
+// does not exist is an error.
+func (l *Local) RemoveVolume(_ context.Context, name string) error {
+	if err := l.check(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	dir, ok := l.volumes[name]
+	delete(l.volumes, name)
+	l.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("no such volume %s", name)
+	}
+	return os.RemoveAll(dir)
+}
+
+// gitMissing is what a shell prints for a command it cannot find.
+const gitMissing = "sh: git: not found"
+
+// Run runs spec.Cmd on the host as described on Local and records it.
+func (l *Local) Run(ctx context.Context, spec engine.RunSpec) (engine.Result, error) {
+	if err := l.check(); err != nil {
+		return engine.Result{}, err
+	}
+	if len(spec.Cmd) == 0 {
+		return engine.Result{}, errors.New("no command to run")
+	}
+	l.mu.Lock()
+	mounts := map[string]string{} // mount path → directory
+	for name, path := range spec.Volumes {
+		dir, ok := l.volumes[name]
+		if !ok {
+			l.mu.Unlock()
+			return engine.Result{}, fmt.Errorf("no such volume %s", name)
+		}
+		mounts[path] = dir
+	}
+	noGit := l.noGit[spec.Image]
+	l.running++
+	l.mu.Unlock()
+
+	rec := Run{
+		Image:   spec.Image,
+		Cmd:     slices.Clone(spec.Cmd),
+		Env:     maps.Clone(spec.Env),
+		Volumes: maps.Clone(spec.Volumes),
+		Workdir: spec.Workdir,
+	}
+	res, err := l.run(ctx, spec, mounts, noGit, &rec)
+	rec.ExitCode, rec.TimedOut = res.ExitCode, res.TimedOut
+
+	l.mu.Lock()
+	l.running--
+	l.runs = append(l.runs, rec)
+	l.mu.Unlock()
+	return res, err
+}
+
+func (l *Local) run(ctx context.Context, spec engine.RunSpec, mounts map[string]string, noGit bool, rec *Run) (engine.Result, error) {
+	rewrite := rewriter(mounts)
+	args := make([]string, len(spec.Cmd))
+	for i, a := range spec.Cmd {
+		args[i] = rewrite(a)
+	}
+	if noGit {
+		switch {
+		case filepath.Base(args[0]) == "git":
+			return engine.Result{ExitCode: 127, Output: gitMissing + "\n"}, nil
+		case filepath.Base(args[0]) == "sh" && len(args) >= 3 && args[1] == "-c":
+			args[2] = `git() { echo "` + gitMissing + `" >&2; return 127; }; ` + args[2]
+		}
+	}
+
+	scratch, err := os.MkdirTemp("", "outpost-run-")
+	if err != nil {
+		return engine.Result{}, err
+	}
+	defer os.RemoveAll(scratch)
+	workdir := rewrite(spec.Workdir)
+	if workdir == "" {
+		workdir = scratch
+	}
+
+	// The environment of a container: the spec's, with what a shell needs
+	// to find its commands, and a home of its own, so that the host's git
+	// configuration stays out.
+	env := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + scratch, "TMPDIR=" + os.TempDir(),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+	}
+	for _, k := range slices.Sorted(maps.Keys(spec.Env)) {
+		env = append(env, k+"="+rewrite(spec.Env[k]))
+	}
+
+	var out bytes.Buffer
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = workdir
+	cmd.Env = env
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = time.Second
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return engine.Result{ExitCode: 127, Output: "sh: " + spec.Cmd[0] + ": not found\n"}, nil
+		}
+		return engine.Result{}, err
+	}
+	pgid := cmd.Process.Pid
+	killGroup := func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var timeout <-chan time.Time
+	if spec.Timeout > 0 {
+		timer := time.NewTimer(spec.Timeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	var timedOut bool
+	var ctxErr error
+	select {
+	case <-done:
+	case <-timeout:
+		killGroup()
+		timedOut = true
+		rec.Killed, rec.KilledAfter = true, time.Since(start)
+		<-done
+	case <-ctx.Done():
+		killGroup()
+		ctxErr = ctx.Err()
+		<-done
+	}
+	// A container's processes end with it: whatever the command left in
+	// the background goes too.
+	killGroup()
+	if ctxErr != nil {
+		return engine.Result{}, fmt.Errorf("running %s: %w", spec.Cmd[0], ctxErr)
+	}
+	res := engine.Result{
+		ExitCode: cmd.ProcessState.ExitCode(),
+		Output:   engine.LastLines(out.String(), engine.OutputLines),
+		TimedOut: timedOut,
+	}
+	return res, nil
+}
+
+// rewriter returns a function that replaces every occurrence of a mount
+// path with its directory, the longest path first, so that /workspace/sub
+// mounted beside /workspace keeps its own directory.
+func rewriter(mounts map[string]string) func(string) string {
+	paths := slices.Collect(maps.Keys(mounts))
+	sort.Slice(paths, func(i, j int) bool { return len(paths[i]) > len(paths[j]) })
+	pairs := make([]string, 0, 2*len(paths))
+	for _, p := range paths {
+		pairs = append(pairs, p, mounts[p])
+	}
+	if len(pairs) == 0 {
+		return func(s string) string { return s }
+	}
+	r := strings.NewReplacer(pairs...)
+	return r.Replace
+}

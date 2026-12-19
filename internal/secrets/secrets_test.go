@@ -11,12 +11,18 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
-// secret is a secret as the API lists it.
+// teamSecrets is the base of the team secret endpoints.
+const teamSecrets = "/api/v1/team/secrets"
+
+// secret is a secret as the API lists it. Workspaces is listed for a team
+// secret only.
 type secret struct {
-	Name      string `json:"name"`
-	UpdatedAt string `json:"updated_at"`
+	Name       string   `json:"name"`
+	UpdatedAt  string   `json:"updated_at"`
+	Workspaces []string `json:"workspaces"`
 }
 
 // list lists the secrets at base, failing the test on anything but 200, and
@@ -44,7 +50,12 @@ func list(t *testing.T, s *servertest.Server, credential, base string) ([]secret
 			fields = append(fields, k)
 		}
 		slices.Sort(fields)
-		if want := []string{"name", "updated_at"}; !slices.Equal(fields, want) {
+		want := []string{"name", "updated_at"}
+		if base == teamSecrets {
+			// A team secret also lists the workspaces it is limited to.
+			want = []string{"name", "updated_at", "workspaces"}
+		}
+		if !slices.Equal(fields, want) {
 			t.Fatalf("GET %s: listed fields %v, want exactly %v", base, fields, want)
 		}
 	}
@@ -105,7 +116,7 @@ func TestSetSecret_PersonalAndTeam(t *testing.T) {
 				}
 			}
 
-			values, err := secrets.ForSession(context.Background(), s.DB().SqlDB, s.Vault(), reader)
+			values, err := secrets.ForSession(context.Background(), s.DB().SqlDB, s.Vault(), reader, "")
 			if err != nil {
 				t.Fatalf("ForSession: %v", err)
 			}
@@ -256,5 +267,104 @@ func TestDeleteSecret(t *testing.T) {
 	}
 	if got, _ := list(t, s, memberKey, "/api/v1/me/secrets"); !slices.Equal(secretNames(got), []string{"SHARED"}) {
 		t.Fatalf("the member lists %v after the team's delete, want [SHARED]", secretNames(got))
+	}
+}
+
+// registerWorkspace registers a plain Git workspace of the name, on a new
+// repository served over HTTP, through the Admin's key, and returns its id.
+func registerWorkspace(t *testing.T, s *servertest.Server, adminKey, name string) string {
+	t.Helper()
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", gitrepo.New(t))
+	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
+		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
+		"health_command": "true", "image": "registry.test/" + name + ":1",
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
+	}
+	var w struct {
+		ID string `json:"id"`
+	}
+	r.JSON(t, &w)
+	return w.ID
+}
+
+// workspacesOf is the workspaces the team secret name lists, failing the
+// test when it is not listed.
+func workspacesOf(t *testing.T, s *servertest.Server, adminKey, name string) []string {
+	t.Helper()
+	got, _ := list(t, s, adminKey, teamSecrets)
+	for _, sec := range got {
+		if sec.Name == name {
+			if sec.Workspaces == nil {
+				t.Fatalf("%s lists no workspaces array", name)
+			}
+			return sec.Workspaces
+		}
+	}
+	t.Fatalf("%s is not listed: %v", name, secretNames(got))
+	return nil
+}
+
+func TestTeamSecret_UnknownWorkspace(t *testing.T) {
+	s := servertest.New(t)
+	_, adminKey := s.AdminKey(t)
+	web := registerWorkspace(t, s, adminKey, "web")
+	docs := registerWorkspace(t, s, adminKey, "docs")
+	put := func(body map[string]any) *servertest.Response {
+		return s.Do(t, http.MethodPut, teamSecrets+"/X", adminKey, body)
+	}
+	wantStored := func(t *testing.T, r *servertest.Response, workspaces []string) {
+		t.Helper()
+		if r.Status != http.StatusNoContent {
+			t.Fatalf("PUT X: status %d: %s", r.Status, r.Body)
+		}
+		if got := workspacesOf(t, s, adminKey, "X"); !slices.Equal(got, workspaces) {
+			t.Fatalf("X lists workspaces %v, want %v", got, workspaces)
+		}
+	}
+	// scopes renders every stored workspaces list, which StoredSecrets
+	// leaves out.
+	scopes := func(t *testing.T) string {
+		t.Helper()
+		var out string
+		if err := s.DB().SqlDB.QueryRow(`SELECT coalesce(group_concat(workspaces, '|'), '') FROM outpost_secrets`).Scan(&out); err != nil {
+			t.Fatalf("reading the stored workspaces lists: %v", err)
+		}
+		return out
+	}
+	wantRefused := func(t *testing.T, body map[string]any, message string) {
+		t.Helper()
+		before := s.StoredSecrets(t)
+		list := scopes(t)
+		r := put(body)
+		if r.Status != http.StatusBadRequest || r.ErrorMessage() != message {
+			t.Fatalf("got %d %q, want 400 %q", r.Status, r.ErrorMessage(), message)
+		}
+		after := scopes(t)
+		if now := s.StoredSecrets(t); now != before || after != list {
+			t.Fatalf("the refused PUT changed the secrets:\nbefore %s %s\nafter %s %s", before, list, now, after)
+		}
+	}
+
+	wantRefused(t, map[string]any{"value": "v", "workspaces": []string{"nope"}}, "unknown workspace nope")
+	wantRefused(t, map[string]any{"value": "v", "workspaces": []string{web, "nope"}}, "unknown workspace nope")
+	wantRefused(t, map[string]any{"value": "v", "workspaces": "web"}, "workspaces must be a list of workspace ids or names")
+	if got, _ := list(t, s, adminKey, teamSecrets); len(got) != 0 {
+		t.Fatalf("a refused PUT stored %v", secretNames(got))
+	}
+
+	wantStored(t, put(map[string]any{"value": "v1", "workspaces": []string{web}}), []string{web})
+	wantStored(t, put(map[string]any{"value": "v2"}), []string{web})
+	wantRefused(t, map[string]any{"value": "v3", "workspaces": []string{"nope"}}, "unknown workspace nope")
+	wantStored(t, put(map[string]any{"value": "v4", "workspaces": []string{"docs", web}}), []string{docs, web})
+	wantStored(t, put(map[string]any{"value": "v5", "workspaces": []string{}}), []string{})
+
+	values, err := secrets.ForSession(context.Background(), s.DB().SqlDB, s.Vault(), "someone", "")
+	if err != nil {
+		t.Fatalf("ForSession: %v", err)
+	}
+	if values["X"] != "v5" {
+		t.Fatalf("a session in no workspace gets X %q, want v5 once its list is cleared", values["X"])
 	}
 }

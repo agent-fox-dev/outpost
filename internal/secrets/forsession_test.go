@@ -2,6 +2,7 @@ package secrets_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -64,7 +65,7 @@ func TestForSession_OwnerAndTeamOnly(t *testing.T) {
 		}
 
 		for _, m := range members {
-			got, err := secrets.ForSession(ctx, db, v, m)
+			got, err := secrets.ForSession(ctx, db, v, m, "")
 			if err != nil {
 				rt.Fatalf("ForSession(%s): %v", m, err)
 			}
@@ -88,6 +89,87 @@ func TestForSession_OwnerAndTeamOnly(t *testing.T) {
 							rt.Fatalf("ForSession(%s)[%s] holds %s's personal %s", m, gotName, other, name)
 						}
 					}
+				}
+			}
+		}
+	})
+}
+
+func TestForSession_WorkspaceScopes(t *testing.T) {
+	s := servertest.New(t)
+	db := s.DB().SqlDB
+	v := s.Vault()
+	ctx := context.Background()
+	pool := []string{"GH_TOKEN", "NPM_TOKEN", "AWS_KEY", "A", "B"}
+	var seq int
+
+	insert := func(rt *rapid.T, scope, owner, name string, workspaces []string) string {
+		seq++
+		value := fmt.Sprintf("value-%d-%s-%s", seq, scope, name)
+		sealed, err := v.Seal([]byte(value))
+		if err != nil {
+			rt.Fatal(err)
+		}
+		list, err := json.Marshal(workspaces)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at, workspaces) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			uuid.NewString(), scope, owner, name, sealed, "2026-01-01T00:00:00.000Z", string(list),
+		); err != nil {
+			rt.Fatal(err)
+		}
+		return value
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		if _, err := db.Exec(`DELETE FROM outpost_secrets`); err != nil {
+			rt.Fatal(err)
+		}
+		workspaces := make([]string, rapid.IntRange(1, 3).Draw(rt, "workspaces"))
+		for i := range workspaces {
+			workspaces[i] = uuid.NewString()
+		}
+		// A team secret's workspaces: a subset of the workspaces, possibly
+		// none, meaning every workspace.
+		type teamSecret struct {
+			value      string
+			workspaces []string
+		}
+		team := map[string]teamSecret{}
+		for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom(pool), 0, len(pool), rapid.ID[string]).Draw(rt, "team secrets") {
+			scoped := rapid.SliceOfNDistinct(rapid.SampledFrom(workspaces), 0, len(workspaces), rapid.ID[string]).Draw(rt, "workspaces of "+name)
+			if scoped == nil {
+				scoped = []string{}
+			}
+			team[name] = teamSecret{insert(rt, "team", "", name, scoped), scoped}
+		}
+		owners := []string{"member-0", "member-1"}
+		personal := map[string]map[string]string{}
+		for _, m := range owners {
+			personal[m] = map[string]string{}
+			for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom(pool), 0, 3, rapid.ID[string]).Draw(rt, "secrets of "+m) {
+				personal[m][name] = insert(rt, "member", m, name, []string{})
+			}
+		}
+
+		// "" is a session in no workspace: only the unscoped team secrets.
+		for _, m := range owners {
+			for _, w := range append([]string{""}, workspaces...) {
+				got, err := secrets.ForSession(ctx, db, v, m, w)
+				if err != nil {
+					rt.Fatalf("ForSession(%s, %q): %v", m, w, err)
+				}
+				want := map[string]string{}
+				for name, sec := range team {
+					if len(sec.workspaces) == 0 || slices.Contains(sec.workspaces, w) {
+						want[name] = sec.value
+					}
+				}
+				maps.Copy(want, personal[m])
+				if !maps.Equal(got, want) {
+					rt.Fatalf("ForSession(%s, %q) gives %v, want %v", m, w, got, want)
 				}
 			}
 		}

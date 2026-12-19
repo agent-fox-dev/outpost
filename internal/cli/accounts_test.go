@@ -11,6 +11,7 @@ import (
 	"github.com/txsvc/apikit"
 
 	"github.com/agent-fox-dev/outpost/internal/servertest"
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
 // fixtureValue is the value of every secret a fixture sets.
@@ -27,10 +28,26 @@ func writeFile(t *testing.T, content string) string {
 	return path
 }
 
+// registerWorkspace registers a plain Git workspace of the name, on a new
+// repository served over HTTP, through the Admin's key.
+func registerWorkspace(t *testing.T, s *servertest.Server, adminKey, name string) {
+	t.Helper()
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", gitrepo.New(t))
+	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
+		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
+		"health_command": "true", "image": "registry.test/" + name + ":1",
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
+	}
+}
+
 func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 	t.Setenv("AK_CONFIG_DIR", t.TempDir())
 	s := servertest.New(t, servertest.WithRecorder())
 	_, adminKey := s.AdminKey(t)
+	registerWorkspace(t, s, adminKey, "web")
+	registerWorkspace(t, s, adminKey, "docs")
 
 	cases := []struct {
 		name  string
@@ -98,6 +115,11 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 				method: http.MethodPut, path: "/api/v1/team/secrets/TEAM_TOKEN", body: `{"value":"team-secret-value-8901"}`,
 				hidden: "team-secret-value-8901", names: "TEAM_TOKEN", noBody: true}
 		}},
+		{"team secrets set for workspaces", func(*testing.T) fixture {
+			return fixture{args: []string{"team", "secrets", "set", "SCOPED", "--workspace", "web", "--workspace", "docs"}, key: adminKey, stdin: "scoped-value-2345\n",
+				method: http.MethodPut, path: "/api/v1/team/secrets/SCOPED", body: `{"value":"scoped-value-2345","workspaces":["web","docs"]}`,
+				hidden: "scoped-value-2345", names: "SCOPED", noBody: true}
+		}},
 		{"team secrets list", func(t *testing.T) fixture {
 			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "TEAM_LISTED", fixtureValue)
 			return fixture{args: []string{"team", "secrets", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/team/secrets",
@@ -113,6 +135,12 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 			return fixture{args: []string{"session-preview", "--agent", "codex"}, key: adminKey,
 				method: http.MethodGet, path: "/api/v1/me/session-preview", query: "agent=codex",
 				hidden: servertest.AccountCredential("previewed"), names: id}
+		}},
+		{"session-preview in a workspace", func(t *testing.T) fixture {
+			id := s.ConnectAccount(t, adminKey, "codex", "api_key", "in-web").ID
+			return fixture{args: []string{"session-preview", "--agent", "codex", "--workspace", "web"}, key: adminKey,
+				method: http.MethodGet, path: "/api/v1/me/session-preview", query: "agent=codex&workspace=web",
+				hidden: servertest.AccountCredential("in-web"), names: id}
 		}},
 		{"audit", func(t *testing.T) fixture {
 			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "AUDITED", fixtureValue)
@@ -167,28 +195,35 @@ func TestAccountCommands_RefuseValuesOnTheCommandLine(t *testing.T) {
 func TestAccountCommands_ReportAPIErrors(t *testing.T) {
 	t.Setenv("AK_CONFIG_DIR", t.TempDir())
 	s := servertest.New(t)
+	_, adminKey := s.AdminKey(t)
 	_, memberKey := s.MakeMember(t, "mem")
 	cases := []struct {
 		name    string
+		key     string // the Member's key when empty
 		args    []string
 		stdin   string
 		status  int
 		message string
 	}{
-		{"a session preview with no account", []string{"session-preview", "--agent", "claude-code"}, "", http.StatusConflict, "connect an account for claude-code"},
-		{"a Member adding a team key", []string{"team", "keys", "add", "--agent", "codex", "--name", "n"}, "k\n", http.StatusForbidden, "forbidden"},
-		{"deleting a secret that does not exist", []string{"secrets", "delete", "MISSING"}, "", http.StatusNotFound, "secret not found"},
+		{"a session preview with no account", "", []string{"session-preview", "--agent", "claude-code"}, "", http.StatusConflict, "connect an account for claude-code"},
+		{"a Member adding a team key", "", []string{"team", "keys", "add", "--agent", "codex", "--name", "n"}, "k\n", http.StatusForbidden, "forbidden"},
+		{"deleting a secret that does not exist", "", []string{"secrets", "delete", "MISSING"}, "", http.StatusNotFound, "secret not found"},
+		{"a team secret for an unknown workspace", adminKey, []string{"team", "secrets", "set", "X", "--workspace", "nope"}, "v\n", http.StatusBadRequest, "unknown workspace nope"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, _ := runIn(t, s.URL, memberKey, tc.stdin, tc.args...)
+			key := tc.key
+			if key == "" {
+				key = memberKey
+			}
+			code, stdout, _ := runIn(t, s.URL, key, tc.stdin, tc.args...)
 			if code != 1 {
 				t.Fatalf("exit code %d, want 1\nstdout:\n%s", code, stdout)
 			}
 			if !strings.Contains(stdout, tc.message) {
 				t.Fatalf("stdout does not carry %q:\n%s", tc.message, stdout)
 			}
-			code, stdout, _ = runIn(t, s.URL, memberKey, tc.stdin, append(tc.args, "--json")...)
+			code, stdout, _ = runIn(t, s.URL, key, tc.stdin, append(tc.args, "--json")...)
 			var env struct {
 				Error struct {
 					Code    int    `json:"code"`

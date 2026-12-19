@@ -8,10 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/agent-fox-dev/outpost/internal/testutil"
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 )
 
 const e2eAdminEmail = "admin@example.com"
@@ -101,6 +104,13 @@ func showTeam(t *testing.T, j *joinedTeam, credential string) cliTeam {
 // person who joined the team.
 func startAndJoin(t *testing.T) *joinedTeam {
 	t.Helper()
+	return startAndJoinWith(t)
+}
+
+// startAndJoinWith is startAndJoin with the extra environment variables
+// given to `outpost serve`.
+func startAndJoinWith(t *testing.T, extraEnv ...string) *joinedTeam {
+	t.Helper()
 	j := &joinedTeam{d: newInstallDirs(t), oauth: testutil.NewFakeOAuth(t)}
 	writeConfig(t, j.d, fmt.Sprintf(`[server]
 port = 0
@@ -115,7 +125,7 @@ authorize_url = %q
 token_url = %q
 userinfo_url = %q
 `, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
-	j.s = startServe(t, j.d, []string{"--admin-email", e2eAdminEmail})
+	j.s = startServe(t, j.d, []string{"--admin-email", e2eAdminEmail}, extraEnv...)
 	tokens := adminTokenPattern.FindAllString(j.s.stdout.String(), -1)
 	if len(tokens) != 1 {
 		t.Fatalf("the first start printed %d admin tokens, want 1", len(tokens))
@@ -358,4 +368,155 @@ func TestE2E_SubscriptionStaysWithItsOwner(t *testing.T) {
 	j.s.stop(t)
 	j.s = startServe(t, j.d, nil)
 	ownPreview()
+}
+
+// localEngineEnv selects the local test engine of a binary built with the
+// tag e2e_local, so a workspace's health check runs on the host.
+const localEngineEnv = "OUTPOST_ENGINE=local"
+
+// workspaceView is the part of a workspace's answer the paths read.
+type workspaceView struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	State          string   `json:"state"`
+	StateReason    string   `json:"state_reason"`
+	Guarantee      string   `json:"guarantee"`
+	ItemsAllowed   bool     `json:"items_allowed"`
+	ItemsReason    string   `json:"items_reason"`
+	RequiredChecks []string `json:"required_checks"`
+	ProtectedPaths []struct {
+		ID     string `json:"id"`
+		Glob   string `json:"glob"`
+		Block  bool   `json:"block"`
+		Origin string `json:"origin"`
+	} `json:"protected_paths"`
+}
+
+// outpostChecks are the checks a hub's landing policy must require.
+var outpostChecks = []string{"outpost-gate", "outpost-review", "outpost-release"}
+
+// holdsAll reports whether every value of want is in got.
+func holdsAll(got, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(got, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// assertNotStored fails the test when the server's output or a file of the
+// data directory holds the value.
+func assertNotStored(t *testing.T, j *joinedTeam, value string) {
+	t.Helper()
+	if out := j.s.stdout.String() + j.s.stderr.String(); strings.Contains(out, value) {
+		t.Fatalf("the server's output holds the hub token:\n%s", out)
+	}
+	files, err := os.ReadDir(j.d.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("the data directory is empty")
+	}
+	for _, f := range files {
+		if f.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(j.d.data, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(value)) {
+			t.Fatalf("%s holds the hub token", f.Name())
+		}
+	}
+}
+
+func TestE2E_RegisterParleyWorkspace(t *testing.T) {
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "docs")
+	p.SetPolicy("docs", fakeparley.Policy{Revision: 3, Default: fakeparley.Requirement{Checks: []string{"ci"}}})
+	j := startAndJoinWith(t, localEngineEnv)
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+
+	var registered workspaceView
+	out := cliJSON(t, j, adminKey, p.Token()+"\n", &registered, "workspaces", "register", "docs",
+		"--hub", "parley", "--repo", "docs", "--hub-url", p.URL(), "--default-branch", "main",
+		"--health", "test -f README.md", "--image", "outpost-test-git",
+		"--adopt-policy", "--protect-block", "secrets/**")
+	if strings.Contains(out, p.Token()) {
+		t.Fatalf("the CLI's output holds the hub token:\n%s", out)
+	}
+	if len(registered.ProtectedPaths) != 1 {
+		t.Fatalf("the registration answered the protected paths %+v, want the one blocked path", registered.ProtectedPaths)
+	}
+	ruleID := registered.ProtectedPaths[0].ID
+
+	policy := p.Policy("docs")
+	if !holdsAll(policy.Default.Checks, outpostChecks) {
+		t.Fatalf("the hub's policy default requires %v, want Outpost's checks among them", policy.Default.Checks)
+	}
+	var rule *fakeparley.Rule
+	for i := range policy.Rules {
+		if policy.Rules[i].Name == "outpost-"+ruleID {
+			rule = &policy.Rules[i]
+		}
+	}
+	if rule == nil || !slices.Equal(rule.Paths, []string{"secrets/**"}) || !rule.Require.Block {
+		t.Fatalf("the hub's policy holds no blocking rule outpost-%s for secrets/**: %+v", ruleID, policy.Rules)
+	}
+
+	var list struct {
+		Workspaces []workspaceView `json:"workspaces"`
+	}
+	cliJSON(t, j, j.memberKey, "", &list, "workspaces", "list")
+	if len(list.Workspaces) != 1 {
+		t.Fatalf("the member lists %d workspaces, want 1", len(list.Workspaces))
+	}
+	docs := list.Workspaces[0]
+	if docs.Name != "docs" || docs.Guarantee != "nobody can bypass the policy" || docs.State != "green" {
+		t.Fatalf("the member sees %+v, want docs, green, guaranteeing that nobody can bypass the policy", docs)
+	}
+	blocked := false
+	for _, pp := range docs.ProtectedPaths {
+		blocked = blocked || (pp.Glob == "secrets/**" && pp.Block && pp.Origin == "outpost")
+	}
+	if !blocked {
+		t.Fatalf("the member's list shows the protected paths %+v, want the blocked secrets/**", docs.ProtectedPaths)
+	}
+
+	j.s.stop(t)
+	assertNotStored(t, j, p.Token())
+}
+
+func TestE2E_RegisterGitHubWorkspaceWeakPolicy(t *testing.T) {
+	g := fakegithub.New(t)
+	repo := g.AddRepo(t, "acme/api")
+	g.SetProtection("acme/api", "main", &fakegithub.Protection{Contexts: []string{"ci"}})
+	j := startAndJoinWith(t, localEngineEnv)
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+
+	var api workspaceView
+	cliJSON(t, j, adminKey, g.Token()+"\n", &api, "workspaces", "register", "api",
+		"--hub", "github", "--repo", "acme/api", "--hub-url", g.URL(), "--default-branch", "main",
+		"--health", "test ! -e BROKEN", "--image", "outpost-test-git")
+	if api.ItemsAllowed || api.ItemsReason != "branch protection does not require Outpost's checks" ||
+		!slices.Equal(api.RequiredChecks, outpostChecks) {
+		t.Fatalf("the weak workspace answered %+v, want it for tasks only, naming the checks to require", api)
+	}
+
+	repo.Commit(t, "main", map[string]string{"BROKEN": "the health command now fails\n"}, "Break the health command")
+	cliJSON(t, j, adminKey, "", &api, "workspaces", "recheck", "api")
+	if api.State != "red" || !strings.HasPrefix(api.StateReason, "check health failed") {
+		t.Fatalf("the recheck answered state %q (%q), want red with check health failed", api.State, api.StateReason)
+	}
+
+	j.s.stop(t)
+	j.s = startServe(t, j.d, nil, localEngineEnv)
+	var shown workspaceView
+	cliJSON(t, j, adminKey, "", &shown, "workspaces", "show", "api")
+	if shown.State != "red" || shown.StateReason != api.StateReason {
+		t.Fatalf("after a restart the workspace is %q (%q), want red (%q)", shown.State, shown.StateReason, api.StateReason)
+	}
 }

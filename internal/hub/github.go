@@ -1,0 +1,235 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// gitHub is a repository on GitHub, called through GitHub's REST API with
+// the credential as a bearer token. GitHub's branch protection is the
+// policy, which Outpost reads and never writes.
+type gitHub struct {
+	spec        Spec
+	base        string // the API base URL without a final slash
+	owner, name string
+	call        caller
+
+	mu            sync.Mutex
+	cloneURL      string // the repository's clone_url, once Reachable read it
+	defaultBranch string // the repository's default_branch, likewise
+}
+
+func newGitHub(spec Spec) *gitHub {
+	owner, name, _ := strings.Cut(spec.Repo, "/")
+	g := &gitHub{spec: spec, base: strings.TrimRight(spec.HubURL, "/"), owner: owner, name: name}
+	g.call = caller{
+		name: spec.HubURL,
+		header: http.Header{
+			"Authorization":        {"Bearer " + string(spec.Credential)},
+			"Accept":               {"application/vnd.github+json"},
+			"X-Github-Api-Version": {"2022-11-28"},
+		},
+		message: gitHubMessage,
+	}
+	return g
+}
+
+// gitHubMessage reads the message of GitHub's error body {message,
+// documentation_url}.
+func gitHubMessage(body []byte) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &e) == nil && e.Message != "" {
+		return e.Message
+	}
+	return string(body)
+}
+
+func (g *gitHub) url(path string) string {
+	return g.base + "/repos/" + url.PathEscape(g.owner) + "/" + url.PathEscape(g.name) + path
+}
+
+// Reachable reads the repository, and keeps its clone_url and
+// default_branch.
+func (g *gitHub) Reachable(ctx context.Context) error {
+	return g.readRepo(ctx)
+}
+
+func (g *gitHub) readRepo(ctx context.Context) error {
+	var repo struct {
+		CloneURL      string `json:"clone_url"`
+		DefaultBranch string `json:"default_branch"`
+	}
+	if _, err := g.call.json(ctx, http.MethodGet, g.url(""), nil, nil, &repo); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.cloneURL, g.defaultBranch = repo.CloneURL, repo.DefaultBranch
+	g.mu.Unlock()
+	return nil
+}
+
+// FollowsOrigin checks that the branch exists: on GitHub the repository is
+// origin.
+func (g *gitHub) FollowsOrigin(ctx context.Context, branch string) error {
+	_, err := g.call.do(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)), nil, nil)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return fmt.Errorf("branch %s not found", branch)
+	}
+	return err
+}
+
+// CloneURL is the repository's clone_url, once Reachable read it; before,
+// on github.com, https://github.com/<owner>/<name>.git.
+func (g *gitHub) CloneURL() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cloneURL == "" && g.base == DefaultGitHubURL {
+		return "https://github.com/" + g.owner + "/" + g.name + ".git"
+	}
+	return g.cloneURL
+}
+
+// CloneEnv gives git the credential as HTTP Basic with the user
+// x-access-token.
+func (g *gitHub) CloneEnv() map[string]string {
+	return basicHeaderEnv("x-access-token", g.spec.Credential)
+}
+
+// Policy reads the checks the branch protection of the default branch
+// requires, from both contexts and checks[].context, as the default
+// requirement. An unprotected branch, which GitHub answers 404, requires
+// none.
+func (g *gitHub) Policy(ctx context.Context) (Policy, error) {
+	branch := g.spec.DefaultBranch
+	if branch == "" {
+		g.mu.Lock()
+		branch = g.defaultBranch
+		g.mu.Unlock()
+	}
+	if branch == "" {
+		if err := g.readRepo(ctx); err != nil {
+			return Policy{}, err
+		}
+		g.mu.Lock()
+		branch = g.defaultBranch
+		g.mu.Unlock()
+	}
+	var required struct {
+		Contexts []string `json:"contexts"`
+		Checks   []struct {
+			Context string `json:"context"`
+		} `json:"checks"`
+	}
+	_, err := g.call.json(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)+"/protection/required_status_checks"), nil, nil, &required)
+	var se *StatusError
+	switch {
+	case errors.As(err, &se) && se.Status == http.StatusNotFound:
+		return Policy{}, nil
+	case errors.As(err, &se) && se.Status >= 500:
+		// GitHub could not answer: what the protection requires is not
+		// known, and nothing is to be concluded from it.
+		return Policy{}, &UnreachableError{Name: g.Name(), Reason: se.Error()}
+	case err != nil:
+		return Policy{}, err
+	}
+	var checks []string
+	add := func(c string) {
+		if !slices.Contains(checks, c) {
+			checks = append(checks, c)
+		}
+	}
+	for _, c := range required.Contexts {
+		add(c)
+	}
+	for _, c := range required.Checks {
+		add(c.Context)
+	}
+	return Policy{Default: Requirement{Checks: checks}}, nil
+}
+
+// AdoptPolicy writes nothing: branch protection is the repository
+// owner's to change.
+func (g *gitHub) AdoptPolicy(context.Context) error { return nil }
+
+// WriteRule writes nothing: a protected path is enforced by Outpost alone.
+func (g *gitHub) WriteRule(context.Context, Rule) error { return nil }
+
+// RemoveRule writes nothing, as WriteRule.
+func (g *gitHub) RemoveRule(context.Context, string) error { return nil }
+
+// Issues reads every page of the open issues, following the Link header's
+// rel="next", and leaves out the pull requests among them.
+func (g *gitHub) Issues(ctx context.Context) ([]Issue, error) {
+	next := g.url("/issues") + "?state=open&per_page=100"
+	var out []Issue
+	for range maxPages {
+		var items []struct {
+			Number      int64           `json:"number"`
+			Title       string          `json:"title"`
+			State       string          `json:"state"`
+			HTMLURL     string          `json:"html_url"`
+			PullRequest json.RawMessage `json:"pull_request"`
+		}
+		a, err := g.call.json(ctx, http.MethodGet, next, nil, nil, &items)
+		if err != nil {
+			return nil, err
+		}
+		for _, is := range items {
+			if (len(is.PullRequest) > 0 && string(is.PullRequest) != "null") || (is.State != "" && is.State != "open") {
+				continue
+			}
+			out = append(out, Issue{Number: is.Number, Title: is.Title, URL: is.HTMLURL})
+		}
+		link := nextLink(a.header.Get("Link"))
+		if link == "" {
+			sortIssues(out)
+			return out, nil
+		}
+		// The credential goes only where the API is.
+		if !strings.HasPrefix(link, g.base+"/") {
+			return nil, fmt.Errorf("the hub's next page %s is not under %s", link, g.base)
+		}
+		next = link
+	}
+	return nil, fmt.Errorf("the hub's issues ran past %d pages", maxPages)
+}
+
+// nextLink is the URL of a Link header's rel="next", or "".
+func nextLink(header string) string {
+	for part := range strings.SplitSeq(header, ",") {
+		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
+		if !ok {
+			continue
+		}
+		for param := range strings.SplitSeq(params, ";") {
+			if strings.TrimSpace(param) == `rel="next"` {
+				return strings.Trim(strings.TrimSpace(target), "<>")
+			}
+		}
+	}
+	return ""
+}
+
+// Capabilities: GitHub has issues and CI, and Outpost uses no forks there.
+func (g *gitHub) Capabilities() map[string]Capability {
+	return map[string]Capability{
+		CapIssues: {Available: true}, CapCI: {Available: true},
+		CapForks: {Available: false, Reason: ReasonNoForks},
+	}
+}
+
+// Guarantee is GuaranteeGitHub.
+func (g *gitHub) Guarantee() string { return GuaranteeGitHub }
+
+// Name is the API base URL.
+func (g *gitHub) Name() string { return g.spec.HubURL }

@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "workspaces_and_hubs",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-19T22:57:15Z",
   "activation": {
     "profile": "full",
     "intent_hash": "780966f849bce64a43742b044012572119796ad078456165c29e392a9250fe3b",
@@ -15,31 +15,1313 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/engine:TestResolveSocket",
+              "failed": {
+                "at": "2026-12-19T21:46:18Z",
+                "tree": "650aee4d7dbc830e917086c788a9cfa70dd09e77",
+                "commit": "f008c235b211fe30bc6fd35d8dfdde45fa0f1bbf",
+                "patch": "c59952f1c0e1a552ef04927270ce2f5f0bdc98d93abfb4b40c076114a2179349"
+              },
+              "passed": {
+                "at": "2026-12-19T22:05:08Z",
+                "tree": "8627c0dc33190c30fe628fa2908f4bb09b77bef4"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestServe_PingsTheEngine",
+              "failed": {
+                "at": "2026-12-19T21:46:18Z",
+                "tree": "650aee4d7dbc830e917086c788a9cfa70dd09e77",
+                "commit": "f008c235b211fe30bc6fd35d8dfdde45fa0f1bbf",
+                "patch": "c59952f1c0e1a552ef04927270ce2f5f0bdc98d93abfb4b40c076114a2179349"
+              },
+              "passed": {
+                "at": "2026-12-19T22:05:08Z",
+                "tree": "8627c0dc33190c30fe628fa2908f4bb09b77bef4"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/engine/socket_test.go",
+              "red": "487f8e55e587b59b6ca81f27f93385ab42a67e573d57a88196d07a021d28ac01"
+            },
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "09b93c83c0af0a738ed6df548b2c5f62a42cb7dd2241a135de3795c985380f4f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "Containerfile",
+          "sha256": "37e9a41be098a5e3e9c9f31d22110bb07ed26e48ce3ce86d34c9ef7c31190d44"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/engine_podman.go",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/main.go",
+          "sha256": "3418b16f0c30a10105794cc7425c5f3911c64be8434832147380a5eb22630cab"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "c2ae09585155a3e643e762b732932f8324ecb0befbecae3edee83c6d2ae62a1e"
+        },
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "09b93c83c0af0a738ed6df548b2c5f62a42cb7dd2241a135de3795c985380f4f"
+        },
+        {
+          "path": "compose.yaml",
+          "sha256": "201b9b740455345fe6d1f6942f9f58654fd9257fa54db380179241238f8aaa83"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "468355fcbe9eccab92297c184a6d4e4e02fd695b81e5a91ec098f21d721a3b2f"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "f4502333f5d7ad4c55a356603bf676cee4655d49381f3a2fc6c6b6cecfe50200"
+        },
+        {
+          "path": "internal/engine/engine.go",
+          "sha256": "d9d57298028f4b2a40133088ad60a97ae99c32408ea95719d81588766d8a4677"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/enginetest/local_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/podman.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/podman_integration_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/socket_test.go",
+          "sha256": "487f8e55e587b59b6ca81f27f93385ab42a67e573d57a88196d07a021d28ac01"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/hub_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "bd00e0e6f29e24dc587db82fbbbf0dd7d0a2b1cf16e3b8946df520136c6cc875"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "d506a997c418dbfa9feb3dedb71ff31eb128e24b9183d5c182163d747ff1fa5e"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "absent": true
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "absent": true
+        },
+        {
+          "path": "internal/testutil/gitrepo/gitrepo.go",
+          "absent": true
+        },
+        {
+          "path": "test/compose/compose_test.go",
+          "sha256": "0ca959fc472804ca307b22c7b81df4d606525b1b611cc5a87c26a86eeb484a82"
+        },
+        {
+          "path": "test/compose/install_test.go",
+          "sha256": "c0e115f34641d458995db43f18740195cb69ae69a9a4c4553313a312d10f2801"
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_StoresAWorkspacePerHub",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_RejectsBadFields",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_RefusesADuplicateName",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_StopsAtTheFirstFailingCheck",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_HealthTimeout",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestListWorkspaces",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestGuarantee_PerHub",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/policy_test.go",
+              "red": "3116aa43a8620de7907f843b7b85a4d4ed659b34a42138c68b666249321e4082"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestAdoptPolicy_Parley",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/policy_test.go",
+              "red": "3116aa43a8620de7907f843b7b85a4d4ed659b34a42138c68b666249321e4082"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestPolicyCheck_ParleyWithoutAdopt",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/policy_test.go",
+              "red": "3116aa43a8620de7907f843b7b85a4d4ed659b34a42138c68b666249321e4082"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestWeakPolicy_GitHub",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/policy_test.go",
+              "red": "3116aa43a8620de7907f843b7b85a4d4ed659b34a42138c68b666249321e4082"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestPolicy_PlainGit",
+              "failed": {
+                "at": "2026-12-19T22:13:14Z",
+                "tree": "a5720a7bc4d35edab23abdb3cf97cfbe3df7c8cb",
+                "commit": "1749f3355681a24afe472e911b0a450fe9b98e1d",
+                "patch": "be337b1b95184f5a218b47bf8fffb8cd55eb9463d4b81dbe5fe543a27a91b578"
+              },
+              "passed": {
+                "at": "2026-12-19T22:19:49Z",
+                "tree": "43a7d0b844488450b9987d5729a37070782a98b2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/policy_test.go",
+              "red": "3116aa43a8620de7907f843b7b85a4d4ed659b34a42138c68b666249321e4082"
+            },
+            {
+              "path": "internal/workspaces/helpers_test.go",
+              "red": "6a1cb7992c066a88291b3a557f3de9db15b21e0cd90883f5edeca25c730cc9a5"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "1c733d97a730e7bf46cbbe66d7465d6bf0918dd6391ac46fe9281e131b5ea629"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "194715fd88bfdcd0e15adafe81489be2fc899d646a4074dbbcc49dbfef26baf2"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "956bafa29154cb421a479f3a1b4709c2186cac5b25f4beade2d5517952aba0b7"
+        },
+        {
+          "path": "internal/team/admin.go",
+          "sha256": "e7c1efb82d9ac75c950a83c1f32ea6aad625275c44b8c6d750a1f7af36bad7c5"
+        },
+        {
+          "path": "internal/workspaces/checks.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/policy_test.go",
+          "sha256": "3116aa43a8620de7907f843b7b85a4d4ed659b34a42138c68b666249321e4082"
+        },
+        {
+          "path": "internal/workspaces/register.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/register_test.go",
+          "sha256": "535fb0b19b1664cf0bf721c970f1daa499bb6684ef730fa7de0cf03a50b9acb0"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "0513e78a72fea8c522da49b498b85447ce27d275b1ef8d60c47c910e284dd824"
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestProtect_StoresAndWritesTheRule",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestProtect_RejectsBadRules",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestUnprotect_RemovesOutpostsRule",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestUnprotect_OnlyOutpostsRules",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_WarnsWithoutProtectedPaths",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "02328d5eba3c2f0da1b64eae1b03cb10d5a2fe3f927ac24f7cf06cb7d964e7a6"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "468355fcbe9eccab92297c184a6d4e4e02fd695b81e5a91ec098f21d721a3b2f"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "f4502333f5d7ad4c55a356603bf676cee4655d49381f3a2fc6c6b6cecfe50200"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "5da282eba456daf954fecd32e33bf0227db5115b7a361ff3d3b9f40cb8df0019"
+        },
+        {
+          "path": "internal/workspaces/protect.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/protect_test.go",
+          "sha256": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd"
+        },
+        {
+          "path": "internal/workspaces/register.go",
+          "sha256": "5af5f8947e0df3e520525a2eb60d11fc5d5827d01cf81417e1520f7f37409d20"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "02747731e58200e3f4c254d0e6918a8a834f4df736d303c139110f42a835cc3a"
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRecheck_SetsState",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestState_SurvivesRestart",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestCapabilities_PerHub",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestIssues_FromTheHub",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestIssues_UnavailableOnPlainGit",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestHubUnreachable",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestEngineUnreachable",
+              "failed": {
+                "at": "2026-12-19T22:33:39Z",
+                "tree": "b593764e8cc5c974c8e20ea7ad342c9cd5938c00",
+                "commit": "4881e30ded914bc2d356830abfc92f72eda68fed",
+                "patch": "4b9de9762945142dfeb41be53bb796acd631590a7068c35fefb52477e298983d"
+              },
+              "passed": {
+                "at": "2026-12-19T22:36:31Z",
+                "tree": "170fb8091a737badd53e18763b0cf1215d7c0e80"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/state_test.go",
+              "red": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "9aaf4720e199b1efb5e4c8174f78a7b6b42015cb72ef5ed71b124834d2883b77"
+        },
+        {
+          "path": "internal/workspaces/state.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/state_test.go",
+          "sha256": "4fbbd357db858d91c14393d0b46ddba5dc2a976d1aee7889d92ca7769734ead5"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "20c96dc76efa2dff5ac64ccee7695b9ef2c885a8fd59e4d69d7dbc0d96cdfdda"
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestSettings_Change",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/settings_test.go",
+              "red": "8d265a149522eee2ba6c68d468c66125ad4389b17095c85623120d91f9a90620"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestAdminEndpoints_RefuseOthers",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/settings_test.go",
+              "red": "8d265a149522eee2ba6c68d468c66125ad4389b17095c85623120d91f9a90620"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/secrets:TestForSession_WorkspaceScopes",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/secrets/forsession_test.go",
+              "red": "ebe0c2714d35cb6972a533a0c4945171f6a070eda37b0f41afa753b6428a949a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/secrets:TestTeamSecret_UnknownWorkspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/secrets:TestSetSecret_PersonalAndTeam",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/store:TestMigrate_AddsTheWorkspacesOfTeamSecretsToAReleasedDatabase",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/store:TestMigrate_NewDatabase",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/store:TestAddColumn_OnlyWhenMissing",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/secrets/secrets_test.go",
+              "red": "9bff53a3ee8e1b8121eed566a1e0cfa1845121545bb63e6297b738b6238f6d6a"
+            },
+            {
+              "path": "internal/store/store_test.go",
+              "red": "fb60d7c42e3a75c8706bbb43df886118decc240f937ca223cbe4213648d645cf"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestSessionPreview_Workspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/cli:TestAccountCommands_CallTheirEndpoints/session-preview_in_a_workspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/cli:TestAccountCommands_CallTheirEndpoints/team_secrets_set_for_workspaces",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/cli:TestAccountCommands_ReportAPIErrors/a_team_secret_for_an_unknown_workspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/preview_test.go",
+              "red": "0cb77ced57ecb8b2a122701b6ee61f3c1f8aaee45b1b3fa3ed8d680fb5f0b506"
+            },
+            {
+              "path": "internal/cli/accounts_test.go",
+              "red": "9fdc49b16ac23d8395b1284b3356d5ed476107e8b581165000cb0ad6c5f9ffae"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "472d2e39a4bc96e7738907b030c57634bc11fa704660ca078708a99b2bbdf6b2"
+        },
+        {
+          "path": "internal/accounts/preview.go",
+          "sha256": "e17071ec7a40095583d10fee6e6987123ba2287c44bd5a55b04f32d72ba179e8"
+        },
+        {
+          "path": "internal/accounts/preview_test.go",
+          "sha256": "0cb77ced57ecb8b2a122701b6ee61f3c1f8aaee45b1b3fa3ed8d680fb5f0b506"
+        },
+        {
+          "path": "internal/cli/accounts.go",
+          "sha256": "42b341885ef2a591971f15fb171a044b30ddad19e17282da382723764fed10c6"
+        },
+        {
+          "path": "internal/cli/accounts_test.go",
+          "sha256": "9fdc49b16ac23d8395b1284b3356d5ed476107e8b581165000cb0ad6c5f9ffae"
+        },
+        {
+          "path": "internal/cli/team.go",
+          "sha256": "f19e09a2bc42d877f593d83ddf2cbc753748f751644a16d6bfb7a018f12fa547"
+        },
+        {
+          "path": "internal/secrets/forsession.go",
+          "sha256": "7f8e62802ed72a890726f87c8b63f4ec5a8a03c561a0a81d0390e656ace75b16"
+        },
+        {
+          "path": "internal/secrets/forsession_test.go",
+          "sha256": "ebe0c2714d35cb6972a533a0c4945171f6a070eda37b0f41afa753b6428a949a"
+        },
+        {
+          "path": "internal/secrets/secrets.go",
+          "sha256": "aa2bcf02d73e372d5c075222b2fe2262796427f548b2acd2b565c006a941b2bb"
+        },
+        {
+          "path": "internal/secrets/secrets_test.go",
+          "sha256": "9bff53a3ee8e1b8121eed566a1e0cfa1845121545bb63e6297b738b6238f6d6a"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "2270600069d797512ce0a2dcc91c3a63ccd0fdf35fb2699168faef9cef944a98"
+        },
+        {
+          "path": "internal/store/store.go",
+          "sha256": "00f40c93b450a63fbd370d054b5654f3d19e8bbbdd8893a3c8f055b9c8d4bbc8"
+        },
+        {
+          "path": "internal/workspaces/settings.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/settings_test.go",
+          "sha256": "8d265a149522eee2ba6c68d468c66125ad4389b17095c85623120d91f9a90620"
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWorkspaceCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-19T22:51:23Z",
+                "tree": "57ff70a2d0a1c491b84fb335930bbdf0d4f28e47",
+                "commit": "cb3120f9ca170a69878cc9b31fdcae688689c1be",
+                "patch": "867688521a00f9359fc9fff62cf6ac3caf4149e2480234f874c6de9f6ef922db"
+              },
+              "passed": {
+                "at": "2026-12-19T22:54:09Z",
+                "tree": "ef19a5e62ebd5c773791f06f8323ddfe6297052b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/workspaces_test.go",
+              "red": "b6dcce06953c2929c520194d774a8028ffe82feebd12ef0eca8c93e524684ec7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWorkspaceCommands_ReportAPIErrors",
+              "failed": {
+                "at": "2026-12-19T22:51:23Z",
+                "tree": "57ff70a2d0a1c491b84fb335930bbdf0d4f28e47",
+                "commit": "cb3120f9ca170a69878cc9b31fdcae688689c1be",
+                "patch": "867688521a00f9359fc9fff62cf6ac3caf4149e2480234f874c6de9f6ef922db"
+              },
+              "passed": {
+                "at": "2026-12-19T22:54:09Z",
+                "tree": "ef19a5e62ebd5c773791f06f8323ddfe6297052b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/workspaces_test.go",
+              "red": "b6dcce06953c2929c520194d774a8028ffe82feebd12ef0eca8c93e524684ec7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWorkspaceRegister_CredentialNeverAnArgument",
+              "failed": {
+                "at": "2026-12-19T22:51:23Z",
+                "tree": "57ff70a2d0a1c491b84fb335930bbdf0d4f28e47",
+                "commit": "cb3120f9ca170a69878cc9b31fdcae688689c1be",
+                "patch": "867688521a00f9359fc9fff62cf6ac3caf4149e2480234f874c6de9f6ef922db"
+              },
+              "passed": {
+                "at": "2026-12-19T22:54:09Z",
+                "tree": "ef19a5e62ebd5c773791f06f8323ddfe6297052b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/workspaces_test.go",
+              "red": "b6dcce06953c2929c520194d774a8028ffe82feebd12ef0eca8c93e524684ec7"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "51dc6e4d8db9ed82214eb4214a549d376b5f242b2aef529ee6cd19f67b67202f"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "80533df6593a93ff511db93cf447864dfae7ce4eefd01af2158f8776a494c6c8"
+        },
+        {
+          "path": "internal/cli/workspaces.go",
+          "sha256": "c0a10bb7895e7fa54fb24e84074c4f3ec4fb1f1021b155869a4fe69730138ed5"
+        },
+        {
+          "path": "internal/cli/workspaces_test.go",
+          "sha256": "b6dcce06953c2929c520194d774a8028ffe82feebd12ef0eca8c93e524684ec7"
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_RegisterParleyWorkspace",
+              "passed": {
+                "at": "2026-12-19T22:57:12Z",
+                "tree": "693f6e6c850339b3ea47441df4cffd5baec9700d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "6765aa1127ddba79533c8a56143cbcc25a7e5c3dbe86767a9e6e3939c120fc45"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_RegisterGitHubWorkspaceWeakPolicy",
+              "passed": {
+                "at": "2026-12-19T22:57:12Z",
+                "tree": "693f6e6c850339b3ea47441df4cffd5baec9700d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "6765aa1127ddba79533c8a56143cbcc25a7e5c3dbe86767a9e6e3939c120fc45"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./internal/engine:TestPodman_HealthCheckRegistersAWorkspace",
+              "passed": {
+                "at": "2026-12-19T22:57:12Z",
+                "tree": "693f6e6c850339b3ea47441df4cffd5baec9700d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/engine/podman_integration_test.go",
+              "red": "47deea96aaab629556d839ca55c5c9bda03f4b2df6066817351ebc27ddab6825"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

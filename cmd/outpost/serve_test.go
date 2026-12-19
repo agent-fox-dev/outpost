@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,7 +37,10 @@ func TestMain(m *testing.M) {
 		os.Exit(2)
 	}
 	outpostBin = filepath.Join(dir, "outpost")
-	build := exec.Command("go", "build", "-o", outpostBin, ".")
+	// The e2e_local tag lets a test choose the local test engine with
+	// OUTPOST_ENGINE=local; a run without that variable uses the Podman
+	// engine every build ships.
+	build := exec.Command("go", "build", "-tags", "e2e_local", "-o", outpostBin, ".")
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "building outpost:", err)
@@ -369,6 +373,12 @@ func seedSealedRow(t *testing.T, d installDirs, table string) {
 	case "outpost_agent_accounts":
 		_, err = db.Exec(`INSERT INTO outpost_agent_accounts (id, owner_id, agent, kind, name, sealed, created_at, created_by)
 			VALUES ('0d6a3f1e-5b7c-4d2e-8f90-a1b2c3d4e5f6', '', 'codex', 'api_key', 'ci', ?, ?, NULL)`, sealed, at)
+	case "outpost_workspaces":
+		_, err = db.Exec(`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch,
+			  health_command, health_timeout_s, image, credential, items_allowed, items_reason, weak_policy,
+			  state, state_reason, models, paused, created_at, created_by)
+			VALUES ('3c1e2d4f-6a7b-4c8d-9e0f-a1b2c3d4e5f7', 'web', 'parley', 'web', 'http://parley.test', '', 'main',
+			  'true', 600, 'img', ?, 1, '', 0, 'green', '', '{}', 0, ?, NULL)`, sealed, at)
 	default:
 		t.Fatalf("no seed for table %q", table)
 	}
@@ -467,6 +477,8 @@ func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
 			cases = append(cases, tc{seed, st})
 		}
 	}
+	// A workspace's hub credential is sealed with the same key.
+	cases = append(cases, tc{"outpost_workspaces", deleted})
 	cases = append(cases, tc{"", short}, tc{"", long})
 
 	for _, c := range cases {
@@ -606,4 +618,140 @@ func TestServe_RefusedConfigExits(t *testing.T) {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// fakeLibpod is a libpod API that answers _ping and records the path of
+// every request. It listens on a unix socket in a short temporary
+// directory; where the host forbids binding a unix socket, as a sandbox
+// may, it listens on a loopback TCP port instead, which the engine reaches
+// the same way through a tcp:// URL.
+type fakeLibpod struct {
+	// url is the socket's URL, unix://<path> or tcp://127.0.0.1:<port>.
+	url string
+
+	mu    sync.Mutex
+	paths []string
+}
+
+func startFakeLibpod(t *testing.T) *fakeLibpod {
+	t.Helper()
+	f := &fakeLibpod{}
+	path := filepath.Join(shortTempDir(t), "podman.sock")
+	ln, err := net.Listen("unix", path)
+	switch {
+	case err == nil:
+		f.url = "unix://" + path
+	case errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES):
+		t.Logf("binding a unix socket is not permitted here (%v); the fake libpod listens on loopback TCP", err)
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		f.url = "tcp://" + ln.Addr().String()
+	default:
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.paths = append(f.paths, r.URL.Path)
+		f.mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/libpod/_ping") {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, "OK")
+			return
+		}
+		http.NotFound(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return f
+}
+
+// pinged reports whether the fake answered a _ping.
+func (f *fakeLibpod) pinged() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.paths {
+		if strings.HasSuffix(p, "/libpod/_ping") {
+			return true
+		}
+	}
+	return false
+}
+
+// shortTempDir is a temporary directory whose path leaves room for a unix
+// socket's name within the 104 bytes macOS allows.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "op-")
+	if err == nil && len(dir) > 60 {
+		os.RemoveAll(dir)
+		dir, err = os.MkdirTemp("/tmp", "op-")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// waitFor polls cond every 20 ms until it holds or within has passed, and
+// reports whether it held.
+func waitFor(within time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(within)
+	for {
+		if cond() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestServe_PingsTheEngine(t *testing.T) {
+	// outpostEnv drops every OUTPOST_ variable of the test process, so
+	// OUTPOST_ENGINE is unset and the binary uses the Podman engine it
+	// ships with, not the local test engine.
+	adminArgs := []string{"--admin-email", "admin@example.com"}
+	cases := []struct {
+		name string
+		run  func(t *testing.T, d installDirs, socket string) *serving
+	}{
+		{"socket from --engine-socket", func(t *testing.T, d installDirs, socket string) *serving {
+			return startServe(t, d, append(adminArgs, "--engine-socket", socket), "OUTPOST_ENGINE_SOCKET=unix:///nonexistent/other.sock")
+		}},
+		{"socket from OUTPOST_ENGINE_SOCKET without the flag", func(t *testing.T, d installDirs, socket string) *serving {
+			return startServe(t, d, adminArgs, "OUTPOST_ENGINE_SOCKET="+socket, "CONTAINER_HOST=unix:///nonexistent/other.sock")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := startFakeLibpod(t)
+			s := tc.run(t, newInstallDirs(t), fake.url)
+			if !waitFor(2*time.Second, fake.pinged) {
+				t.Fatalf("the engine at %s recorded no _ping within 2 s\nstderr:\n%s", fake.url, s.stderr)
+			}
+			if code := getJSON(t, s.url+"/healthz", "", nil); code != http.StatusOK {
+				t.Fatalf("GET /healthz: status %d", code)
+			}
+			if strings.Contains(s.stderr.String(), "container engine unreachable") {
+				t.Fatalf("the log warns of an unreachable engine that answered its ping:\n%s", s.stderr)
+			}
+		})
+	}
+
+	t.Run("an engine that does not answer leaves the server serving", func(t *testing.T) {
+		socket := "unix://" + filepath.Join(shortTempDir(t), "nobody.sock")
+		s := startServe(t, newInstallDirs(t), append(adminArgs, "--engine-socket", socket))
+		if code := getJSON(t, s.url+"/healthz", "", nil); code != http.StatusOK {
+			t.Fatalf("GET /healthz: status %d", code)
+		}
+		if !waitFor(10*time.Second, func() bool { return strings.Contains(s.stderr.String(), "container engine unreachable") }) {
+			t.Fatalf("the log holds no \"container engine unreachable\":\n%s", s.stderr)
+		}
+		if code := getJSON(t, s.url+"/healthz", "", nil); code != http.StatusOK {
+			t.Fatalf("GET /healthz after the warning: status %d", code)
+		}
+	})
 }
