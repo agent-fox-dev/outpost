@@ -1,0 +1,352 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "13",
+  "spec_name": "landing_verifying_and_publishing",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "When an item may land",
+      "rationale": "Nothing lands over the policy or on a broken branch.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "ubiquitous",
+          "action": "for any item and workspace conditions, attempt a landing exactly when the item is landing with no hold, no open approval, origin, conflict or policy decision of its landing, the workspace is not paused, is green (a repair item: whatever its colour), its policy still requires the three checks (on GitHub: or its weak policy is accepted), no other item of the workspace holds the landing (a repair item: other than the item it repairs), no item before it in landing order waits (repair items first, then by landing_at; an item waits when it is landing with no hold and no open decision of its landing), and a sync leaves the default branch up to date, ahead or fast-forwarded to a tip equal to the workspace's healthy_sha",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_Conditions, with rapid: draw whether the item is a repair item, the item's hold, the workspace's paused and state, whether the policy requires the three checks, another item holding the landing, and the sync result among {up_to_date, ahead, fast_forward to a healthy tip, fast_forward to an unchecked tip whose health passes, fast_forward whose health fails, diverged}; run the loop; assert a land request reached fakeparley exactly when the reference rule holds, and items.WhyNotLand names the first unmet condition otherwise; and with items 3 then 2 moved to landing through items.Move (which stamps landing_at) and repair item 4 landing, the order of land requests is 4, 3, 2; on g with a protection lacking outpost-release and weak_policy accepted the item lands; an earlier landing item that is paused or waits on its own approval does not hold back a later one; RunHealth returning an error on a fast-forwarded tip records no healthy_sha, sends no land request and is tried again at the next tick"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "a sync fast-forwards the default branch to a tip the health command has not passed on",
+          "action": "run the health command on the new tip once, record it as healthy when it passes, and land only then; when it fails set the workspace red with the output",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_FastForwardedTip: sync answers fast_forward to t2; health pass -> the workspace's healthy_sha is t2 and the land request follows; a second tick with t2 runs no health; health fail on t3 -> the workspace is red with 'health failed on <t3 sha7>: exit code 1\\n<output>' and no land request; the red workspace gets one main_red decision to each Admin naming t3; answering resume syncs and runs the health command on the tip, green when it passes"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "a landing finds the workspace's policy no longer requiring the three checks",
+          "action": "set the workspace held and raise policy (adopt, recheck; recheck only on GitHub) as one decision per Admin, cancelling the others when one is answered; adopt runs Hub.AdoptPolicy and rechecks, recheck rechecks; the workspace stays held until the answer's recheck finds the checks required",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_PolicyChanged: fakeparley's policy drops outpost-release -> the workspace is held, one open policy decision to each of X and Y, no land; answer recheck with the policy unchanged -> still held and a new policy decision; answer adopt -> fakeparley's policy requires the three again, the workspace green, the land request follows; when X answers, Y's is cancelled; on github with a protection that drops a check and no accepted weak policy, the decision offers [recheck] only"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Landing",
+      "rationale": "The hub lands exactly the version that passed.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "an item may land",
+          "action": "report outpost-release passed on the version and ask the hub to land exactly that version, then set the item verifying with the landed commit",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_PerHub: on parley -> PUT .../changes/5/checks/outpost-release {status passed, version 1} then POST .../changes/5/land?wait=60 {expected_version: 1}; a 202 running is polled through GET .../lands/{id} until landed; on github -> a success status outpost-release on the version's sha then PUT /repos/{o}/{r}/pulls/{n}/merge {sha: the version's sha, merge_method: merge}; on a git workspace -> the bare repository's main gains a merge commit whose second parent is version 1's sha, even with a later commit pushed to item-1; in each case the item is verifying with landed_sha the commit on the default branch (on github the sha of fakegithub's merge answer) and item.state published"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "the hub answers a land with a conflict",
+          "action": "rework the item with a conflict finding and count the conflict, and on the second conflict in a row raise conflict (retry, abandon, take_over) instead",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_Conflict: fakeparley answers 409 land_conflict -> a rework whose findings are [{id: 'C1-1' (C<conflict count>-1), source: conflict, text: 'landing conflicts with main', output: the land answer's message as stored in outpost_item_lands.reason}] and the item implementing; the reworked version 2 passes and lands with conflict again -> an open conflict decision to A and no rework; retry -> a new land attempt; a version landing after one conflict resets the count; github answering 405 -> the same as a conflict; on a git workspace a merge that conflicts (aborted in the one-shot landing container) is a conflict, and a push refused as non-fast-forward is a land failure"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "event_driven",
+          "condition": "a version about to land touches a protected path with an approver",
+          "action": "ask the protected path's approver approval before landing, and on approve land, on reject rework with the comment as a person's finding, on abandon abandon the item",
+          "contract": "decision approval {approve, reject, abandon} to the approver, naming the touched files; no land request before approve",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_Approval: version 1 touches docs/a.md and p has the protected path docs/** with approver B -> an open approval decision to B naming docs/a.md and no land; approve by B -> the land request; reject with 'not yet' -> a rework with [{id: 'P1', source: person, text: 'not yet'}]; abandon -> abandoned; a version touching only internal/a.go on the same workspace lands with no approval decision; a version touching docs/a.md (approver B) and ops/x (approver C) lands only after both approve, and B's reject cancels C's open approval; an approval counts for its version only: after a rework, version 2 asks again; an open approval keeps the item from landing at every tick, WhyNotLand answering 'waiting for approval by b'"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "unwanted",
+          "condition": "the hub's land fails without a conflict",
+          "action": "set the item's land attempt as failed with the reason, keep the item landing and try again at the next tick, raising origin (retry) after 3 failures in a row",
+          "contract": "no state change; decision origin {retry} after 3 failed attempts in a row",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_Failed: fakeparley answers 503 land_failed three times -> one attempt per tick (the clock advanced by ItemTick between attempts, each outpost_item_lands row on its own tick, no attempt while the clock stands still), after the third an open origin decision to each of X and Y with the reasons; answer retry -> the count restarts and a land attempt follows; fakeparley answering 409 policy_blocked -> the policy decision of REQ-1.3; two failures followed by a landing raise nothing (2 is below the limit of 3), and a fourth failure after a retry counts from 1; each attempt is a row of outpost_item_lands {item_number, version, attempt, result landed|conflict|failed|policy_blocked, reason, created_at} read by GET /api/v1/items/1/lands; two failures then a landing raise nothing; the failure count is the item's land_failures column and survives a server restart (a second server built with servertest.WithDirs on the first's directories, between the second and third failure, still raises at the third)"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Verifying",
+      "rationale": "A landing counts only when the branch it left is healthy.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "an item is verifying",
+          "action": "run the health command on the landed commit and set the item publishing when it passes",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/verify_test.go, TestVerify_Passes: after landing at L, assert a health container ran on a clone at L (git rev-parse HEAD == L) with the workspace's health command; health pass -> the item is publishing and the workspace's healthy_sha is L"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "the health command fails on a landed commit",
+          "action": "set the workspace red with the output, land and push nothing else, and create one repair defect item ahead of all others",
+          "contract": "workspace red with \"health failed on <sha7>: <reason>\", reason the health check's failure reason of package 04 (\"exit code <n>\", a newline and the last 20 lines, or \"timed out after <n> s\"); exactly one repair item; no other landing or push on the workspace, and no session started for its other items",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/verify_test.go, TestVerify_Fails: health fail with output O after landing item 1 -> the workspace is red with reason 'health failed on <L sha7>: exit code 1\\nO'; one item 2 {kind defect, owner A, title 'Repair main after item 1', text holding O and change 5, plan_approval false, repair_of 1}; item 3 landing on the same workspace sends no land request; item 2 is planned while item 4 of the same workspace, created earlier and ready, starts no session until the workspace is green; fakeparley received no POST .../branches/main/push after the failed health check; after item 1 is reverted to planning (landing_item cleared) while the workspace is still red, item 3 still sends no land request and WhyNotLand answers 'workspace p is red'"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Repair and revert",
+      "rationale": "A broken branch is healed or the change that broke it is taken back.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a repair item lands and the health command passes",
+          "action": "set the workspace green and let the repaired item and the repair go on to publishing",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/repair_test.go, TestRepair_Heals: the repair item 2 lands and its health passes -> the workspace is green, item 2 publishing and item 1 publishing; item 3's landing proceeds afterwards"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "the repair does not make the branch healthy",
+          "action": "revert the landing of the item it repairs, land the revert, and return that item to planning with a new plan decision whose body holds the health command's output",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/repair_test.go, TestRepair_Fails, a table over {the repair's health fails; the repair is abandoned; the repair raises session_failed answered abandon}: assert POST .../changes/5/revert, the three checks reported passed on the revert change with summary 'revert of item 1', then a land of the revert change on fakeparley; item 1 is planning with an open plan decision whose body holds O; the repair item is abandoned; when the revert's health passes the workspace is green; on github: a branch revert/1 with one commit reverting the merge (`git revert -m 1`), a pull request from it, the three statuses on its head and a merge; on q: the revert commit on main of the bare repository; answering the new plan decision approve -> item-1 re-created from the default branch with the reverted change re-applied (a revert of the revert commit) and a rework whose findings file is [{id: 'H1', source: health, text: 'the landing broke main', output: O}]; when the repair item's own landing fails its health check, Outpost reverts the repair's landing first and then item 1's; the repair abandoned through POST /api/v1/items/2/abandon starts the revert through the abandon route"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "unwanted",
+          "condition": "the health command still fails after the revert landed",
+          "action": "raise main_red (resume) to every Admin and keep the workspace red; on resume recheck the workspace",
+          "contract": "decision main_red {resume}; the workspace red until a recheck passes",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/repair_test.go, TestRepair_RevertDoesNotHeal: health still fails after the revert lands -> an open main_red decision to each of X and Y and the workspace red; answer resume with health passing -> the workspace green; with health failing -> red and a new main_red"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Publishing",
+      "rationale": "Work is finished when origin has it and its owner knows.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "an item is publishing",
+          "action": "push the default branch to origin where the hub needs it, set the item done, add an entry to its owner's done section of the inbox and notify them with type item_done naming the change, the commit and the tokens spent",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/publish_test.go, TestPublish: on parley -> POST .../branches/main/push answering pushed; the item is done; A's inbox section done holds an entry and A received a notification item_done {title: 'Item 1 is done', body: 'change 5, commit <L sha7>, 12345 tokens' (the item's two sessions' results carried usage {input_tokens 10000, output_tokens 2000} and {input_tokens 300, output_tokens 45}, and cache tokens 999 that are not counted), link: '/items/1'}; on github no push call is made and the item is done; DELETE /api/v1/me/done/{id} removes the entry; the entry is {id, item_number: 1, change: {number: 5, url}, commit: L, tokens: 12345, created_at}"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "the push is refused, origin has diverged, or a sync fails 3 times in a row",
+          "action": "keep the item publishing and raise origin (retry) to every Admin; retry pushes again",
+          "contract": "decision origin {retry}; the item keeps its state",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/publish_test.go, TestPublish_Refused, a table over {push answers 4xx 'rejected'; one sync answering diverged; three syncs in a row answering an error (fakeparley 500), two then a success raising nothing}: assert an open origin decision to each of X and Y with the reason and the item still publishing; every push request's body has no force; answer retry -> a new POST .../branches/main/push reached fakeparley after the answer and, succeeding, the item is done; publishing syncs before its push, and a sync answering diverged at landing time raises origin once and keeps the item landing until it is answered"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "CLI",
+      "rationale": "People see why an item is not landing.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "the owner or an Admin sends POST /api/v1/items/{n}/land, or runs outpost items land",
+          "action": "answer 202 when the item may land and a landing is started, else 409 naming the first unmet condition",
+          "contract": "202, or 409 with the first unmet condition: \"item is <state or hold>\", \"workspace <name> is paused\", \"workspace <name> is <state>\", \"policy no longer requires <check>\", \"item <m> is landing\", \"item <m> lands first\", \"waiting for approval by <username>\", \"waiting for the <kind> decision\" or \"origin has diverged\"; 403 for another member",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a parley workspace p on fakeparley (green, policy requiring the three checks, health command the one fakeHealth(t) returns (internal/items/landtest_test.go: a script at an absolute path under t.TempDir() that the in-process engine runs on the host, popping the next verdict and output pushed by the test; registration's run passes)) a github workspace g on fakegithub and a git workspace q served by gitrepo; two Admins X and Y; member A owning item 1 in state landing with version 1 (outpost-gate and outpost-review passed, change 5 at version 1)",
+              " fakeparley's land, sync, revert and push answers are set per test (landed with landed_sha, conflict, blocked, running then landed; sync results; push results)"
+            ],
+            "pseudocode": "in internal/items/land_test.go, TestLand_Now: POST /api/v1/items/1/land on a red workspace -> 409 \"workspace p is red\"; on a paused item -> 409 \"item is paused\"; a paused workspace -> 409 \"workspace p is paused\"; with ItemTick 1 hour (the loop not run) a policy without outpost-release -> 409 \"policy no longer requires outpost-release\" and after one RunOnce -> 409 \"workspace p is held\"; item 2 landing -> 409 \"item 2 is landing\"; with the loop not run a diverged origin -> 409 \"origin has diverged\" (the route syncs), and after one RunOnce -> 409 \"waiting for the origin decision\"; as C (neither owner nor Admin) -> 403 \"only the item's owner or an Admin can do this\"; when it may land -> 202 with the item view and a land request within one tick, as A and as the Admin X who is not the owner; item 3 waiting behind item 2 in order -> 409 \"item 2 lands first\"; an open approval -> 409 \"waiting for approval by b\"; an open origin decision -> 409 \"waiting for the origin decision\"; and in internal/cli/items_test.go, outpost items land 1 sends that request and prints 'item 1 landing', or the message and exit 1 on 409"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An item lands on Parley, passes its health check and is published",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "lands the item's passed version on Parley"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "runs the health command on the landed commit"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "pushes the default branch to origin and sets the item done"
+        },
+        {
+          "actor": "member",
+          "action": "reads the done notification"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "fakeparley",
+          "the in-process engine selected with OUTPOST_ENGINE=local",
+          "the fake agent and fake speca"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "fakeparley with land, sync and push"
+        ],
+        "end_state": [
+          "the item is done",
+          "fakeparley recorded the land with expected_version and the push of main"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_LandAndPublish: an item brought to landing through 12's scripts on fakeparley; health pass through a script the e2e test writes under its temp dir and sets as the workspace's health command; poll until done; runCLI('inbox --json') -> the done entry naming item 1"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A landing breaks main and is reverted",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "lands an item and finds the health command failing"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "creates a repair item that does not heal main"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "reverts the landing and returns the item to planning"
+        },
+        {
+          "actor": "member",
+          "action": "sees the item's plan decision again"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "fakeparley",
+          "the in-process engine",
+          "the fake agent and fake speca"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)"
+        ],
+        "end_state": [
+          "the workspace is green after the revert",
+          "item 1 is planning with an open plan decision holding the health output"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_RepairAndRevert: health, through a script the e2e test writes under its temp dir and sets as the workspace's health command (the in-process engine runs it on the host), [pass (registration), fail (item 1's landed commit), pass (the revert's landed commit)]; the repair item's planner fails and session_failed is answered abandon through runCLI('decide <id> abandon'); poll until item 1 is planning; runCLI('inbox --json') -> its plan decision"
+      }
+    }
+  ]
+}

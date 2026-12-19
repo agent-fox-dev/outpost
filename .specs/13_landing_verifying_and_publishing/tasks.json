@@ -1,0 +1,176 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "13",
+  "spec_name": "landing_verifying_and_publishing",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "04",
+      "reason": "health, states, protected paths and policy"
+    },
+    {
+      "spec": "08",
+      "reason": "the decisions and notifications it raises"
+    },
+    {
+      "spec": "11",
+      "reason": "items and planning"
+    },
+    {
+      "spec": "12",
+      "reason": "versions, checks and rework"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Decide when an item may land",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/land_test.go and confirm they fail",
+        "Add items.WhyNotLand(ctx, q, itemNumber int64, sync hub.SyncResult, policy hub.Policy) (reason string, ok bool) implementing REQ-1.1's rule in its order (the workspace's state before its policy, open decisions before the sync), an earlier item counting as waiting only when it is landing with no hold and no open decision of its landing, the repair exemptions and the landing order; add landing_item, healthy_sha (set by registration's passing health check) and sync_failures to outpost_workspaces, and landing_at, landed_sha, repair_of, reverted_at, land_failures and conflicts to outpost_items, through store.AddColumn; extend items.Next in internal/items/state.go with landing -landed-> verifying, verifying -healthy-> publishing, publishing -published-> done, verifying -reverted-> planning, landing -rework-> implementing and planning -rework-> implementing, and make items.Move stamp landing_at on every move into landing; landing_item is taken at a land attempt, kept through verifying and publishing, and cleared on done, on a move back to implementing or planning and on abandon; a repair item lands without taking it",
+        "Add Hub.Sync(ctx, branch string) (SyncResult{Default: result, Tip}, error), items passing the workspace's default branch: parley POST .../sync reading that branch's entry; github and git answer up_to_date with the default branch's head",
+        "Add workspaces.RunHealth(ctx, ws, sha string) (ok bool, reason string, err error) in internal/workspaces/checks.go, cloning without --depth and checking out sha before package 04's health container runs, and make 04's registration record healthy_sha (git rev-parse HEAD of its clone); run it on an unchecked fast-forwarded tip once, recording healthy_sha or setting red and raising main_red (resume syncing and running the health command on the tip); an error records nothing and is tried at the next tick; landing requires the tip to equal healthy_sha",
+        "Check the policy as package 04's recheck does; on GitHub a protection without the three counts only when weak_policy is false; on failure set held and raise policy as one decision per Admin (decisions.New for each, gaining an Options field that narrows the kind's options, the others cancelled when one is answered, through a helper items.AskAdmins used for policy, main_red and origin, carrying the triggering item's ref; asks.CancelForItem skips the kinds policy, main_red and origin), registering adopt (Hub.AdoptPolicy then recheck; Parley only) and recheck through workspaces.Recheck(ctx, ws) (the four checks of package 04's POST /workspaces/:ref/recheck handler, moved into an exported function in internal/workspaces/state.go) (on GitHub re-reading the protection: green when it requires the three or weak_policy is accepted, else held with a new decision)"
+      ],
+      "touches": [
+        "internal/items/land.go",
+        "internal/items/land_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/store/schema.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/items/state.go",
+        "internal/items/landtest_test.go",
+        "internal/workspaces/checks.go",
+        "internal/workspaces/register.go",
+        "internal/decisions/decisions.go",
+        "internal/asks/requests.go",
+        "internal/workspaces/state.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Land the passed version",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the landing behaviours of REQ-2 to internal/items/land_test.go and confirm they fail",
+        "Add Hub.Land(ctx, Land{Change, HubVersion int; SHA, Branch string}) (Landed{SHA string}, error), Landed.SHA being the commit on the default branch (Parley's landed sha, GitHub's merge answer sha) with hub.ErrConflict and hub.ErrPolicyBlocked: parley POST .../land?wait=60 {expected_version} under a 75-second deadline (package 04's 10 seconds otherwise), polling GET .../lands/{id} while running; github PUT .../pulls/{n}/merge {sha, merge_method: merge} (405 and 409 -> ErrConflict); git answers hub.ErrLandHere, and items then merges in a one-shot container on the item's volume (`git merge --no-ff <version sha>`, a conflict aborting the merge and counting as ErrConflict, then `git push origin <default>`, a refused push counting as a land failure)",
+        "Before landing ask approval of each approver whose protected path the version touches, stored in outpost_item_approvals (item_number, version, approver_id, paths, decision_id, state open|approved|rejected), landing only when every approver of that version approved, a reject or abandon cancelling the others; register approve, reject and abandon for items",
+        "Record every attempt in outpost_item_lands and add GET /items/:n/lands; on ErrConflict rework with the finding {id C<conflicts>-1, source conflict, text 'landing conflicts with main', output the attempt's reason} and count in the item's conflicts column; the second in a row raises conflict to the item's owner; one attempt per item per tick; other failures count in land_failures towards origin after 3; a landing resets both; while an approval, origin, conflict or policy decision of the item's landing is open, the item is not attempted",
+        "Report outpost-release passed before the land on the item's change (11's change column); set verifying and store landed_sha"
+      ],
+      "touches": [
+        "internal/items/land.go",
+        "internal/items/land_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/store/schema.go",
+        "internal/items/items.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Verify the landed commit",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/verify_test.go and confirm they fail",
+        "Run the health command on the landed commit; pass sets publishing and healthy_sha; fail sets the workspace red through workspaces.SetState with package 04's failure reason and creates the repair item (repair_of, priority first in the loop's order, plan_approval false) through 11's planning; while a workspace is red the item loop starts sessions only for its repair item; nothing is pushed to origin after a failed health check"
+      ],
+      "touches": [
+        "internal/items/verify.go",
+        "internal/items/verify_test.go",
+        "internal/items/loop.go",
+        "internal/items/items.go",
+        "internal/store/schema.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Repair or revert",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/repair_test.go and confirm they fail",
+        "When a repair item's health passes set the workspace green and let both items publish",
+        "When a repair fails revert: on parley Hub.Revert(ctx, change int) (Change{Number, HubVersion int}, error) (POST .../changes/{n}/revert) answers the revert change, github and git answering hub.ErrRevertHere; on github and git, items makes the revert commit (`git revert -m 1 <landed sha>`) in the item's container on revert/<n> from the default branch, pushes it, and on github opens it with 11's OpenDraftChange and 12's MarkReady; report the three checks passed with summary 'revert of item <n>' and land it (on git, push to the default branch); then return the item to planning with a new plan decision holding the output, whose approve (13 registering decisions.OnAnswer(\"plan\", …), keeping 11's handler for items not marked reverted) re-creates item-<n> from the default branch, clears the item's change column (12 then opens a new draft change) and reverted_at, re-applies the change with a revert of the revert commit and starts 12's rework with the finding {id: H1, source: health, text: 'the landing broke main', output}; a repair whose own landing failed its health check has that landing reverted first; a repair item moving to abandoned by any path (an items.OnState subscriber of 11 for repair items) starts the revert; the revert sets reverted_at",
+        "When the health still fails after the revert raise main_red to every Admin, registering resume as workspaces.Recheck"
+      ],
+      "touches": [
+        "internal/items/repair.go",
+        "internal/items/repair_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/items/items.go",
+        "internal/items/planning.go",
+        "internal/items/decide.go",
+        "internal/store/schema.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Publish and finish",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/publish_test.go and confirm they fail",
+        "Add Hub.PushDefault(ctx, branch string) (result string, err error): parley POST .../branches/{branch}/push under a 150-second deadline; github and git answer not needed; publishing syncs before the push: diverged raises origin, 3 failed syncs in a row raise origin",
+        "Record the input_tokens and output_tokens of each item session's result usage in outpost_item_sessions (items.Session reading the result line's usage, the fake agent writing usage from $HOME/.fake-usage, a JSON list of {input_tokens, output_tokens, cache_read_input_tokens} popped one per result); set done, clear the workspace's landing_item, sum the item's tokens, add the entry to the inbox section done, stored in outpost_done_entries (id, user_id, item_number, change JSON, commit, tokens, created_at) and shown as {id, item_number, change, commit, tokens, created_at} (asks.RegisterInboxSection, DELETE /me/done/:id) and notify type item_done (added to internal/notify's types); raise origin on a refused push, a diverged origin or 3 failed syncs, registering retry"
+      ],
+      "touches": [
+        "internal/items/publish.go",
+        "internal/items/publish_test.go",
+        "internal/hub/parley.go",
+        "internal/hub/hub.go",
+        "internal/notify/notify.go",
+        "internal/items/session.go",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "internal/server/server.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Ask for a landing",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours of REQ-6 and confirm they fail",
+        "Add POST /items/:n/land answering 202 with the item view or 409 with items.WhyNotLand's reason computed at the request (syncing and reading the policy then), outpost items land, and the route in api/openapi.yaml; plain output 'item <n> landing'"
+      ],
+      "touches": [
+        "internal/items/land.go",
+        "internal/cli/items.go",
+        "internal/cli/items_test.go",
+        "api/openapi.yaml",
+        "cmd/outpost/e2e_test.go",
+        "internal/items/land_test.go",
+        "internal/items/items.go"
+      ]
+    }
+  ]
+}
