@@ -1,0 +1,335 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "12",
+  "spec_name": "implementation_gate_and_review",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Starting",
+      "rationale": "Work starts by itself once what it builds on is in place.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "ubiquitous",
+          "action": "for any package dependencies and their states on the default branch, start the item exactly when every package its package's dependencies name is finished there as speca counts it (sealed, under archive/, or with no task pending or in_progress), and otherwise keep it ready with one notice \"waiting for package <id>\" naming the first unfinished one",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/start_test.go, TestStart_Dependencies, with rapid: draw 0..3 dependencies, each on the default branch as sealed, under archive/, active with every task done or dropped, active with its last task done and an earlier task pending, active with a task in_progress, active with its last task pending, draft, or missing; run the loop; assert the item is implementing exactly when the reference rule holds, a missing package counting as unfinished, and otherwise ready with the notice 'waiting for package <id>' appended once however many ticks pass, id being the first unfinished dependency in the order tasks.json lists them; the check runs in a one-shot probe container only when the default branch's head (Hub.ResolveRef) changed since the item's last check"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "the loop finds a ready item whose dependencies are finished, whose hold is clear and whose workspace is not paused, or its owner or an Admin sends POST /api/v1/items/{n}/implement",
+          "action": "start an implementer session: claude-code with the workspace's implementer model in mode full on /af-impl <package dir> --unattended --no-merge --result <file>, set the item implementing and publish item.state",
+          "contract": "202 with the item view, state implementing",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/implement_test.go, TestImplement_Starts: assert one claude exec whose stdin's user line is '/af-impl .specs/02_<name> --unattended --no-merge --result /outpost/home/.outpost/af-impl-result.json' with the implementer model of w and --permission-mode bypassPermissions; the item is implementing and an item.state event was published; a paused workspace or an item with a hold starts nothing; an item created ready from a package has no branch yet: the start creates item-1 from the default branch's head (on Parley in the fork created as 11's planning does) before the session; items.Next accepts ready -implement-> implementing, implementing -counted-> reviewing, reviewing -rework-> implementing, reviewing -passed-> landing and refuses ready -passed-> and implementing -passed->; with ItemTick 1 hour, POST /api/v1/items/1/implement as A -> 202 with the item view and the implementer exec follows at once; an item.state event {state: implementing} was published; items.Next also accepts implementing -rereview-> reviewing, ready, implementing and reviewing -counted-> reviewing, and reviewing -accepted-> landing"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "an implementer session of the item is running, the item is not ready or has a hold, its workspace is paused, or its dependencies are not finished",
+          "action": "refuse the start and change nothing",
+          "contract": "409 \"an implementer session is already running\", \"item is <state>\", \"item is <hold>\", \"workspace <name> is paused\" or \"waiting for package <id>\"; nothing started",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/implement_test.go, TestImplement_Rejects: POST /api/v1/items/1/implement while its implementer runs -> 409 \"an implementer session is already running\"; on a new item -> 409 \"item is new\"; with unfinished dependencies -> 409 \"waiting for package 01\"; as B -> 403 \"only the item's owner or an Admin can do this\"; assert one implementer exec only; a paused item -> 409 \"item is paused\"; a ready item with hold taken_over -> 409 \"item is taken_over\"; the refusals are checked in the order hold, paused workspace, running implementer, state, dependencies (a paused item whose implementer runs answers \"item is paused\"); a paused workspace -> 409 \"workspace w is paused\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Counting versions",
+      "rationale": "Only finished work on the hub counts, never what a session claims.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "an implementer or rework session ends",
+          "action": "fetch the branch and record a new version when its head differs from the last counted version and speca <NN> on it shows no task pending or in_progress, with its sha and on Parley the change's version, and mark a draft change ready",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/versions_test.go, TestVersions_Counted: an implementer entry {outcome complete, done true} -> GET /api/v1/items/1/versions -> [{version: 1, sha: the bare repository's item-1 head, hub_version, gate: pending, review: pending, created_at}]; on parley the version is fakeparley's change version and the draft change was PATCHed to state open; on github the draft pull request was marked ready through fakegithub's GraphQL; an entry claiming complete with done false -> no version; one with done 'in_progress' (a task left in_progress) -> no version; after counting the item is reviewing; the draft change was opened at the first version when the item had none, and a second version does not mark ready again (the change's draft flag is false); the fake implementer marking the tasks done locally but pushing an earlier commit (outcome push_stale) -> no version, since speca runs on a fresh worktree of the fetched head at /outpost/count; on parley hub_version is the version of fakeparley's GET .../changes/by-commit/{sha} answer {change, version, landed}, and a 404 change_not_found gives hub_version null; fakegithub answering the GraphQL mutation 200 with an errors array -> the change keeps draft true and the item gets the notice 'could not mark the change ready: <message>'; items.ParseSpecState reads result.status and result.tasks[].state of that envelope, and a realspec-tagged test (internal/items/specstate_realspec_test.go) runs the installed speca on the embedded package and parses its answer with the same function; on parley a version whose hub_version is null has ChangeVersion asked again before each check report, the report waiting for the next tick up to 3 times and then the notice 'change <n> has no version for <sha7>' with no report; on git OpenDraftChange's capability error leaves the item without a change and adds no notice, and ChangeVersion answers nil on github and git"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "an implementer session, or a rework session that does not end nothing_changed, ends without a new version",
+          "action": "raise session_limit when the agent's result is error_max_turns, else session_failed with the reason, to the item's owner",
+          "contract": "decision session_limit or session_failed {retry, abandon, take_over}, body the reason; no gate",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/versions_test.go, TestVersions_None, a table over {an implementer with no push and no result file -> session_failed 'the implementer left no result'; no push with a result -> 'no new version on item-1' (unchanged against the sha item-1 was created at); outcome parked with task 2 open and pushed -> 'task 2 is not done'; the fake agent ending with subtype error_max_turns and no version -> session_limit, whatever else holds; a rework ending rework_failed with the head unchanged -> session_failed 'no new version on item-1'; a rework pushing a head with a task open -> 'task <k> is not done'}: assert one open decision with options [retry, abandon, take_over] to A and no gate ran; retry of an implementer step starts a new implementer session, retry of a rework step reruns the rework with the same findings file"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "The gate",
+      "rationale": "Every version must pass the package's own tests before anyone looks at it.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a version is counted and touches no blocked path",
+          "action": "report outpost-gate pending, run speca <package> --gate full --timeout <GateTimeout> in a new container on a fresh checkout of the version with an empty XDG_STATE_HOME, and report passed for verdict pass and failed otherwise, with a summary of at most 2000 characters",
+          "contract": "the check outpost-gate reported pending, then passed or failed, with a summary of at most 2000 characters (\"gate passed\", the failing command's last lines, or \"gate did not run: <reason>\")",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/gate_test.go, TestGate_Reports, a table over the fake gate {pass -> passed 'gate passed'; fail with output -> failed whose summary is the tail of the first command with a non-zero exit_code; not_run -> failed 'gate did not run: <result.gate.reason>'}: assert the reports, in order pending then the result, on fakeparley's change version and as fakegithub commit statuses on the version's sha with context outpost-gate (state pending, success or failure); the gate exec ran in a container other than the implementer's, in /outpost/gate at the version's sha, with XDG_STATE_HOME an empty directory and --timeout 30m (Options.GateTimeout written as whole minutes); a summary of 2001 characters is cut to its last 2000 and one of 2000 is kept; a second version's gate finds XDG_STATE_HOME empty again (the fake fails otherwise) and /outpost/gate recreated at its sha; fakegithub answers 422 to a statuses body whose fields are not among state (error|failure|pending|success), target_url, description and context; a command ended by --timeout (no exit_code, a tail) -> failed 'timed out: <tail>'; speca exiting 1 without a result -> failed 'gate did not run: speca: <first line of its error>'; fakegithub answers 422 to a description over 140 characters and the status description is the summary's last 140 characters"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "a version touches a path matched by a protected path that blocks",
+          "action": "raise blocked to the item's owner naming the paths and the rules, run no gate and no review, and on revise rework with the comment as a person's finding, on abandon abandon, on take_over set the hold taken_over",
+          "contract": "decision blocked {revise, abandon, take_over}; no gate, no review, no check reported",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/gate_test.go, TestGate_Blocked: an implementer entry writing secrets/key.txt -> an open blocked decision {options [revise, abandon, take_over], to A} whose body names secrets/key.txt and secrets/**; no gate exec, no reviewer exec and no check reported on the hub; GET .../versions shows the version with gate 'blocked' and review 'skipped'; answer revise with 'drop the key' -> a rework whose findings file is [{id: 'P1', source: person, text: 'drop the key'}]; a version touching docs/a.md only (not blocking) -> gated; answer abandon -> the item abandoned; answer take_over -> hold taken_over and the notice naming item-1 and its remote; the body lists each path with the rule it matched; revise without a comment -> the finding text 'The owner asked for a revision without a comment.'; a rework answering a blocked version that ends nothing_changed -> session_failed 'the rework changed nothing and the version is still blocked', no gate and no review"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "The review",
+      "rationale": "A fresh reader checks every version, and only an argument that does not end reaches a person.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a version has been gated",
+          "action": "run a reviewer session with a fresh context on the version's diff against the package and report outpost-review passed for agree and failed for object, with the findings as summary",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/review_impl_test.go, TestReview_Version: after the gate, assert a claude exec with no --resume, the reviewer model, and a prompt naming the package dir, the merge base and the version's sha and asking for {verdict, findings: [{text, file?, line?, criterion?}]}; agree -> outpost-review passed on the hub; object -> failed with the findings' texts in the summary; the review runs after a failed gate too; a review whose findings' texts exceed 2000 characters reports a summary of their first 2000 characters; R1-1 keeps the finding's file and line (items.Finding gains File and Line); an unreadable review answer is retried once, then session_failed 'the reviewer's answer could not be read' with step code_review, whose retry runs the review again"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "the gate fails or the reviewer objects",
+          "action": "run a rework with the gate's and the review's findings as an af-impl findings file, and review again the same version with the implementer's replies when the rework changes nothing",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/review_impl_test.go, TestRework: gate fail with output O and review object F -> a rework session on '/af-impl .specs/02_<name> --unattended --rework /outpost/home/.outpost/findings-1.json --result <file>' whose file is [{id: 'G1-1', source: gate, text: 'the gate failed', output: O}, {id: 'R1-1', source: review, text: F, file, line}]; the rework pushing -> version 2 gated; a rework ending nothing_changed with replies -> a second review of version 1 whose prompt holds the replies; gate fail with review agree -> a rework whose file holds only G1-1 and the item not landing; gate pass with review object -> a rework with only R1-1; with the gate failed, a rework ending nothing_changed raises session_failed 'the rework changed nothing and the gate still fails' and no second review; findings-<k> uses the item's findings counter, 1 for this item; a pending note of B 'use tabs' is a finding {id: 'N1', source: person, text: 'use tabs'} of the rework's findings file and marked delivered; every findings file Outpost writes validates against af-impl-findings.v1.json (vendored as internal/items/testdata/af-impl-findings.v1.json): no task member, file and line omitted when empty, line only with file"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "the latest version's outpost-gate and outpost-review both pass",
+          "action": "set the item landing and publish item.state",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/review_impl_test.go, TestReview_BothPass: gate pass and review agree on version 1 -> the item is landing and an item.state event {state: landing} was published; GET .../versions shows gate passed and review passed; no decision was created"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "event_driven",
+          "condition": "the reviewer objects for the third time in a row on an item",
+          "action": "raise review_disagreement to the item's owner with the findings, and on side_with_reviewer rework, on side_with_implementer report outpost-review passed \"accepted by <username>\" and continue, on abandon abandon, on take_over set the hold taken_over",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/review_impl_test.go, TestReview_Disagreement: reviews [object, object, object] over versions 1, 2 and 3 with passing gates -> after the third, an open review_disagreement {options [side_with_reviewer, side_with_implementer, abandon, take_over], to A}; after two objections and an agree and then two more objections no decision (the count restarts after agree); answer side_with_implementer -> outpost-review passed with summary 'accepted by a' and the item landing; side_with_reviewer -> a rework and the count restarts; the decision's body lists the third review's findings; answer abandon -> abandoned; take_over -> hold taken_over; side_with_implementer while the third version's gate failed -> outpost-review passed and a rework with only the gate's findings (not landing); a re-review of the same version after nothing_changed counts toward the three; the count is the item's review_objections column"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Taking over an item",
+      "rationale": "A person can take an item's branch and hand it back.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "the owner or an Admin sends POST /api/v1/items/{n}/takeover, or a decision is answered take_over",
+          "action": "set the hold taken_over, stop the item's running session, and answer {branch, remote}; on give-back clear the hold and count the branch's head as the next version when it moved and no task is open, else start the implementer",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01",
+              "the fake implementer: given a prompt starting /af-impl, the fake agent follows the next entry of $HOME/.fake-afimpl ({outcome, files: {path: content, or null to delete}, done: true|false|'in_progress', replies: [{id, action, text}], sleep: seconds to wait before acting}), waiting up to 30 s for an entry when the queue is empty, outcome max_turns ending the agent's result with subtype error_max_turns: writes the files, commits, marks the package's tasks done in progress.json when done is true, pushes unless the outcome says otherwise, and writes the result file in af-impl's result shape {skill: 'af-impl', mode, outcome, pushed, head, replies}; the fake speca's `<NN>` prints speca's envelope {ok: true, result: {spec_id, status, tasks: [{id, title, state}], depends_on}} from the package's prd.md and progress.json, and its --gate full answers, in speca's shape {result: {gate: {verdict, reason, commands: [{exit_code, tail}]}}}, the next verdict of $HOME/.fake-gate (pass, fail with output, not_run with reason), waiting up to 30 s for an entry when the queue is empty, and fails 'state not empty' when XDG_STATE_HOME holds the marker it writes on each run, and the fake reviewer the next of $HOME/.fake-review"
+            ],
+            "pseudocode": "in internal/items/takeover_test.go, TestItem_TakeOverAndGiveBack: an item implementing; POST /api/v1/items/1/takeover as A -> 200 {branch: 'item-1', remote}; the session stopped; push a commit marking every task done; POST /api/v1/items/1/give-back -> hold null, an item.state event, the head is version 1 and gated; without a push, give-back starts an implementer session; takeover of a done item -> 409 \"item is done\"; a blocked decision answered take_over sets the hold and stops a running session the same way; a pushed commit leaving a task pending, then give-back -> no version and an implementer session; remote is the branch's clone URL without credentials (on parley the fork's); give-back on a planning item runs 11's give-back, on a ready, implementing or reviewing item this one; give-back with the head unchanged after version 1 was counted and every task done -> version 1 gated and reviewed again, no implementer"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "CLI",
+      "rationale": "Implementation is started and followed from the terminal too.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs outpost items implement, versions or takeover",
+          "system": "outpost CLI",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01"
+            ],
+            "pseudocode": "in internal/cli/items_test.go, TestImplementCommands, using the recorder of internal/cli/team_test.go: {items implement 1 -> POST /api/v1/items/1/implement; items versions 1 -> GET /api/v1/items/1/versions; items takeover 1 -> POST /api/v1/items/1/takeover}: assert one request each and stdout the body with --json; without --json versions prints '<version> <sha7> gate <state> review <state>' per version takeover prints 'git push <remote> HEAD:<branch>' and implement prints 'item <n> implementing'"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1 and the envelope's message",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install (the fake agent and fake speca), servertest.WithClock(clock) and servertest.WithOptions setting ItemTick 50ms; a git workspace w served by gitrepo whose default branch holds .specs/01_base (sealed) and protected paths docs/** (approver B) and secrets/** (block); member A (with a claude-code account) owning item 1, ready with package 02 active on item-1 whose dependencies name 01"
+            ],
+            "pseudocode": "in internal/cli/items_test.go, TestImplementCommands_Errors: items implement 1 on a new item -> \"item is new\", exit 1"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An item is implemented, gated, reviewed and reworked until both checks pass",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "starts the implementer on a ready item"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "gates and reviews the version and sends the findings back"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "gates and reviews the reworked version and sets the item landing"
+        },
+        {
+          "actor": "member",
+          "action": "reads the item's versions"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "the fake agent and fake speca",
+          "the in-process engine selected with OUTPOST_ENGINE=local",
+          "fakeparley"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "OUTPOST_LOCAL_VOLUME_ROOT for the fake scripts"
+        ],
+        "end_state": [
+          "the item is landing",
+          "fakeparley holds outpost-gate and outpost-review passed on the change version of Outpost version 2"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_ImplementAndReview: a parley workspace on fakeparley; an item made ready from an active package (11's POST /items with package), whose branch, fork and draft change the implementer's start and the first version create; scripts: implement complete, gate [pass, pass], review [object, agree], rework reworked; poll GET /api/v1/items/1 until landing; runCLI('items versions 1') -> two versions; assert fakeparley's checks"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A version touching a blocked path waits for a person",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "raises blocked for a version touching a blocked path"
+        },
+        {
+          "actor": "member",
+          "action": "answers revise"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "reworks the item and gates the new version"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "the fake agent and fake speca",
+          "the in-process engine",
+          "gitrepo"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)"
+        ],
+        "end_state": [
+          "no gate ran on the blocked version",
+          "version 2 is gated"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_Blocked: a git workspace with secrets/** blocking; the implementer writes secrets/k; runCLI('inbox --json') -> the blocked decision; runCLI('decide <id> revise --comment \"drop it\"'); poll until version 2's gate is reported"
+      }
+    }
+  ]
+}
