@@ -1,0 +1,174 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "06",
+  "spec_name": "event_stream_and_mcp",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "builds on the server, its authentication and scopes, the OpenAPI document and the CLI"
+    },
+    {
+      "spec": "03",
+      "reason": "uses the person checks and the audit log's conventions"
+    },
+    {
+      "spec": "04",
+      "reason": "publishes workspace state changes and allows session tokens the workspace routes"
+    },
+    {
+      "spec": "05",
+      "reason": "publishes task, transcript and message events, and issues session tokens in its session runner"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Record events with their changes",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/events/publish_test.go, visibility_test.go and prune_test.go and confirm they fail",
+        "Add the tables outpost_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT as RFC 3339 UTC with milliseconds, type, task_number NULL, workspace_id NULL, owner_id NULL, data JSON) with an index on (task_number, id), and outpost_events_state (pruned_through), whose one row starts at 0 to internal/store/schema.go",
+        "Create package internal/events with Event, Publish(ctx, tx *sql.Tx, e Event) (id int64, err error) inserting the row in the caller's transaction, and Commit(tx *sql.Tx) error committing it and then waking the Notifier; every change that publishes commits through events.Commit; streams also read again every 250 ms, so a missed wake delays an event by at most 250 ms",
+        "Add RegisterVisibility(typePrefix string, fn func(ctx context.Context, db *apikit.DB, userID string, e Event) bool) (previous func), which replaces the function of an already registered prefix and returns it, matching an event to its longest registered prefix (an event matching none is visible to nobody), and Visible(ctx, db, userID string, after int64, limit int) ([]Event, error); register \"task.\" as visible to the event's owner_id and \"workspace.\" to every member",
+        "Call Publish in the transaction of each change: task creation (task.created {number, title, workspace: {id, name}}), every state change made by the runner and Admit (task.state {from, to}), every transcript append, every message change (queued, delivered, withdrawn, cancelled) and archive (task.message cancelled for each queued message, then task.archived {number, from}, no task.state) in internal/tasks, and workspaces.SetState and the recheck in internal/workspaces, each committing through events.Commit; add tasks.AppendTranscript(ctx, n, ev) as the one function appending a transcript event with its event in one transaction",
+        "Add events.Prune(ctx, db, now), events.PruneEvery = time.Hour and events.PrunedThrough; run Prune in server.build and on Options.EventsPruneEvery, exposed as Server.EventsPruneEvery(); add servertest.Server.Server() returning the *server.Server"
+      ],
+      "touches": [
+        "internal/events/events.go",
+        "internal/events/visibility.go",
+        "internal/events/prune.go",
+        "internal/events/publish_test.go",
+        "internal/events/visibility_test.go",
+        "internal/events/prune_test.go",
+        "internal/store/schema.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/transcript.go",
+        "internal/tasks/messages.go",
+        "internal/tasks/archive.go",
+        "internal/tasks/tasks.go",
+        "internal/workspaces/state.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "internal/tasks/limits.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Serve the resumable stream",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/events/stream_test.go with the client internal/events/eventstest and confirm they fail",
+        "Add GET /events through team.RequireMember and the scope team:read: read the id from Last-Event-ID, else after, else the newest id issued, the greater of max(id) and pruned_through; refuse an id below PrunedThrough with 410 (0 is accepted while nothing was pruned), above the newest with 400, and a non-integer after with 400",
+        "Stream with Content-Type text/event-stream and flushing after each event: replay Visible events after the id in pages of 500, then wait on the Notifier and read again after the last id written; send `: keepalive` when Options.EventKeepalive (events.KeepaliveEvery, 15 s) passes without an event; leave task events out when the credential lacks tasks:read, and answer ?task without tasks:read with 403 \"insufficient permissions\"",
+        "Apply ?task=<number>: 404 \"task not found\" unless the task is visible to the caller; then send only that task's events",
+        "Run a watcher goroutine per stream that every 100 ms counts, with events.CountVisible(ctx, db, userID, after, Filter{Task, TaskEvents}, 1001), the events the stream itself would send after its last written id; above events.MaxBehind (1000) it ends the stream: it sets the write deadline to now through http.NewResponseController(w).SetWriteDeadline, so a blocked write returns, and cancels the stream; keep each open stream's last written id in a registry read by events.CursorsOf(userID) []int64, read by tests, and add events.CloseStreams() ending every open stream, which the server's Shutdown calls before it drains connections",
+        "Expose Server.EventKeepalive(); add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/events/stream.go",
+        "internal/events/stream_test.go",
+        "internal/events/eventstest/client.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/servertest/servertest.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Serve MCP and the tools",
+      "criteria": [
+        "REQ-3",
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/mcp/mcp_test.go, tools_test.go and register_test.go and confirm they fail",
+        "Create package internal/mcp with Tool {Name, Description, InputSchema (JSON Schema object whose properties each declare type integer, string, boolean or array of strings; this package's tools type number, after and limit integer, id as package 05's message view types it, and every other property string), Method, Path template relative to /api/v1, a function building the request's path, query and body from the arguments}, a Registry with Register(Tool) error refusing a path with a segment decisions and a duplicate name, NewRegistry(), the package-level mcp.Default and MustRegister(Tool) panicking on a refusal; this package registers its nine tools into mcp.Default from init, later packages from theirs, and the MCP handler reads mcp.Default; tools/list answers the registry's tools sorted by name",
+        "Add POST /mcp through apikit's authentication only (the dispatched request applies every other check): decode JSON-RPC 2.0, answer initialize, ping, tools/list and tools/call, a notification with 202, and the errors of REQ-3.4; GET and DELETE /mcp are registered routes answering 405 with Allow: POST, all three in api/openapi.yaml",
+        "For tools/call, validate the arguments against the input schema (required names; integer, string, boolean and array-of-strings types), build the REST request with the caller's Authorization header, serve it through the server's Echo instance with httptest.NewRecorder, and answer the body as text and structuredContent (an empty 2xx body as \"{}\" and {}), or isError with the envelope's message",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/mcp/mcp.go",
+        "internal/mcp/tools.go",
+        "internal/mcp/registry.go",
+        "internal/mcp/mcp_test.go",
+        "internal/mcp/tools_test.go",
+        "internal/mcp/register_test.go",
+        "internal/server/server.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Issue, limit, renew and revoke session tokens",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/sessions/tokens_test.go, limit_test.go, renew_test.go and url_test.go and confirm they fail",
+        "Add the table outpost_session_tokens (token_id, task_number, issued_at, expires_at, revoked_at) to internal/store/schema.go",
+        "Create package internal/sessions with Issue(ctx, db, ownerID string, taskNumber int64, now time.Time) (token string, err error) writing a pats row in apikit's format: token_id 8 and secret 32 characters from [a-z0-9] by crypto/rand, secret_hash the hex SHA-256 of the secret, permissions [\"team:read\", \"tasks:read\", \"tasks:drive\"], expires_days 1, expires_at now+24h formatted as apikit formats times, name \"session task <number>\", token \"ak_pat_<id>_<secret>\"; and RevokeSession(ctx, db, taskNumber, now), revoking every unrevoked token of the task's session",
+        "Read the database in tests through servertest.Server.DB(), which is the *apikit.DB apikit.ValidateCredential takes",
+        "In the session runner's start, issue the token and write it through Engine.Exec as uid 1000 with Env HOME=/outpost/home and the token on stdin: `sh -c 'umask 077 && mkdir -p \"$HOME/.outpost\" && cat > \"$HOME/.outpost/token.new\" && mv \"$HOME/.outpost/token.new\" \"$HOME/.outpost/token\"'`, and headers.sh the same way with mode 0700, printing {\"Authorization\": \"Bearer <the content of $HOME/.outpost/token>\"}; add agent.Session.MCP {URL, HeadersHelper} so every launch, --resume after a restart included, carries it: claude-code gets --mcp-config '{\"mcpServers\": {\"outpost\": {\"type\": \"http\", \"url\": \"<session URL>/api/v1/mcp\", \"headersHelper\": \"/outpost/home/.outpost/headers.sh\"}}}'; codex gets [mcp_servers.outpost] with url and bearer_token_env_var = \"OUTPOST_TOKEN\" in $HOME/.codex/config.toml, and each codex turn runs as `sh -c 'export OUTPOST_TOKEN=\"$(cat \"$HOME/.outpost/token\")\"; exec codex \"$@\"' codex <args>`, so the current token is read from the file",
+        "Revoke every token of the session with RevokeSession when the task is archived, fails or is retried",
+        "Add the limit as root middleware with e.Use, like adminTokenOnly in internal/server/apikit_admin.go, matching the route Echo chose (c.Path()), so apikit's own routes are covered: for every request with an Authorization header, validate its credential with apikit.ValidateCredential (which strips any further \"Bearer \" prefix) and decide on the TokenID it returns, never on the header's form; when that TokenID is in outpost_session_tokens, allow only its task's routes, GET /workspaces and /workspaces/:ref, GET /events with ?task=<its task> and /mcp, else answer 403 \"this token is limited to task <number>\"; a tool call is dispatched through Echo and so meets the same limit, answered as isError",
+        "Add sessions.Renew(ctx, db *apikit.DB, eng engine.Engine, now time.Time) error, which for every running session whose newest token has less than 2 h left issues a new token, adds its row to outpost_session_tokens and writes the token file as in the start step, leaving the old row; sessions.RenewEvery = 10 * time.Minute, run on Options.SessionRenewEvery and exposed as Server.SessionRenewEvery(); Renew and RevokeSession take the task's lock, and Renew checks under it that the task's session still runs",
+        "Add sessions.URL(flag string, getenv func(string) string, port int) string, Options.SessionURL and --session-url (OUTPOST_SESSION_URL) to outpost serve; the server computes the default after its listener binds, from the bound port; expose it as Server.SessionURL()",
+        "Extend the fake agent with the prompt command `mcp <tool> <JSON object of arguments>`, several separated by ' ; ', which runs the headersHelper as an executable and POSTs tools/call to the configured URL, recording the answers"
+      ],
+      "touches": [
+        "internal/sessions/tokens.go",
+        "internal/sessions/limit.go",
+        "internal/sessions/renew.go",
+        "internal/sessions/url.go",
+        "internal/sessions/tokens_test.go",
+        "internal/sessions/limit_test.go",
+        "internal/sessions/renew_test.go",
+        "internal/sessions/url_test.go",
+        "internal/store/schema.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/archive.go",
+        "internal/tasks/limits.go",
+        "internal/agent/claude.go",
+        "internal/agent/codex.go",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "cmd/outpost/serve.go",
+        "internal/agent/agent.go",
+        "cmd/outpost/serve_test.go",
+        "internal/sessions/realagent_test.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Add the events command",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/events_test.go and confirm they fail",
+        "Add outpost events (--after, --task): take the endpoint and key from apikit.CLIClientFromCmd (EndpointURL, APIKey) and read GET /api/v1/events with a plain http.Client and no timeout, since apikit's client has no streaming call, trusting the CA file of --ca-file or AK_CA_FILE, apikit's own flag and variable for Outpost's default prefix (config.toml's ca_file is not read); print each event's data line as one JSON line; when the server ends the stream, reconnect after 1 s with Last-Event-ID of the last printed event; exit 0 when the command's context is cancelled",
+        "Print a refused stream's envelope message and exit 1 through apikit's error handling, and register the command in internal/cli/root.go; make cmd/outpost/main.go run the root command with signal.NotifyContext for SIGINT and SIGTERM; add the e2e helper startCLI(t, args...) running the binary in the background with its stdout as lines and a Stop; let the e2e_local binary's Local engine put volumes under OUTPOST_LOCAL_VOLUME_ROOT when set (enginetest.WithVolumeRoot)"
+      ],
+      "touches": [
+        "internal/cli/events.go",
+        "internal/cli/events_test.go",
+        "internal/cli/root.go",
+        "cmd/outpost/e2e_test.go",
+        "cmd/outpost/main.go",
+        "cmd/outpost/engine_local.go",
+        "internal/engine/enginetest/local.go"
+      ]
+    }
+  ]
+}
