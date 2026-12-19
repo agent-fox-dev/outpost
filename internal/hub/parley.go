@@ -1,0 +1,420 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// parley is a workspace on a Parley hub, called through Parley's REST API
+// (docs/api.md of agent-fox-dev/parley) with the credential as a bearer
+// token.
+type parley struct {
+	spec Spec
+	base string // the hub URL without a final slash
+	call caller
+
+	mu  sync.Mutex
+	org string // the workspace's org_slug, once Reachable read it
+}
+
+func newParley(spec Spec) *parley {
+	p := &parley{spec: spec, base: strings.TrimRight(spec.HubURL, "/")}
+	p.call = caller{
+		name:    spec.HubURL,
+		header:  http.Header{"Authorization": {"Bearer " + string(spec.Credential)}, "Accept": {"application/json"}},
+		message: parleyMessage,
+	}
+	return p
+}
+
+// parleyMessage reads the message of Parley's error envelope
+// {"error": {"code", "message", "error_type"}}.
+func parleyMessage(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
+		return envelope.Error.Message
+	}
+	return string(body)
+}
+
+func (p *parley) url(path string) string {
+	return p.base + "/api/v1/workspaces/" + url.PathEscape(p.spec.Repo) + path
+}
+
+// Reachable reads the workspace, and keeps its organization for CloneURL.
+func (p *parley) Reachable(ctx context.Context) error {
+	ctx, cancel := withDeadline(ctx, callTimeout)
+	defer cancel()
+	var ws struct {
+		OrgSlug string `json:"org_slug"`
+	}
+	if _, err := p.call.json(ctx, http.MethodGet, p.url(""), nil, nil, &ws); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.org = ws.OrgSlug
+	p.mu.Unlock()
+	return nil
+}
+
+// syncFollows are the sync results of a branch that follows origin.
+var syncFollows = []string{"created", "up_to_date", "fast_forward", "ahead"}
+
+// FollowsOrigin syncs the workspace from origin and reads the branch's
+// result.
+func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
+	ctx, cancel := withDeadline(ctx, syncTimeout)
+	defer cancel()
+	var res struct {
+		Branches []struct {
+			Name   string `json:"name"`
+			Result string `json:"result"`
+		} `json:"branches"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
+		return err
+	}
+	for _, b := range res.Branches {
+		if b.Name != branch {
+			continue
+		}
+		switch {
+		case slices.Contains(syncFollows, b.Result):
+			return nil
+		case b.Result == "diverged":
+			return fmt.Errorf("%s diverged from origin", branch)
+		case b.Result == "name_conflict":
+			return fmt.Errorf("%s has a name conflict on the hub", branch)
+		}
+		return fmt.Errorf("%s does not follow origin: the sync answered %s", branch, b.Result)
+	}
+	return fmt.Errorf("branch %s not found", branch)
+}
+
+// CloneURL is <hub_url>/git/<org_slug>/<slug>.git, known once Reachable
+// succeeded.
+func (p *parley) CloneURL() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.org == "" {
+		return ""
+	}
+	return p.base + "/git/" + p.org + "/" + p.spec.Repo + ".git"
+}
+
+// CloneEnv gives git the credential as HTTP Basic with the user x; Parley
+// ignores the user name.
+func (p *parley) CloneEnv() map[string]string { return basicHeaderEnv("x", p.spec.Credential) }
+
+// document is a policy document as Parley answers it, every member kept as
+// sent, so that a write sends back what Outpost does not read.
+type document struct {
+	revision int
+	members  map[string]json.RawMessage
+}
+
+// readPolicy reads the policy document of the current revision.
+func (p *parley) readPolicy(ctx context.Context) (document, error) {
+	a, err := p.call.do(ctx, http.MethodGet, p.url("/policy"), nil, nil)
+	if err != nil {
+		return document{}, err
+	}
+	var doc document
+	if err := json.Unmarshal(a.body, &doc.members); err != nil || doc.members == nil {
+		return document{}, fmt.Errorf("decoding the policy: %v", err)
+	}
+	if rev, ok := doc.members["revision"]; ok {
+		if err := json.Unmarshal(rev, &doc.revision); err != nil {
+			return document{}, fmt.Errorf("decoding the policy's revision: %w", err)
+		}
+	}
+	return doc, nil
+}
+
+// writePolicy replaces the policy with doc if it is still at doc's
+// revision. The members the hub sets itself are left out.
+func (p *parley) writePolicy(ctx context.Context, doc document) error {
+	body := map[string]json.RawMessage{}
+	for k, v := range doc.members {
+		switch k {
+		case "revision", "updated_at", "updated_by":
+		default:
+			body[k] = v
+		}
+	}
+	header := http.Header{"If-Match": {strconv.Itoa(doc.revision)}}
+	_, err := p.call.do(ctx, http.MethodPut, p.url("/policy"), body, header)
+	return err
+}
+
+// wireRequirement and wireRule are what Outpost reads of the policy.
+type wireRequirement struct {
+	Checks      []string `json:"checks"`
+	FreshChecks bool     `json:"fresh_checks"`
+	Block       bool     `json:"block"`
+}
+
+type wireRule struct {
+	Name    string          `json:"name"`
+	Paths   []string        `json:"paths"`
+	Require wireRequirement `json:"require"`
+}
+
+// Policy reads the landing policy.
+func (p *parley) Policy(ctx context.Context) (Policy, error) {
+	ctx, cancel := withDeadline(ctx, callTimeout)
+	defer cancel()
+	var wire struct {
+		Revision int             `json:"revision"`
+		Default  wireRequirement `json:"default"`
+		Rules    []wireRule      `json:"rules"`
+	}
+	if _, err := p.call.json(ctx, http.MethodGet, p.url("/policy"), nil, nil, &wire); err != nil {
+		return Policy{}, err
+	}
+	pol := Policy{Revision: wire.Revision, Default: Requirement(wire.Default)}
+	for _, r := range wire.Rules {
+		pol.Rules = append(pol.Rules, Rule{Name: r.Name, Paths: r.Paths, Require: Requirement(r.Require)})
+	}
+	return pol, nil
+}
+
+// AdoptPolicy adds Outpost's checks, after the checks named already, and
+// fresh_checks to the default and to every rule that does not block and
+// lacks one of them, and writes the policy under the revision it read. A
+// policy that requires them already is not written.
+func (p *parley) AdoptPolicy(ctx context.Context) error {
+	ctx, cancel := withDeadline(ctx, callTimeout)
+	defer cancel()
+	doc, err := p.readPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	changed := false
+	if def, ok, err := adoptRequirement(doc.members["default"]); err != nil {
+		return fmt.Errorf("decoding the policy's default: %w", err)
+	} else if ok {
+		doc.members["default"], changed = def, true
+	}
+	var rules []map[string]json.RawMessage
+	if raw := doc.members["rules"]; len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return fmt.Errorf("decoding the policy's rules: %w", err)
+		}
+	}
+	for _, rule := range rules {
+		var req wireRequirement
+		_ = json.Unmarshal(rule["require"], &req)
+		if req.Block {
+			continue
+		}
+		adopted, ok, err := adoptRequirement(rule["require"])
+		if err != nil {
+			return fmt.Errorf("decoding a rule of the policy: %w", err)
+		}
+		if ok {
+			rule["require"], changed = adopted, true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if rules != nil {
+		raw, err := json.Marshal(rules)
+		if err != nil {
+			return err
+		}
+		doc.members["rules"] = raw
+	}
+	return p.writePolicy(ctx, doc)
+}
+
+// adoptRequirement returns the requirement with the checks it lacks
+// appended and fresh_checks set, every other member as it was, and whether
+// it lacked any.
+func adoptRequirement(raw json.RawMessage) (json.RawMessage, bool, error) {
+	members := map[string]json.RawMessage{}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &members); err != nil {
+			return nil, false, err
+		}
+	}
+	var checks []string
+	if c, ok := members["checks"]; ok && string(c) != "null" {
+		if err := json.Unmarshal(c, &checks); err != nil {
+			return nil, false, err
+		}
+	}
+	if !lacksChecks(Requirement{Checks: checks}) {
+		return raw, false, nil
+	}
+	for _, c := range Checks {
+		if !slices.Contains(checks, c) {
+			checks = append(checks, c)
+		}
+	}
+	members["checks"], _ = json.Marshal(checks)
+	members["fresh_checks"] = json.RawMessage("true")
+	out, err := json.Marshal(members)
+	return out, true, err
+}
+
+// WriteRule writes the rule first among the policy's rules, in place of a
+// rule of the same name, under the revision it read.
+func (p *parley) WriteRule(ctx context.Context, rule Rule) error {
+	ctx, cancel := withDeadline(ctx, callTimeout)
+	defer cancel()
+	doc, err := p.readPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	rules, err := rulesOf(doc)
+	if err != nil {
+		return err
+	}
+	checks := rule.Require.Checks
+	if checks == nil {
+		checks = []string{}
+	}
+	written, err := json.Marshal(map[string]any{
+		"name":  rule.Name,
+		"paths": rule.Paths,
+		"require": map[string]any{
+			"checks": checks, "fresh_checks": rule.Require.FreshChecks, "block": rule.Require.Block,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	kept := []json.RawMessage{written}
+	for _, r := range rules {
+		if ruleName(r) != rule.Name {
+			kept = append(kept, r)
+		}
+	}
+	doc.members["rules"], _ = json.Marshal(kept)
+	return p.writePolicy(ctx, doc)
+}
+
+// RemoveRule removes the named rule under the revision it read; a policy
+// without it is not written.
+func (p *parley) RemoveRule(ctx context.Context, name string) error {
+	ctx, cancel := withDeadline(ctx, callTimeout)
+	defer cancel()
+	doc, err := p.readPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	rules, err := rulesOf(doc)
+	if err != nil {
+		return err
+	}
+	kept := []json.RawMessage{}
+	for _, r := range rules {
+		if ruleName(r) != name {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == len(rules) {
+		return nil
+	}
+	doc.members["rules"], _ = json.Marshal(kept)
+	return p.writePolicy(ctx, doc)
+}
+
+func rulesOf(doc document) ([]json.RawMessage, error) {
+	var rules []json.RawMessage
+	if raw := doc.members["rules"]; len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return nil, fmt.Errorf("decoding the policy's rules: %w", err)
+		}
+	}
+	return rules, nil
+}
+
+func ruleName(raw json.RawMessage) string {
+	var r struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(raw, &r)
+	return r.Name
+}
+
+// maxPages bounds how many pages a listing reads.
+const maxPages = 1000
+
+// Issues reads every page of the open issues, leaving out pull requests.
+func (p *parley) Issues(ctx context.Context) ([]Issue, error) {
+	ctx, cancel := withDeadline(ctx, callTimeout)
+	defer cancel()
+	var out []Issue
+	cursor := ""
+	for range maxPages {
+		q := url.Values{"state": {"open"}, "limit": {"200"}}
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		var page struct {
+			Items []struct {
+				Number int64  `json:"number"`
+				Title  string `json:"title"`
+				State  string `json:"state"`
+				URL    string `json:"url"`
+				IsPR   bool   `json:"is_pr"`
+			} `json:"items"`
+			NextCursor *string `json:"next_cursor"`
+		}
+		if _, err := p.call.json(ctx, http.MethodGet, p.url("/issues")+"?"+q.Encode(), nil, nil, &page); err != nil {
+			return nil, err
+		}
+		for _, is := range page.Items {
+			if is.IsPR || (is.State != "" && is.State != "open") {
+				continue
+			}
+			out = append(out, Issue{Number: is.Number, Title: is.Title, URL: is.URL})
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" || *page.NextCursor == cursor {
+			sortIssues(out)
+			return out, nil
+		}
+		cursor = *page.NextCursor
+	}
+	return nil, fmt.Errorf("the hub's issues ran past %d pages", maxPages)
+}
+
+// Capabilities: Parley has issues, CI and forks.
+func (p *parley) Capabilities() map[string]Capability {
+	return map[string]Capability{
+		CapIssues: {Available: true}, CapCI: {Available: true}, CapForks: {Available: true},
+	}
+}
+
+// Guarantee is GuaranteeParley.
+func (p *parley) Guarantee() string { return GuaranteeParley }
+
+// Name is the hub URL.
+func (p *parley) Name() string { return p.spec.HubURL }
+
+// sortIssues orders issues by number.
+func sortIssues(issues []Issue) {
+	slices.SortFunc(issues, func(a, b Issue) int {
+		switch {
+		case a.Number < b.Number:
+			return -1
+		case a.Number > b.Number:
+			return 1
+		}
+		return 0
+	})
+}

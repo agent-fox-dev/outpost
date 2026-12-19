@@ -1,0 +1,400 @@
+// Package hub talks to the hubs that hold workspaces' repositories: Parley,
+// GitHub and plain Git. A Hub answers whether the repository is reachable
+// with its credential, whether a branch follows origin, the landing policy
+// and its changes, the open issues, and what the hub can and cannot do.
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The kinds of hub.
+const (
+	KindParley = "parley"
+	KindGitHub = "github"
+	KindGit    = "git"
+)
+
+// DefaultGitHubURL is a GitHub hub's API base URL when it names none.
+const DefaultGitHubURL = "https://api.github.com"
+
+// The capabilities every hub reports.
+const (
+	CapIssues = "issues"
+	CapCI     = "ci"
+	CapForks  = "forks"
+)
+
+// The reasons of the capabilities a hub lacks.
+const (
+	ReasonNoForks  = "this hub has no forks; task branches are used"
+	ReasonNoIssues = "plain Git has no issues"
+	ReasonNoCI     = "plain Git reports no CI"
+)
+
+// The guarantee of each kind of hub: who can land a change without
+// Outpost's checks.
+const (
+	GuaranteeParley = "nobody can bypass the policy"
+	GuaranteeGitHub = "people with admin rights can bypass it"
+	GuaranteeGit    = "anyone with push rights can bypass it"
+)
+
+// Checks are Outpost's checks, which a landing policy must require.
+var Checks = []string{"outpost-gate", "outpost-review", "outpost-release"}
+
+// DefaultRequirement is the name the policy's default requirement goes by
+// in Policy.Missing.
+const DefaultRequirement = "default"
+
+// The deadlines of calls to a hub: every call, over HTTP or git, has
+// Timeout, but Parley's sync, which has SyncTimeout because Parley gives
+// its own fetch of origin two minutes.
+const (
+	Timeout     = 10 * time.Second
+	SyncTimeout = 150 * time.Second
+)
+
+// callTimeout and syncTimeout are the deadlines in use; tests shorten them.
+var (
+	callTimeout = Timeout
+	syncTimeout = SyncTimeout
+)
+
+// ErrUnreachable is wrapped by the error of every call to a hub that could
+// not connect or did not answer in time.
+var ErrUnreachable = errors.New("hub unreachable")
+
+// UnreachableError is a call to a hub that could not connect or did not
+// answer in time. Its text is "hub <name> unreachable: <reason>".
+type UnreachableError struct {
+	// Name is the hub's Name().
+	Name   string
+	Reason string
+}
+
+func (e *UnreachableError) Error() string {
+	return "hub " + e.Name + " unreachable: " + e.Reason
+}
+
+// Is makes errors.Is(err, ErrUnreachable) hold.
+func (e *UnreachableError) Is(target error) bool { return target == ErrUnreachable }
+
+// StatusError is an answer of a hub with an error status. Its text is
+// "hub answered <status>: <the hub's error message>".
+type StatusError struct {
+	Status  int
+	Message string
+}
+
+func (e *StatusError) Error() string {
+	return "hub answered " + strconv.Itoa(e.Status) + ": " + e.Message
+}
+
+// ErrCapability is wrapped by the error of a call that needs a capability
+// the hub lacks.
+var ErrCapability = errors.New("capability unavailable")
+
+// CapabilityError is a call that needs a capability the hub lacks. Its text
+// is "capability <name> unavailable: <reason>".
+type CapabilityError struct {
+	Name   string
+	Reason string
+}
+
+func (e *CapabilityError) Error() string {
+	return "capability " + e.Name + " unavailable: " + e.Reason
+}
+
+// Is makes errors.Is(err, ErrCapability) hold.
+func (e *CapabilityError) Is(target error) bool { return target == ErrCapability }
+
+// Capability is whether a hub offers a capability, and why not.
+type Capability struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason"`
+}
+
+// Issue is an open issue of the hub.
+type Issue struct {
+	Number int64  `json:"number"`
+	Title  string `json:"title"`
+	// URL is the issue's web page.
+	URL string `json:"url"`
+}
+
+// Requirement is what the policy's default, or a rule, demands of a
+// change, as far as Outpost reads it.
+type Requirement struct {
+	Checks      []string
+	FreshChecks bool
+	Block       bool
+}
+
+// Rule is one rule of a landing policy.
+type Rule struct {
+	Name    string
+	Paths   []string
+	Require Requirement
+}
+
+// Policy is a hub's landing policy as Outpost reads it: the default
+// requirement, the rules in order, and the revision a write must name.
+type Policy struct {
+	Revision int
+	Default  Requirement
+	Rules    []Rule
+}
+
+// Missing names the requirements that lack one of Outpost's checks: the
+// default first, as DefaultRequirement, then each rule that does not
+// block, in order. A rule that blocks lets nothing land, so its checks do
+// not matter. An empty result means the policy requires the three checks.
+func (p Policy) Missing() []string {
+	var names []string
+	if lacksChecks(p.Default) {
+		names = append(names, DefaultRequirement)
+	}
+	for _, r := range p.Rules {
+		if !r.Require.Block && lacksChecks(r.Require) {
+			names = append(names, r.Name)
+		}
+	}
+	return names
+}
+
+func lacksChecks(req Requirement) bool {
+	for _, c := range Checks {
+		if !slices.Contains(req.Checks, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// Spec names a workspace's repository on its hub.
+type Spec struct {
+	// Kind is KindParley, KindGitHub or KindGit.
+	Kind string
+	// Repo is the repository: a Parley workspace slug, a GitHub
+	// owner/name, or a Git clone URL.
+	Repo string
+	// HubURL is the hub's URL: Parley's base URL, required; GitHub's API
+	// base URL, DefaultGitHubURL when empty; unused for Git.
+	HubURL string
+	// Credential is the token the hub is called with; optional for Git.
+	Credential []byte
+	// CredentialUser is the user name of Git's HTTP Basic credential;
+	// "git" when empty.
+	CredentialUser string
+	// DefaultBranch is the branch whose protection a GitHub Policy reads;
+	// empty means the repository's default branch.
+	DefaultBranch string
+}
+
+// Hub is a repository on its hub. Every call to the hub, over HTTP or git,
+// runs under Timeout (Parley's sync under SyncTimeout); one that cannot
+// connect or does not answer in time returns an *UnreachableError, and an
+// error status of the hub a *StatusError.
+type Hub interface {
+	// Reachable checks that the credential reads the repository.
+	Reachable(ctx context.Context) error
+	// FollowsOrigin checks that branch exists and follows origin; its
+	// error says why not: "branch <b> not found", "<b> diverged from
+	// origin" or "<b> has a name conflict on the hub".
+	FollowsOrigin(ctx context.Context, branch string) error
+	// CloneURL is the URL git clones the repository from; on Parley and
+	// GitHub it is known once Reachable succeeded.
+	CloneURL() string
+	// CloneEnv is the environment that gives git the credential as an
+	// http.extraHeader through GIT_CONFIG_COUNT; empty without one.
+	CloneEnv() map[string]string
+	// Policy reads the landing policy.
+	Policy(ctx context.Context) (Policy, error)
+	// AdoptPolicy adds Outpost's checks, with fresh_checks, to the policy's
+	// default and every rule that does not block, where the hub keeps a
+	// policy Outpost may write.
+	AdoptPolicy(ctx context.Context) error
+	// WriteRule writes the rule first among the policy's rules, replacing
+	// one of the same name, where the hub keeps a policy Outpost may write.
+	WriteRule(ctx context.Context, rule Rule) error
+	// RemoveRule removes the named rule from the policy, where the hub
+	// keeps a policy Outpost may write; a rule it does not hold is no
+	// error.
+	RemoveRule(ctx context.Context, name string) error
+	// Issues lists the open issues, pull requests left out, ordered by
+	// number.
+	Issues(ctx context.Context) ([]Issue, error)
+	// Capabilities reports CapIssues, CapCI and CapForks.
+	Capabilities() map[string]Capability
+	// Guarantee is who can land a change without Outpost's checks.
+	Guarantee() string
+	// Name names the hub in messages: the hub URL on Parley and GitHub,
+	// the repository URL on Git.
+	Name() string
+}
+
+// Open returns the hub of spec. It makes no call to the hub.
+func Open(spec Spec) (Hub, error) {
+	switch spec.Kind {
+	case KindParley:
+		if spec.HubURL == "" {
+			return nil, errors.New("hub_url is required for parley")
+		}
+		if spec.Repo == "" {
+			return nil, errors.New("repo is required")
+		}
+		return newParley(spec), nil
+	case KindGitHub:
+		if spec.HubURL == "" {
+			spec.HubURL = DefaultGitHubURL
+		}
+		if owner, name, ok := strings.Cut(spec.Repo, "/"); !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			return nil, fmt.Errorf("repo %q is not owner/name", spec.Repo)
+		}
+		return newGitHub(spec), nil
+	case KindGit:
+		if spec.Repo == "" {
+			return nil, errors.New("repo is required")
+		}
+		return newGit(spec), nil
+	}
+	return nil, errors.New("hub must be parley, github or git")
+}
+
+// basicHeaderEnv is the environment giving git an Authorization: Basic
+// header for user and credential as its http.extraHeader.
+func basicHeaderEnv(user string, credential []byte) map[string]string {
+	if len(credential) == 0 {
+		return map[string]string{}
+	}
+	token := base64.StdEncoding.EncodeToString(append([]byte(user+":"), credential...))
+	return map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "http.extraHeader",
+		"GIT_CONFIG_VALUE_0": "Authorization: Basic " + token,
+	}
+}
+
+// httpClient sends every HTTP call to a hub.
+var httpClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
+// maxBody bounds how much of an answer is read.
+const maxBody = 16 << 20
+
+// caller sends a hub's HTTP requests and turns their failures into the
+// package's errors.
+type caller struct {
+	// name is the hub's Name(), for an *UnreachableError.
+	name string
+	// header is set on every request.
+	header http.Header
+	// message reads the hub's error message from an error answer's body.
+	message func(body []byte) string
+}
+
+// answer is a hub's answer with a status below 400.
+type answer struct {
+	header http.Header
+	body   []byte
+}
+
+// do sends one request with body, JSON when not nil, and returns the answer
+// when its status is below 400. A request that cannot connect, or that
+// ctx's deadline ends, is an *UnreachableError; an error status a
+// *StatusError.
+func (c caller) do(ctx context.Context, method, url string, body any, header http.Header) (answer, error) {
+	var rd io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return answer{}, err
+		}
+		rd = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
+	if err != nil {
+		return answer{}, err
+	}
+	for k, v := range c.header {
+		req.Header[k] = v
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return answer{}, c.unreachable(ctx, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return answer{}, c.unreachable(ctx, err)
+	}
+	if resp.StatusCode >= 400 {
+		msg := strings.TrimSpace(c.message(data))
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return answer{}, &StatusError{Status: resp.StatusCode, Message: msg}
+	}
+	return answer{header: resp.Header, body: data}, nil
+}
+
+// json sends a request and decodes the answer's JSON body into out.
+func (c caller) json(ctx context.Context, method, url string, body any, header http.Header, out any) (answer, error) {
+	a, err := c.do(ctx, method, url, body, header)
+	if err != nil {
+		return a, err
+	}
+	if out != nil {
+		if err := json.Unmarshal(a.body, out); err != nil {
+			return a, fmt.Errorf("decoding the answer of %s %s: %w", method, url, err)
+		}
+	}
+	return a, nil
+}
+
+// unreachable is the error of a call that got no answer: the deadline that
+// ended it, or why it could not connect.
+func (c caller) unreachable(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &UnreachableError{Name: c.name, Reason: noAnswer(ctx)}
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return &UnreachableError{Name: c.name, Reason: err.Error()}
+}
+
+type deadlineKey struct{}
+
+// withDeadline is ctx with the deadline d from now, which noAnswer names.
+func withDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(ctx, deadlineKey{}, d), d)
+}
+
+// noAnswer is the reason of a call its deadline ended: "no answer within
+// <the deadline>".
+func noAnswer(ctx context.Context) string {
+	if d, ok := ctx.Value(deadlineKey{}).(time.Duration); ok {
+		return "no answer within " + d.String()
+	}
+	return "no answer in time"
+}

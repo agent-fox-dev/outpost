@@ -1,0 +1,566 @@
+// Package fakegithub is a stand-in GitHub REST API for tests. It serves the
+// routes Outpost calls, in GitHub's documented shapes: a repository, a
+// branch, a branch's required status checks, the issues in pages joined by
+// Link headers, GitHub's error bodies, and each repository over git's smart
+// HTTP protocol. It records every request, can answer a route with an error
+// or after a delay, and can be stopped and started again on the same
+// address.
+package fakegithub
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+)
+
+// The routes of the API, as SetError, SetDelay and RequestsTo name them.
+const (
+	RouteRepo           = "GET /repos/{owner}/{repo}"
+	RouteBranch         = "GET /repos/{owner}/{repo}/branches/{branch}"
+	RouteRequiredChecks = "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks"
+	RouteIssues         = "GET /repos/{owner}/{repo}/issues"
+	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
+	RouteGit = "git"
+)
+
+// DefaultToken is the credential a new API accepts.
+const DefaultToken = "ghp_testtoken"
+
+// DocumentationURL is the documentation_url of every error body.
+const DocumentationURL = "https://docs.github.com/rest"
+
+// Request is one request the API received.
+type Request struct {
+	// Route is the route it matched, one of the Route constants, or "".
+	Route  string
+	Method string
+	Path   string
+	// Query is the raw query, without "?".
+	Query  string
+	Header http.Header
+	Body   []byte
+	Status int
+}
+
+// Check is one entry of required_status_checks.checks; a nil AppID is
+// answered as null.
+type Check struct {
+	Context string `json:"context"`
+	AppID   *int64 `json:"app_id"`
+}
+
+// Protection is a branch's required status checks.
+type Protection struct {
+	Strict   bool
+	Contexts []string
+	Checks   []Check
+}
+
+// Issue is an issue, or a pull request, of a repository.
+type Issue struct {
+	Number int64
+	Title  string
+	// State is open or closed; empty is open.
+	State string
+	// PullRequest makes the item a pull request: it carries a pull_request
+	// key, as GitHub's issues list answers one.
+	PullRequest bool
+	// HTMLURL is its web page; https://github.example/<repo>/issues/<n>
+	// when empty.
+	HTMLURL string
+}
+
+type repository struct {
+	full       string
+	git        *gitrepo.Repo
+	protection map[string]json.RawMessage // branch → required_status_checks body
+	issues     []Issue
+}
+
+// Hub is a running fake GitHub API.
+type Hub struct {
+	addr string
+
+	mu       sync.Mutex
+	srv      *http.Server
+	quit     chan struct{}
+	token    string
+	repos    map[string]*repository // by owner/name
+	errors   map[string]scripted
+	delays   map[string]time.Duration
+	requests []Request
+	pageSize int
+}
+
+type scripted struct {
+	status  int
+	message string
+}
+
+// New starts the API on a free loopback port, stopped when the test ends.
+func New(t testing.TB) *Hub {
+	t.Helper()
+	h := &Hub{
+		token:  DefaultToken,
+		repos:  map[string]*repository{},
+		errors: map[string]scripted{},
+		delays: map[string]time.Duration{},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("fakegithub: %v", err)
+	}
+	h.addr = ln.Addr().String()
+	h.serve(ln)
+	t.Cleanup(h.Stop)
+	return h
+}
+
+// URL is the API's base URL, http://<Addr>, a workspace's hub_url.
+func (h *Hub) URL() string { return "http://" + h.addr }
+
+// Addr is the address the API listens on.
+func (h *Hub) Addr() string { return h.addr }
+
+// Token is the credential the API accepts.
+func (h *Hub) Token() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.token
+}
+
+// SetToken makes token the one credential the API accepts.
+func (h *Hub) SetToken(token string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.token = token
+}
+
+// AddRepo adds the repository owner/name with a new git repository holding
+// main with one commit, unprotected, and returns the git repository.
+func (h *Hub) AddRepo(t testing.TB, fullName string) *gitrepo.Repo {
+	t.Helper()
+	repo := gitrepo.New(t)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.repos[fullName] = &repository{full: fullName, git: repo, protection: map[string]json.RawMessage{}}
+	return repo
+}
+
+// CloneURL is the repository's clone_url, <URL>/<owner>/<name>.git.
+func (h *Hub) CloneURL(fullName string) string { return h.URL() + "/" + fullName + ".git" }
+
+// SetProtection sets the required status checks of the branch; nil leaves
+// the branch unprotected, answered 404.
+func (h *Hub) SetProtection(fullName, branch string, p *Protection) {
+	if p == nil {
+		h.SetProtectionJSON(fullName, branch, "")
+		return
+	}
+	contexts := p.Contexts
+	if contexts == nil {
+		contexts = []string{}
+	}
+	checks := p.Checks
+	if checks == nil {
+		checks = []Check{}
+	}
+	base := h.URL() + "/repos/" + fullName + "/branches/" + branch + "/protection/required_status_checks"
+	raw, _ := json.Marshal(map[string]any{
+		"url": base, "strict": p.Strict, "contexts": contexts,
+		"contexts_url": base + "/contexts", "checks": checks,
+	})
+	h.SetProtectionJSON(fullName, branch, string(raw))
+}
+
+// SetProtectionJSON makes the branch's required_status_checks answer the
+// body as given; "" leaves the branch unprotected.
+func (h *Hub) SetProtectionJSON(fullName, branch, body string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.repo(fullName)
+	if body == "" {
+		delete(r.protection, branch)
+		return
+	}
+	r.protection[branch] = json.RawMessage(body)
+}
+
+// AddIssue gives the repository the issue, after those it has.
+func (h *Hub) AddIssue(fullName string, is Issue) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if is.State == "" {
+		is.State = "open"
+	}
+	if is.HTMLURL == "" {
+		kind := "issues"
+		if is.PullRequest {
+			kind = "pull"
+		}
+		is.HTMLURL = fmt.Sprintf("https://github.example/%s/%s/%d", fullName, kind, is.Number)
+	}
+	r := h.repo(fullName)
+	r.issues = append(r.issues, is)
+}
+
+// SetPageSize makes a page of issues hold at most n, whatever per_page
+// the request asks for; 0 keeps per_page.
+func (h *Hub) SetPageSize(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pageSize = n
+}
+
+// SetError makes every later request of route answer status with GitHub's
+// error body {message, documentation_url}; status 0 clears it.
+func (h *Hub) SetError(route string, status int, message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if status == 0 {
+		delete(h.errors, route)
+		return
+	}
+	h.errors[route] = scripted{status: status, message: message}
+}
+
+// SetDelay makes the API hold every later request of route for d before
+// answering it; 0 clears it.
+func (h *Hub) SetDelay(route string, d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.delays[route] = d
+}
+
+// Requests is every request the API received, in order.
+func (h *Hub) Requests() []Request {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.requests)
+}
+
+// RequestsTo is every request of route, in order.
+func (h *Hub) RequestsTo(route string) []Request {
+	var out []Request
+	for _, r := range h.Requests() {
+		if r.Route == route {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Stop closes the API's listener and every connection.
+func (h *Hub) Stop() {
+	h.mu.Lock()
+	srv, quit := h.srv, h.quit
+	h.srv, h.quit = nil, nil
+	h.mu.Unlock()
+	if srv != nil {
+		close(quit)
+		_ = srv.Close()
+	}
+}
+
+// Start listens again on the address the API had, with what it holds.
+func (h *Hub) Start() {
+	h.mu.Lock()
+	running := h.srv != nil
+	h.mu.Unlock()
+	if running {
+		return
+	}
+	var ln net.Listener
+	var err error
+	for range 100 {
+		if ln, err = net.Listen("tcp", h.addr); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		panic("fakegithub: listening again on " + h.addr + ": " + err.Error())
+	}
+	h.serve(ln)
+}
+
+func (h *Hub) serve(ln net.Listener) {
+	mux := http.NewServeMux()
+	mux.HandleFunc(RouteRepo, h.route(RouteRepo, h.getRepo))
+	mux.HandleFunc(RouteBranch, h.route(RouteBranch, h.getBranch))
+	mux.HandleFunc(RouteRequiredChecks, h.route(RouteRequiredChecks, h.getRequiredChecks))
+	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
+			h.route(RouteGit, h.git)(w, r)
+			return
+		}
+		h.record(r, "", nil, http.StatusNotFound)
+		fail(w, http.StatusNotFound, "Not Found")
+	})
+	srv := &http.Server{Handler: mux}
+	h.mu.Lock()
+	h.srv, h.quit = srv, make(chan struct{})
+	h.mu.Unlock()
+	go func() { _ = srv.Serve(ln) }()
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// route wraps a handler: it records the request, holds it for the route's
+// delay, answers its scripted error, and checks the API's credential.
+func (h *Hub) route(name string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		sw := &statusWriter{ResponseWriter: w}
+		defer func() { h.record(r, name, body, sw.status) }()
+
+		h.mu.Lock()
+		delay, failure, token, quit := h.delays[name], h.errors[name], h.token, h.quit
+		h.mu.Unlock()
+		if delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			case <-quit:
+				return
+			}
+		}
+		if failure.status != 0 {
+			fail(sw, failure.status, failure.message)
+			return
+		}
+		if name != RouteGit {
+			auth := r.Header.Get("Authorization")
+			if auth != "Bearer "+token && auth != "token "+token {
+				fail(sw, http.StatusUnauthorized, "Bad credentials")
+				return
+			}
+		}
+		next(sw, r)
+	}
+}
+
+func (h *Hub) record(r *http.Request, route string, body []byte, status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.requests = append(h.requests, Request{
+		Route: route, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		Header: r.Header.Clone(), Body: body, Status: status,
+	})
+}
+
+// fail answers GitHub's error body.
+func fail(w http.ResponseWriter, status int, message string) {
+	answer(w, status, map[string]any{"message": message, "documentation_url": DocumentationURL, "status": strconv.Itoa(status)})
+}
+
+func answer(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// repo returns the repository, made without git when the API has none; the
+// caller holds h.mu.
+func (h *Hub) repo(fullName string) *repository {
+	r, ok := h.repos[fullName]
+	if !ok {
+		r = &repository{full: fullName, protection: map[string]json.RawMessage{}}
+		h.repos[fullName] = r
+	}
+	return r
+}
+
+func (h *Hub) found(w http.ResponseWriter, r *http.Request) (*repository, bool) {
+	full := r.PathValue("owner") + "/" + r.PathValue("repo")
+	h.mu.Lock()
+	repo, ok := h.repos[full]
+	h.mu.Unlock()
+	if !ok || repo.git == nil {
+		fail(w, http.StatusNotFound, "Not Found")
+		return nil, false
+	}
+	return repo, true
+}
+
+func (h *Hub) getRepo(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	owner, name, _ := strings.Cut(repo.full, "/")
+	answer(w, http.StatusOK, map[string]any{
+		"id": 1, "name": name, "full_name": repo.full, "private": true,
+		"owner":          map[string]any{"login": owner},
+		"html_url":       "https://github.example/" + repo.full,
+		"clone_url":      h.CloneURL(repo.full),
+		"default_branch": gitrepo.DefaultBranch,
+		"permissions":    map[string]any{"admin": true, "push": true, "pull": true},
+	})
+}
+
+func (h *Hub) getBranch(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	branch := r.PathValue("branch")
+	sha := repo.git.Head(branch)
+	if sha == "" {
+		fail(w, http.StatusNotFound, "Branch not found")
+		return
+	}
+	h.mu.Lock()
+	_, protected := repo.protection[branch]
+	h.mu.Unlock()
+	answer(w, http.StatusOK, map[string]any{
+		"name":      branch,
+		"commit":    map[string]any{"sha": sha, "url": h.URL() + "/repos/" + repo.full + "/commits/" + sha},
+		"protected": protected,
+	})
+}
+
+func (h *Hub) getRequiredChecks(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	body, protected := repo.protection[r.PathValue("branch")]
+	h.mu.Unlock()
+	if !protected {
+		fail(w, http.StatusNotFound, "Branch not protected")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(body)
+}
+
+func (h *Hub) listIssues(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	state := q.Get("state")
+	if state == "" {
+		state = "open"
+	}
+	perPage, page := 30, 1
+	if v := q.Get("per_page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			perPage = min(n, 100)
+		}
+	}
+	if v := q.Get("page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			page = n
+		}
+	}
+	h.mu.Lock()
+	if h.pageSize > 0 {
+		perPage = h.pageSize
+	}
+	var matching []Issue
+	for _, is := range repo.issues {
+		if state == "all" || is.State == state {
+			matching = append(matching, is)
+		}
+	}
+	h.mu.Unlock()
+	start := min((page-1)*perPage, len(matching))
+	end := min(start+perPage, len(matching))
+	items := []map[string]any{}
+	for _, is := range matching[start:end] {
+		item := map[string]any{
+			"id": 1000 + is.Number, "number": is.Number, "title": is.Title, "state": is.State,
+			"html_url": is.HTMLURL,
+			"url":      fmt.Sprintf("%s/repos/%s/issues/%d", h.URL(), repo.full, is.Number),
+			"user":     map[string]any{"login": "someone"},
+			"labels":   []any{},
+		}
+		if is.PullRequest {
+			item["pull_request"] = map[string]any{
+				"url":      fmt.Sprintf("%s/repos/%s/pulls/%d", h.URL(), repo.full, is.Number),
+				"html_url": is.HTMLURL,
+			}
+		}
+		items = append(items, item)
+	}
+	if end < len(matching) {
+		next := *r.URL
+		next.Scheme, next.Host = "http", h.addr
+		nq := next.Query()
+		nq.Set("page", strconv.Itoa(page+1))
+		next.RawQuery = nq.Encode()
+		last := next
+		lq := last.Query()
+		lq.Set("page", strconv.Itoa((len(matching)+perPage-1)/perPage))
+		last.RawQuery = lq.Encode()
+		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <%s>; rel="last"`, (&next).String(), (&last).String()))
+	}
+	answer(w, http.StatusOK, items)
+}
+
+// git serves /<owner>/<repo>.git/... with HTTP Basic: the password is the
+// token, the user name x-access-token or anything else.
+func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	i := strings.Index(path, ".git")
+	if i < 0 {
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	full := path[:i]
+	h.mu.Lock()
+	repo := h.repos[full]
+	token := h.token
+	h.mu.Unlock()
+	if _, password, _ := r.BasicAuth(); password != token {
+		w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
+		http.Error(w, "Invalid username or token.", http.StatusUnauthorized)
+		return
+	}
+	if repo == nil || repo.git == nil {
+		http.Error(w, "Repository not found.", http.StatusNotFound)
+		return
+	}
+	repo.git.Handler("/"+full+".git", nil).ServeHTTP(w, r)
+}

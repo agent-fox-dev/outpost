@@ -39,7 +39,14 @@ type composeService struct {
 	Volumes     []string          `yaml:"volumes"`
 	Environment map[string]string `yaml:"environment"`
 	Restart     string            `yaml:"restart"`
+	User        string            `yaml:"user"`
+	SecurityOpt []string          `yaml:"security_opt"`
 }
+
+// engineSocketMount is where compose mounts the host's Podman socket: the
+// socket OUTPOST_PODMAN_SOCKET names, by default the rootful one, on the
+// path the server reaches by default.
+const engineSocketMount = "/run/podman/podman.sock"
 
 // image is what the Containerfile's final stage runs: its environment and its
 // command line.
@@ -221,6 +228,27 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
 	if svc.Restart != "unless-stopped" {
 		t.Errorf("restart %q, want unless-stopped", svc.Restart)
 	}
+	// The server runs its health checks on the host's Podman: compose
+	// mounts its socket, which holding is root on that engine whatever the
+	// uid, so the service runs as uid 0 (the invoking user on rootless
+	// Podman) without SELinux labels in the way.
+	for vars, want := range map[string]string{
+		"":                      "/run/podman/podman.sock:" + engineSocketMount,
+		"/run/user/1000/p.sock": "/run/user/1000/p.sock:" + engineSocketMount,
+	} {
+		mounted := slices.ContainsFunc(svc.Volumes, func(v string) bool {
+			return expand(v, map[string]string{"OUTPOST_PODMAN_SOCKET": vars}) == want
+		})
+		if !mounted {
+			t.Errorf("volumes %v do not mount %s with OUTPOST_PODMAN_SOCKET=%q", svc.Volumes, want, vars)
+		}
+	}
+	if svc.User != "0:0" {
+		t.Errorf("the outpost service runs as user %q, want \"0:0\"", svc.User)
+	}
+	if !slices.Contains(svc.SecurityOpt, "label=disable") {
+		t.Errorf("security_opt %v does not hold label=disable", svc.SecurityOpt)
+	}
 
 	containerfile, err := os.ReadFile(filepath.Join(root, "Containerfile"))
 	if err != nil {
@@ -234,6 +262,12 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
 		if !want.Match(containerfile) {
 			t.Errorf("the Containerfile does not match %s", want)
 		}
+	}
+	// git is in the image the server runs in: it reaches plain Git hubs
+	// with git ls-remote.
+	stages := regexp.MustCompile(`(?m)^FROM `).Split(string(containerfile), -1)
+	if runtime := stages[len(stages)-1]; !regexp.MustCompile(`(?m)^RUN apk add --no-cache git\b`).MatchString(runtime) {
+		t.Errorf("the Containerfile's runtime stage does not install git:\n%s", runtime)
 	}
 	img := readImage(t, containerfile)
 	if img.env["XDG_CONFIG_HOME"] != "/data/config" || img.env["XDG_DATA_HOME"] != "/data/data" {

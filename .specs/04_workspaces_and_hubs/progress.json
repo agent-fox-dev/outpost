@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "workspaces_and_hubs",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-19T22:05:10Z",
   "activation": {
     "profile": "full",
     "intent_hash": "780966f849bce64a43742b044012572119796ad078456165c29e392a9250fe3b",
@@ -15,7 +15,160 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/engine:TestResolveSocket",
+              "failed": {
+                "at": "2026-12-19T21:46:18Z",
+                "tree": "650aee4d7dbc830e917086c788a9cfa70dd09e77",
+                "commit": "f008c235b211fe30bc6fd35d8dfdde45fa0f1bbf",
+                "patch": "c59952f1c0e1a552ef04927270ce2f5f0bdc98d93abfb4b40c076114a2179349"
+              },
+              "passed": {
+                "at": "2026-12-19T22:05:08Z",
+                "tree": "8627c0dc33190c30fe628fa2908f4bb09b77bef4"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestServe_PingsTheEngine",
+              "failed": {
+                "at": "2026-12-19T21:46:18Z",
+                "tree": "650aee4d7dbc830e917086c788a9cfa70dd09e77",
+                "commit": "f008c235b211fe30bc6fd35d8dfdde45fa0f1bbf",
+                "patch": "c59952f1c0e1a552ef04927270ce2f5f0bdc98d93abfb4b40c076114a2179349"
+              },
+              "passed": {
+                "at": "2026-12-19T22:05:08Z",
+                "tree": "8627c0dc33190c30fe628fa2908f4bb09b77bef4"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/engine/socket_test.go",
+              "red": "487f8e55e587b59b6ca81f27f93385ab42a67e573d57a88196d07a021d28ac01"
+            },
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "09b93c83c0af0a738ed6df548b2c5f62a42cb7dd2241a135de3795c985380f4f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "Containerfile",
+          "sha256": "37e9a41be098a5e3e9c9f31d22110bb07ed26e48ce3ce86d34c9ef7c31190d44"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/engine_podman.go",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/main.go",
+          "sha256": "3418b16f0c30a10105794cc7425c5f3911c64be8434832147380a5eb22630cab"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "c2ae09585155a3e643e762b732932f8324ecb0befbecae3edee83c6d2ae62a1e"
+        },
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "09b93c83c0af0a738ed6df548b2c5f62a42cb7dd2241a135de3795c985380f4f"
+        },
+        {
+          "path": "compose.yaml",
+          "sha256": "201b9b740455345fe6d1f6942f9f58654fd9257fa54db380179241238f8aaa83"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "468355fcbe9eccab92297c184a6d4e4e02fd695b81e5a91ec098f21d721a3b2f"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "f4502333f5d7ad4c55a356603bf676cee4655d49381f3a2fc6c6b6cecfe50200"
+        },
+        {
+          "path": "internal/engine/engine.go",
+          "sha256": "d9d57298028f4b2a40133088ad60a97ae99c32408ea95719d81588766d8a4677"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/enginetest/local_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/podman.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/podman_integration_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/engine/socket_test.go",
+          "sha256": "487f8e55e587b59b6ca81f27f93385ab42a67e573d57a88196d07a021d28ac01"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/hub_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "bd00e0e6f29e24dc587db82fbbbf0dd7d0a2b1cf16e3b8946df520136c6cc875"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "d506a997c418dbfa9feb3dedb71ff31eb128e24b9183d5c182163d747ff1fa5e"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "absent": true
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "absent": true
+        },
+        {
+          "path": "internal/testutil/gitrepo/gitrepo.go",
+          "absent": true
+        },
+        {
+          "path": "test/compose/compose_test.go",
+          "sha256": "0ca959fc472804ca307b22c7b81df4d606525b1b611cc5a87c26a86eeb484a82"
+        },
+        {
+          "path": "test/compose/install_test.go",
+          "sha256": "c0e115f34641d458995db43f18740195cb69ae69a9a4c4553313a312d10f2801"
+        }
+      ]
     },
     {
       "id": 2,

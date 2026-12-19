@@ -16,6 +16,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
@@ -42,6 +43,9 @@ type Options struct {
 	// AuditPruneEvery is how often the running server removes audit entries
 	// older than a year; zero means audit.PruneEvery.
 	AuditPruneEvery time.Duration
+	// Engine is the container engine the server runs containers on; nil
+	// means engine.Unavailable, whose every call fails as unreachable.
+	Engine engine.Engine
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -61,6 +65,7 @@ type Server struct {
 	db     *apikit.DB
 	teamID string
 	vault  *vault.Vault
+	engine engine.Engine
 
 	pruneEvery time.Duration
 	stopPruner func()
@@ -189,8 +194,12 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if pruneEvery <= 0 {
 		pruneEvery = audit.PruneEvery
 	}
+	eng := opts.Engine
+	if eng == nil {
+		eng = engine.Unavailable
+	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
-	return &Server{api: api, db: db, teamID: teamID, vault: v, pruneEvery: pruneEvery, stopPruner: stop}, nil
+	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop}, nil
 }
 
 // requirePermission is middleware that refuses a PAT without the permission
@@ -268,6 +277,9 @@ func (s *Server) TeamID() string { return s.teamID }
 
 // Vault seals and opens values under the server's secret key.
 func (s *Server) Vault() *vault.Vault { return s.vault }
+
+// Engine is the container engine the server runs containers on.
+func (s *Server) Engine() engine.Engine { return s.engine }
 
 // AuditPruneEvery is how often the running server removes old audit
 // entries.
