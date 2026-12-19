@@ -113,19 +113,24 @@ func listAndRemoveCmds(a accountCmds) []*cobra.Command {
 }
 
 // newSessionPreviewCmd returns `outpost session-preview`, which shows the
-// account and the secrets the caller's session for an agent would receive.
+// account and the secrets the caller's session for an agent, in a
+// workspace when --workspace names one, would receive.
 func newSessionPreviewCmd() *cobra.Command {
-	var agent string
+	var agent, workspace string
 	preview := &cobra.Command{
 		Use:   "session-preview",
 		Short: "Show the account and the secret names your session for an agent would receive",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			query := url.Values{"agent": {agent}}.Encode()
-			return call(cmd, http.MethodGet, "/me/session-preview?"+query, nil, printPreview)
+			query := url.Values{"agent": {agent}}
+			if workspace != "" {
+				query.Set("workspace", workspace)
+			}
+			return call(cmd, http.MethodGet, "/me/session-preview?"+query.Encode(), nil, printPreview)
 		},
 	}
 	preview.Flags().StringVar(&agent, "agent", "", "agent of the session: claude-code or codex")
+	preview.Flags().StringVar(&workspace, "workspace", "", "workspace of the session, by id or name; none for a session in no workspace")
 	return preview
 }
 

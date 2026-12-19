@@ -1,0 +1,907 @@
+diff --git a/internal/accounts/preview.go b/internal/accounts/preview.go
+index 102cc7b..d3778d1 100644
+--- a/internal/accounts/preview.go
++++ b/internal/accounts/preview.go
+@@ -48,7 +48,7 @@ func (h *Handlers) preview(c echo.Context) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	values, err := secrets.ForSession(c.Request().Context(), h.DB.SqlDB, h.Vault, me)
++	values, err := secrets.ForSession(c.Request().Context(), h.DB.SqlDB, h.Vault, me, "")
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/accounts/preview_test.go b/internal/accounts/preview_test.go
+index 8b7b4c8..c5420c0 100644
+--- a/internal/accounts/preview_test.go
++++ b/internal/accounts/preview_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"testing"
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+ )
+ 
+ // preview fetches the caller's session preview for the agent and fails the
+@@ -128,3 +129,70 @@ func TestSessionPreview_Secrets(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// registerWorkspace registers a plain Git workspace of the name, on a new
++// repository served over HTTP, through the Admin's key, and returns its id.
++func registerWorkspace(t *testing.T, s *servertest.Server, adminKey, name string) string {
++	t.Helper()
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", gitrepo.New(t))
++	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
++		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": "true", "image": "registry.test/" + name + ":1",
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
++	}
++	var w struct {
++		ID string `json:"id"`
++	}
++	r.JSON(t, &w)
++	return w.ID
++}
++
++func TestSessionPreview_Workspace(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	_, keyA := s.MakeMember(t, "ann")
++	s.AddTeamKey(t, adminKey, "codex", "ci")
++	w1 := registerWorkspace(t, s, adminKey, "web")
++	registerWorkspace(t, s, adminKey, "docs")
++	w2 := registerWorkspace(t, s, adminKey, "api")
++
++	if r := s.Do(t, http.MethodPut, "/api/v1/team/secrets/A", adminKey, map[string]any{"value": "a-value", "workspaces": []string{w1}}); r.Status != http.StatusNoContent {
++		t.Fatalf("setting A for web: status %d: %s", r.Status, r.Body)
++	}
++	s.SetSecret(t, adminKey, "/api/v1/team/secrets", "B", "b-value")
++
++	for _, tc := range []struct {
++		name      string
++		workspace string
++		want      []any
++	}{
++		{"web by id", w1, []any{"A", "B"}},
++		{"web by name", "web", []any{"A", "B"}},
++		{"api by id", w2, []any{"B"}},
++		{"docs by name", "docs", []any{"B"}},
++		{"no workspace", "", []any{"B"}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			path := "/api/v1/me/session-preview?agent=codex"
++			if tc.workspace != "" {
++				path += "&workspace=" + tc.workspace
++			}
++			r := s.Do(t, http.MethodGet, path, keyA, nil)
++			if r.Status != http.StatusOK {
++				t.Fatalf("status %d, want 200: %s", r.Status, r.Body)
++			}
++			var body map[string]any
++			r.JSON(t, &body)
++			if !reflect.DeepEqual(body["secrets"], tc.want) {
++				t.Fatalf("secrets %#v, want %#v", body["secrets"], tc.want)
++			}
++		})
++	}
++
++	r := s.Do(t, http.MethodGet, "/api/v1/me/session-preview?agent=codex&workspace=nope", keyA, nil)
++	if r.Status != http.StatusNotFound || r.ErrorMessage() != "workspace not found" {
++		t.Fatalf("an unknown workspace: got %d %q, want 404 %q", r.Status, r.ErrorMessage(), "workspace not found")
++	}
++}
+diff --git a/internal/cli/accounts_test.go b/internal/cli/accounts_test.go
+index 6993140..15c6724 100644
+--- a/internal/cli/accounts_test.go
++++ b/internal/cli/accounts_test.go
+@@ -11,6 +11,7 @@ import (
+ 	"github.com/txsvc/apikit"
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+ )
+ 
+ // fixtureValue is the value of every secret a fixture sets.
+@@ -27,10 +28,26 @@ func writeFile(t *testing.T, content string) string {
+ 	return path
+ }
+ 
++// registerWorkspace registers a plain Git workspace of the name, on a new
++// repository served over HTTP, through the Admin's key.
++func registerWorkspace(t *testing.T, s *servertest.Server, adminKey, name string) {
++	t.Helper()
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", gitrepo.New(t))
++	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
++		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": "true", "image": "registry.test/" + name + ":1",
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
++	}
++}
++
+ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
+ 	t.Setenv("AK_CONFIG_DIR", t.TempDir())
+ 	s := servertest.New(t, servertest.WithRecorder())
+ 	_, adminKey := s.AdminKey(t)
++	registerWorkspace(t, s, adminKey, "web")
++	registerWorkspace(t, s, adminKey, "docs")
+ 
+ 	cases := []struct {
+ 		name  string
+@@ -98,6 +115,11 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
+ 				method: http.MethodPut, path: "/api/v1/team/secrets/TEAM_TOKEN", body: `{"value":"team-secret-value-8901"}`,
+ 				hidden: "team-secret-value-8901", names: "TEAM_TOKEN", noBody: true}
+ 		}},
++		{"team secrets set for workspaces", func(*testing.T) fixture {
++			return fixture{args: []string{"team", "secrets", "set", "SCOPED", "--workspace", "web", "--workspace", "docs"}, key: adminKey, stdin: "scoped-value-2345\n",
++				method: http.MethodPut, path: "/api/v1/team/secrets/SCOPED", body: `{"value":"scoped-value-2345","workspaces":["web","docs"]}`,
++				hidden: "scoped-value-2345", names: "SCOPED", noBody: true}
++		}},
+ 		{"team secrets list", func(t *testing.T) fixture {
+ 			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "TEAM_LISTED", fixtureValue)
+ 			return fixture{args: []string{"team", "secrets", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/team/secrets",
+@@ -114,6 +136,12 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
+ 				method: http.MethodGet, path: "/api/v1/me/session-preview", query: "agent=codex",
+ 				hidden: servertest.AccountCredential("previewed"), names: id}
+ 		}},
++		{"session-preview in a workspace", func(t *testing.T) fixture {
++			id := s.ConnectAccount(t, adminKey, "codex", "api_key", "in-web").ID
++			return fixture{args: []string{"session-preview", "--agent", "codex", "--workspace", "web"}, key: adminKey,
++				method: http.MethodGet, path: "/api/v1/me/session-preview", query: "agent=codex&workspace=web",
++				hidden: servertest.AccountCredential("in-web"), names: id}
++		}},
+ 		{"audit", func(t *testing.T) fixture {
+ 			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "AUDITED", fixtureValue)
+ 			return fixture{args: []string{"audit", "--action", "secret.set", "--limit", "5"}, key: adminKey,
+@@ -167,28 +195,35 @@ func TestAccountCommands_RefuseValuesOnTheCommandLine(t *testing.T) {
+ func TestAccountCommands_ReportAPIErrors(t *testing.T) {
+ 	t.Setenv("AK_CONFIG_DIR", t.TempDir())
+ 	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
+ 	_, memberKey := s.MakeMember(t, "mem")
+ 	cases := []struct {
+ 		name    string
++		key     string // the Member's key when empty
+ 		args    []string
+ 		stdin   string
+ 		status  int
+ 		message string
+ 	}{
+-		{"a session preview with no account", []string{"session-preview", "--agent", "claude-code"}, "", http.StatusConflict, "connect an account for claude-code"},
+-		{"a Member adding a team key", []string{"team", "keys", "add", "--agent", "codex", "--name", "n"}, "k\n", http.StatusForbidden, "forbidden"},
+-		{"deleting a secret that does not exist", []string{"secrets", "delete", "MISSING"}, "", http.StatusNotFound, "secret not found"},
++		{"a session preview with no account", "", []string{"session-preview", "--agent", "claude-code"}, "", http.StatusConflict, "connect an account for claude-code"},
++		{"a Member adding a team key", "", []string{"team", "keys", "add", "--agent", "codex", "--name", "n"}, "k\n", http.StatusForbidden, "forbidden"},
++		{"deleting a secret that does not exist", "", []string{"secrets", "delete", "MISSING"}, "", http.StatusNotFound, "secret not found"},
++		{"a team secret for an unknown workspace", adminKey, []string{"team", "secrets", "set", "X", "--workspace", "nope"}, "v\n", http.StatusBadRequest, "unknown workspace nope"},
+ 	}
+ 	for _, tc := range cases {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			code, stdout, _ := runIn(t, s.URL, memberKey, tc.stdin, tc.args...)
++			key := tc.key
++			if key == "" {
++				key = memberKey
++			}
++			code, stdout, _ := runIn(t, s.URL, key, tc.stdin, tc.args...)
+ 			if code != 1 {
+ 				t.Fatalf("exit code %d, want 1\nstdout:\n%s", code, stdout)
+ 			}
+ 			if !strings.Contains(stdout, tc.message) {
+ 				t.Fatalf("stdout does not carry %q:\n%s", tc.message, stdout)
+ 			}
+-			code, stdout, _ = runIn(t, s.URL, memberKey, tc.stdin, append(tc.args, "--json")...)
++			code, stdout, _ = runIn(t, s.URL, key, tc.stdin, append(tc.args, "--json")...)
+ 			var env struct {
+ 				Error struct {
+ 					Code    int    `json:"code"`
+diff --git a/internal/secrets/forsession.go b/internal/secrets/forsession.go
+index 5641b43..1fe361b 100644
+--- a/internal/secrets/forsession.go
++++ b/internal/secrets/forsession.go
+@@ -12,7 +12,7 @@ import (
+ // every team secret, then the member's personal secrets over them, so that
+ // a personal value wins over a team secret of the same name. No other
+ // member's personal secret is read.
+-func ForSession(ctx context.Context, db *sql.DB, v *vault.Vault, ownerID string) (map[string]string, error) {
++func ForSession(ctx context.Context, db *sql.DB, v *vault.Vault, ownerID, workspaceID string) (map[string]string, error) {
+ 	rows, err := db.QueryContext(ctx,
+ 		`SELECT scope, name, sealed FROM outpost_secrets
+ 		  WHERE scope = ? OR (scope = ? AND owner_id = ?)`,
+diff --git a/internal/secrets/forsession_test.go b/internal/secrets/forsession_test.go
+index 247adbf..2bd668c 100644
+--- a/internal/secrets/forsession_test.go
++++ b/internal/secrets/forsession_test.go
+@@ -2,6 +2,7 @@ package secrets_test
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"fmt"
+ 	"maps"
+ 	"slices"
+@@ -64,7 +65,7 @@ func TestForSession_OwnerAndTeamOnly(t *testing.T) {
+ 		}
+ 
+ 		for _, m := range members {
+-			got, err := secrets.ForSession(ctx, db, v, m)
++			got, err := secrets.ForSession(ctx, db, v, m, "")
+ 			if err != nil {
+ 				rt.Fatalf("ForSession(%s): %v", m, err)
+ 			}
+@@ -93,3 +94,84 @@ func TestForSession_OwnerAndTeamOnly(t *testing.T) {
+ 		}
+ 	})
+ }
++
++func TestForSession_WorkspaceScopes(t *testing.T) {
++	s := servertest.New(t)
++	db := s.DB().SqlDB
++	v := s.Vault()
++	ctx := context.Background()
++	pool := []string{"GH_TOKEN", "NPM_TOKEN", "AWS_KEY", "A", "B"}
++	var seq int
++
++	insert := func(rt *rapid.T, scope, owner, name string, workspaces []string) string {
++		seq++
++		value := fmt.Sprintf("value-%d-%s-%s", seq, scope, name)
++		sealed, err := v.Seal([]byte(value))
++		if err != nil {
++			rt.Fatal(err)
++		}
++		list, err := json.Marshal(workspaces)
++		if err != nil {
++			rt.Fatal(err)
++		}
++		if _, err := db.Exec(
++			`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at, workspaces) VALUES (?, ?, ?, ?, ?, ?, ?)`,
++			uuid.NewString(), scope, owner, name, sealed, "2026-01-01T00:00:00.000Z", string(list),
++		); err != nil {
++			rt.Fatal(err)
++		}
++		return value
++	}
++
++	rapid.Check(t, func(rt *rapid.T) {
++		if _, err := db.Exec(`DELETE FROM outpost_secrets`); err != nil {
++			rt.Fatal(err)
++		}
++		workspaces := make([]string, rapid.IntRange(1, 3).Draw(rt, "workspaces"))
++		for i := range workspaces {
++			workspaces[i] = uuid.NewString()
++		}
++		// A team secret's workspaces: a subset of the workspaces, possibly
++		// none, meaning every workspace.
++		type teamSecret struct {
++			value      string
++			workspaces []string
++		}
++		team := map[string]teamSecret{}
++		for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom(pool), 0, len(pool), rapid.ID[string]).Draw(rt, "team secrets") {
++			scoped := rapid.SliceOfNDistinct(rapid.SampledFrom(workspaces), 0, len(workspaces), rapid.ID[string]).Draw(rt, "workspaces of "+name)
++			if scoped == nil {
++				scoped = []string{}
++			}
++			team[name] = teamSecret{insert(rt, "team", "", name, scoped), scoped}
++		}
++		owners := []string{"member-0", "member-1"}
++		personal := map[string]map[string]string{}
++		for _, m := range owners {
++			personal[m] = map[string]string{}
++			for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom(pool), 0, 3, rapid.ID[string]).Draw(rt, "secrets of "+m) {
++				personal[m][name] = insert(rt, "member", m, name, []string{})
++			}
++		}
++
++		// "" is a session in no workspace: only the unscoped team secrets.
++		for _, m := range owners {
++			for _, w := range append([]string{""}, workspaces...) {
++				got, err := secrets.ForSession(ctx, db, v, m, w)
++				if err != nil {
++					rt.Fatalf("ForSession(%s, %q): %v", m, w, err)
++				}
++				want := map[string]string{}
++				for name, sec := range team {
++					if len(sec.workspaces) == 0 || slices.Contains(sec.workspaces, w) {
++						want[name] = sec.value
++					}
++				}
++				maps.Copy(want, personal[m])
++				if !maps.Equal(got, want) {
++					rt.Fatalf("ForSession(%s, %q) gives %v, want %v", m, w, got, want)
++				}
++			}
++		}
++	})
++}
+diff --git a/internal/secrets/secrets_test.go b/internal/secrets/secrets_test.go
+index ebab614..bb316c1 100644
+--- a/internal/secrets/secrets_test.go
++++ b/internal/secrets/secrets_test.go
+@@ -11,12 +11,18 @@ import (
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/secrets"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+ )
+ 
+-// secret is a secret as the API lists it.
++// teamSecrets is the base of the team secret endpoints.
++const teamSecrets = "/api/v1/team/secrets"
++
++// secret is a secret as the API lists it. Workspaces is listed for a team
++// secret only.
+ type secret struct {
+-	Name      string `json:"name"`
+-	UpdatedAt string `json:"updated_at"`
++	Name       string   `json:"name"`
++	UpdatedAt  string   `json:"updated_at"`
++	Workspaces []string `json:"workspaces"`
+ }
+ 
+ // list lists the secrets at base, failing the test on anything but 200, and
+@@ -44,7 +50,12 @@ func list(t *testing.T, s *servertest.Server, credential, base string) ([]secret
+ 			fields = append(fields, k)
+ 		}
+ 		slices.Sort(fields)
+-		if want := []string{"name", "updated_at"}; !slices.Equal(fields, want) {
++		want := []string{"name", "updated_at"}
++		if base == teamSecrets {
++			// A team secret also lists the workspaces it is limited to.
++			want = []string{"name", "updated_at", "workspaces"}
++		}
++		if !slices.Equal(fields, want) {
+ 			t.Fatalf("GET %s: listed fields %v, want exactly %v", base, fields, want)
+ 		}
+ 	}
+@@ -105,7 +116,7 @@ func TestSetSecret_PersonalAndTeam(t *testing.T) {
+ 				}
+ 			}
+ 
+-			values, err := secrets.ForSession(context.Background(), s.DB().SqlDB, s.Vault(), reader)
++			values, err := secrets.ForSession(context.Background(), s.DB().SqlDB, s.Vault(), reader, "")
+ 			if err != nil {
+ 				t.Fatalf("ForSession: %v", err)
+ 			}
+@@ -258,3 +269,102 @@ func TestDeleteSecret(t *testing.T) {
+ 		t.Fatalf("the member lists %v after the team's delete, want [SHARED]", secretNames(got))
+ 	}
+ }
++
++// registerWorkspace registers a plain Git workspace of the name, on a new
++// repository served over HTTP, through the Admin's key, and returns its id.
++func registerWorkspace(t *testing.T, s *servertest.Server, adminKey, name string) string {
++	t.Helper()
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", gitrepo.New(t))
++	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
++		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": "true", "image": "registry.test/" + name + ":1",
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
++	}
++	var w struct {
++		ID string `json:"id"`
++	}
++	r.JSON(t, &w)
++	return w.ID
++}
++
++// workspacesOf is the workspaces the team secret name lists, failing the
++// test when it is not listed.
++func workspacesOf(t *testing.T, s *servertest.Server, adminKey, name string) []string {
++	t.Helper()
++	got, _ := list(t, s, adminKey, teamSecrets)
++	for _, sec := range got {
++		if sec.Name == name {
++			if sec.Workspaces == nil {
++				t.Fatalf("%s lists no workspaces array", name)
++			}
++			return sec.Workspaces
++		}
++	}
++	t.Fatalf("%s is not listed: %v", name, secretNames(got))
++	return nil
++}
++
++func TestTeamSecret_UnknownWorkspace(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	web := registerWorkspace(t, s, adminKey, "web")
++	docs := registerWorkspace(t, s, adminKey, "docs")
++	put := func(body map[string]any) *servertest.Response {
++		return s.Do(t, http.MethodPut, teamSecrets+"/X", adminKey, body)
++	}
++	wantStored := func(t *testing.T, r *servertest.Response, workspaces []string) {
++		t.Helper()
++		if r.Status != http.StatusNoContent {
++			t.Fatalf("PUT X: status %d: %s", r.Status, r.Body)
++		}
++		if got := workspacesOf(t, s, adminKey, "X"); !slices.Equal(got, workspaces) {
++			t.Fatalf("X lists workspaces %v, want %v", got, workspaces)
++		}
++	}
++	// scopes renders every stored workspaces list, which StoredSecrets
++	// leaves out.
++	scopes := func(t *testing.T) string {
++		t.Helper()
++		var out string
++		if err := s.DB().SqlDB.QueryRow(`SELECT coalesce(group_concat(workspaces, '|'), '') FROM outpost_secrets`).Scan(&out); err != nil {
++			t.Fatalf("reading the stored workspaces lists: %v", err)
++		}
++		return out
++	}
++	wantRefused := func(t *testing.T, body map[string]any, message string) {
++		t.Helper()
++		before := s.StoredSecrets(t)
++		list := scopes(t)
++		r := put(body)
++		if r.Status != http.StatusBadRequest || r.ErrorMessage() != message {
++			t.Fatalf("got %d %q, want 400 %q", r.Status, r.ErrorMessage(), message)
++		}
++		after := scopes(t)
++		if now := s.StoredSecrets(t); now != before || after != list {
++			t.Fatalf("the refused PUT changed the secrets:\nbefore %s %s\nafter %s %s", before, list, now, after)
++		}
++	}
++
++	wantRefused(t, map[string]any{"value": "v", "workspaces": []string{"nope"}}, "unknown workspace nope")
++	wantRefused(t, map[string]any{"value": "v", "workspaces": []string{web, "nope"}}, "unknown workspace nope")
++	wantRefused(t, map[string]any{"value": "v", "workspaces": "web"}, "workspaces must be a list of workspace ids or names")
++	if got, _ := list(t, s, adminKey, teamSecrets); len(got) != 0 {
++		t.Fatalf("a refused PUT stored %v", secretNames(got))
++	}
++
++	wantStored(t, put(map[string]any{"value": "v1", "workspaces": []string{web}}), []string{web})
++	wantStored(t, put(map[string]any{"value": "v2"}), []string{web})
++	wantRefused(t, map[string]any{"value": "v3", "workspaces": []string{"nope"}}, "unknown workspace nope")
++	wantStored(t, put(map[string]any{"value": "v4", "workspaces": []string{"docs", web}}), []string{docs, web})
++	wantStored(t, put(map[string]any{"value": "v5", "workspaces": []string{}}), []string{})
++
++	values, err := secrets.ForSession(context.Background(), s.DB().SqlDB, s.Vault(), "someone", "")
++	if err != nil {
++		t.Fatalf("ForSession: %v", err)
++	}
++	if values["X"] != "v5" {
++		t.Fatalf("a session in no workspace gets X %q, want v5 once its list is cleared", values["X"])
++	}
++}
+diff --git a/internal/secrets/testdata/rapid/TestForSession_WorkspaceScopes/TestForSession_WorkspaceScopes-20261219234242-52775.fail b/internal/secrets/testdata/rapid/TestForSession_WorkspaceScopes/TestForSession_WorkspaceScopes-20261219234242-52775.fail
+new file mode 100644
+index 0000000..8c17a47
+--- /dev/null
++++ b/internal/secrets/testdata/rapid/TestForSession_WorkspaceScopes/TestForSession_WorkspaceScopes-20261219234242-52775.fail
+@@ -0,0 +1,14 @@
++# 2026/12/19 23:42:42.909542 [TestForSession_WorkspaceScopes] [rapid] draw workspaces: 1
++# 2026/12/19 23:42:42.909545 [TestForSession_WorkspaceScopes] [rapid] draw team secrets: []string{}
++# 2026/12/19 23:42:42.909549 [TestForSession_WorkspaceScopes] [rapid] draw secrets of member-0: []string{"GH_TOKEN"}
++# 2026/12/19 23:42:42.909566 [TestForSession_WorkspaceScopes] SQL logic error: table outpost_secrets has no column named workspaces (1)
++# 
++v0.4.8#14287350305647304073
++0x0
++0x0
++0x0
++0x0
++0xccccccccccccd
++0x0
++0x0
++0x0
+\ No newline at end of file
+diff --git a/internal/store/store.go b/internal/store/store.go
+new file mode 100644
+index 0000000..41e7bbb
+--- /dev/null
++++ b/internal/store/store.go
+@@ -0,0 +1,12 @@
++package store
++
++import (
++	"context"
++	"database/sql"
++)
++
++// AddColumn adds the column to the table with its declaration, unless the
++// table already has it.
++func AddColumn(ctx context.Context, db *sql.DB, table, column, decl string) error {
++	return nil
++}
+diff --git a/internal/store/store_test.go b/internal/store/store_test.go
+new file mode 100644
+index 0000000..a1ee0a7
+--- /dev/null
++++ b/internal/store/store_test.go
+@@ -0,0 +1,126 @@
++package store_test
++
++import (
++	"context"
++	"path/filepath"
++	"slices"
++	"testing"
++
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/store"
++)
++
++// releasedSecrets is outpost_secrets as released databases hold it, before
++// team secrets could be limited to workspaces.
++const releasedSecrets = `CREATE TABLE outpost_secrets (
++	id TEXT NOT NULL PRIMARY KEY,
++	scope TEXT NOT NULL CHECK (scope IN ('member', 'team')),
++	owner_id TEXT NOT NULL,
++	name TEXT NOT NULL,
++	sealed BLOB NOT NULL,
++	updated_at TEXT NOT NULL,
++	updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
++	UNIQUE (scope, owner_id, name)
++)`
++
++// openDatabase opens a new apikit database in a temporary directory.
++func openDatabase(t *testing.T) *apikit.DB {
++	t.Helper()
++	db, err := apikit.OpenDatabase(filepath.Join(t.TempDir(), "apikit.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { db.SqlDB.Close() })
++	return db
++}
++
++// columnsOf names the columns of the table.
++func columnsOf(t *testing.T, db *apikit.DB, table string) []string {
++	t.Helper()
++	rows, err := db.SqlDB.Query(`SELECT name FROM pragma_table_info(?)`, table)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []string
++	for rows.Next() {
++		var name string
++		if err := rows.Scan(&name); err != nil {
++			t.Fatal(err)
++		}
++		out = append(out, name)
++	}
++	if err := rows.Err(); err != nil {
++		t.Fatal(err)
++	}
++	return out
++}
++
++func TestMigrate_AddsTheWorkspacesOfTeamSecretsToAReleasedDatabase(t *testing.T) {
++	ctx := context.Background()
++	db := openDatabase(t)
++	if _, err := db.SqlDB.Exec(releasedSecrets); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at)
++		VALUES ('s1', 'team', '', 'GH_TOKEN', x'00', '2026-01-01T00:00:00.000Z')`); err != nil {
++		t.Fatal(err)
++	}
++
++	// Twice: the second start finds the column there.
++	for range 2 {
++		if err := store.Migrate(ctx, db.SqlDB); err != nil {
++			t.Fatalf("Migrate: %v", err)
++		}
++	}
++	if cols := columnsOf(t, db, "outpost_secrets"); !slices.Contains(cols, "workspaces") {
++		t.Fatalf("outpost_secrets has the columns %v, want workspaces among them", cols)
++	}
++	var workspaces string
++	if err := db.SqlDB.QueryRow(`SELECT workspaces FROM outpost_secrets WHERE id = 's1'`).Scan(&workspaces); err != nil {
++		t.Fatal(err)
++	}
++	if workspaces != "[]" {
++		t.Fatalf("the released secret's workspaces %q, want []: every workspace's", workspaces)
++	}
++}
++
++func TestMigrate_NewDatabase(t *testing.T) {
++	db := openDatabase(t)
++	if err := store.Migrate(context.Background(), db.SqlDB); err != nil {
++		t.Fatalf("Migrate: %v", err)
++	}
++	if cols := columnsOf(t, db, "outpost_secrets"); !slices.Contains(cols, "workspaces") {
++		t.Fatalf("outpost_secrets has the columns %v, want workspaces among them", cols)
++	}
++}
++
++func TestAddColumn_OnlyWhenMissing(t *testing.T) {
++	ctx := context.Background()
++	db := openDatabase(t)
++	if _, err := db.SqlDB.Exec(`CREATE TABLE things (id TEXT NOT NULL PRIMARY KEY)`); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := db.SqlDB.Exec(`INSERT INTO things (id) VALUES ('a')`); err != nil {
++		t.Fatal(err)
++	}
++	for range 2 {
++		if err := store.AddColumn(ctx, db.SqlDB, "things", "size", "INTEGER NOT NULL DEFAULT 7"); err != nil {
++			t.Fatalf("AddColumn: %v", err)
++		}
++	}
++	if cols := columnsOf(t, db, "things"); !slices.Equal(cols, []string{"id", "size"}) {
++		t.Fatalf("things has the columns %v, want [id size]", cols)
++	}
++	var size int
++	if err := db.SqlDB.QueryRow(`SELECT size FROM things WHERE id = 'a'`).Scan(&size); err != nil {
++		t.Fatal(err)
++	}
++	if size != 7 {
++		t.Fatalf("the existing row's size %d, want the default 7", size)
++	}
++	if err := store.AddColumn(ctx, db.SqlDB, "missing", "size", "INTEGER"); err == nil {
++		t.Fatal("AddColumn on a table that does not exist answered no error")
++	}
++}
+diff --git a/internal/workspaces/settings_test.go b/internal/workspaces/settings_test.go
+new file mode 100644
+index 0000000..90ff306
+--- /dev/null
++++ b/internal/workspaces/settings_test.go
+@@ -0,0 +1,258 @@
++package workspaces_test
++
++import (
++	"database/sql"
++	"fmt"
++	"net/http"
++	"net/url"
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// change sends the settings body to the workspace ref with the credential.
++func (f *fixture) change(t *testing.T, credential, ref string, body any) *servertest.Response {
++	t.Helper()
++	return f.s.Do(t, http.MethodPatch, "/api/v1/workspaces/"+ref, credential, body)
++}
++
++// mustChange changes the settings of the workspace ref with the Admin's key
++// and returns the answered view, failing the test on anything but 200.
++func (f *fixture) mustChange(t *testing.T, ref string, body any) map[string]any {
++	t.Helper()
++	r := f.change(t, f.adminKey, ref, body)
++	if r.Status != http.StatusOK {
++		t.Fatalf("changing %s with %v: status %d: %s", ref, body, r.Status, r.Body)
++	}
++	var v map[string]any
++	r.JSON(t, &v)
++	return v
++}
++
++// stored renders every stored workspace and protected path, one line per
++// row and every column, so that any change to them shows.
++func (f *fixture) stored(t *testing.T) string {
++	t.Helper()
++	var b strings.Builder
++	for _, query := range []string{
++		`SELECT * FROM outpost_workspaces ORDER BY id`,
++		`SELECT * FROM outpost_protected_paths ORDER BY id`,
++	} {
++		rows, err := f.s.DB().SqlDB.Query(query)
++		if err != nil {
++			t.Fatalf("%s: %v", query, err)
++		}
++		cols, err := rows.Columns()
++		if err != nil {
++			t.Fatal(err)
++		}
++		for rows.Next() {
++			values := make([]sql.NullString, len(cols))
++			dest := make([]any, len(cols))
++			for i := range values {
++				dest[i] = &values[i]
++			}
++			if err := rows.Scan(dest...); err != nil {
++				t.Fatal(err)
++			}
++			for i, v := range values {
++				fmt.Fprintf(&b, "%s=%q ", cols[i], v.String)
++			}
++			b.WriteString("\n")
++		}
++		if err := rows.Close(); err != nil {
++			t.Fatal(err)
++		}
++		b.WriteString("--\n")
++	}
++	return b.String()
++}
++
++// without is the view v without the keys.
++func without(v map[string]any, keys ...string) map[string]any {
++	out := map[string]any{}
++	for k, x := range v {
++		out[k] = x
++	}
++	for _, k := range keys {
++		delete(out, k)
++	}
++	return out
++}
++
++func TestSettings_Change(t *testing.T) {
++	f := newFixture(t)
++	b, _, _ := gitBody(t, "settings")
++	id := f.mustRegister(t, b)["id"].(string)
++	before := f.workspace(t, id)
++
++	all := map[string]any{
++		"models": map[string]any{
++			"planner":     map[string]any{"model": "opus"},
++			"implementer": map[string]any{"model": "sonnet", "provider": "anthropic"},
++			"reviewer":    map[string]any{"model": "o3", "provider": "openai"},
++		},
++		"health_timeout_s": 120,
++		"paused":           true,
++	}
++	answered := f.mustChange(t, id, all)
++	got := f.workspace(t, id)
++	if !reflect.DeepEqual(answered, got) {
++		t.Fatalf("the PATCH answered\n%v\nbut GET shows\n%v", answered, got)
++	}
++	wantModels := map[string]any{
++		"planner":     map[string]any{"model": "opus"},
++		"implementer": map[string]any{"model": "sonnet", "provider": "anthropic"},
++		"reviewer":    map[string]any{"model": "o3", "provider": "openai"},
++	}
++	if !reflect.DeepEqual(got["models"], wantModels) {
++		t.Fatalf("models %v, want %v", got["models"], wantModels)
++	}
++	if got["health_timeout_s"] != float64(120) || got["paused"] != true {
++		t.Fatalf("health_timeout_s %v and paused %v, want 120 and true", got["health_timeout_s"], got["paused"])
++	}
++	if a, b := without(got, "models", "health_timeout_s", "paused"), without(before, "models", "health_timeout_s", "paused"); !reflect.DeepEqual(a, b) {
++		t.Fatalf("other fields changed:\nbefore %v\nafter  %v", b, a)
++	}
++
++	t.Run("bad bodies change nothing", func(t *testing.T) {
++		long := func(n int) string { return strings.Repeat("m", n) }
++		for _, tc := range []struct {
++			name    string
++			body    map[string]any
++			message string
++		}{
++			{"role tester", map[string]any{"models": map[string]any{"tester": map[string]any{"model": "x"}}}, "unknown role tester"},
++			{"empty model", map[string]any{"models": map[string]any{"planner": map[string]any{"model": ""}}}, "models.planner.model must be 1 to 128 characters"},
++			{"model of 129 characters", map[string]any{"models": map[string]any{"implementer": map[string]any{"model": long(129)}}}, "models.implementer.model must be 1 to 128 characters"},
++			{"empty provider", map[string]any{"models": map[string]any{"reviewer": map[string]any{"model": "x", "provider": ""}}}, "models.reviewer.provider must be 1 to 64 characters"},
++			{"provider of 65 characters", map[string]any{"models": map[string]any{"planner": map[string]any{"model": "x", "provider": long(65)}}}, "models.planner.provider must be 1 to 64 characters"},
++			{"health_timeout_s 0", map[string]any{"health_timeout_s": 0}, "health_timeout_s must be 1 to 3600"},
++			{"health_timeout_s 3601", map[string]any{"health_timeout_s": 3601}, "health_timeout_s must be 1 to 3600"},
++			{"empty image", map[string]any{"image": ""}, "image is required"},
++			{"empty health_command", map[string]any{"health_command": ""}, "health_command is required"},
++			{"paused not a boolean", map[string]any{"paused": "yes"}, "paused must be true or false"},
++			{"a good field beside a bad one", map[string]any{"health_timeout_s": 60, "paused": false, "image": ""}, "image is required"},
++			{"a good role beside a bad one", map[string]any{"models": map[string]any{"planner": map[string]any{"model": "y"}, "reviewer": map[string]any{"model": ""}}}, "models.reviewer.model must be 1 to 128 characters"},
++		} {
++			t.Run(tc.name, func(t *testing.T) {
++				rows := f.stored(t)
++				wantError(t, f.change(t, f.adminKey, id, tc.body), http.StatusBadRequest, tc.message)
++				if after := f.stored(t); after != rows {
++					t.Fatalf("the refused change changed the store:\nbefore %s\nafter  %s", rows, after)
++				}
++			})
++		}
++	})
++
++	t.Run("the passing sides of the bounds", func(t *testing.T) {
++		v := f.mustChange(t, id, map[string]any{
++			"models":           map[string]any{"planner": map[string]any{"model": strings.Repeat("p", 128), "provider": strings.Repeat("q", 64)}},
++			"health_timeout_s": 3600,
++		})
++		planner, _ := v["models"].(map[string]any)["planner"].(map[string]any)
++		if planner["model"] != strings.Repeat("p", 128) || planner["provider"] != strings.Repeat("q", 64) || v["health_timeout_s"] != float64(3600) {
++			t.Fatalf("planner %v and health_timeout_s %v after the change", planner, v["health_timeout_s"])
++		}
++	})
++
++	t.Run("models merge role by role", func(t *testing.T) {
++		start := f.workspace(t, id)["models"].(map[string]any)
++		v := f.mustChange(t, id, map[string]any{"models": map[string]any{"reviewer": map[string]any{"model": "x"}}})
++		want := map[string]any{"planner": start["planner"], "implementer": start["implementer"], "reviewer": map[string]any{"model": "x"}}
++		if !reflect.DeepEqual(v["models"], want) {
++			t.Fatalf("models %v after changing the reviewer, want %v", v["models"], want)
++		}
++		v = f.mustChange(t, id, map[string]any{"models": map[string]any{"planner": nil}})
++		delete(want, "planner")
++		if !reflect.DeepEqual(v["models"], want) {
++			t.Fatalf("models %v after removing the planner, want %v", v["models"], want)
++		}
++		if got := f.workspace(t, id)["models"]; !reflect.DeepEqual(got, want) {
++			t.Fatalf("GET shows models %v, want %v", got, want)
++		}
++	})
++
++	t.Run("health command and image, by name", func(t *testing.T) {
++		v := f.mustChange(t, "settings", map[string]any{"health_command": "make test", "image": "registry.test/other:2", "paused": false})
++		if v["id"] != id || v["health_command"] != "make test" || v["image"] != "registry.test/other:2" || v["paused"] != false {
++			t.Fatalf("after the change: id %v, health_command %v, image %v, paused %v", v["id"], v["health_command"], v["image"], v["paused"])
++		}
++	})
++
++	t.Run("an unknown workspace", func(t *testing.T) {
++		wantError(t, f.change(t, f.adminKey, "nope", map[string]any{"paused": true}), http.StatusNotFound, "workspace not found")
++	})
++}
++
++func TestAdminEndpoints_RefuseOthers(t *testing.T) {
++	f := newFixture(t)
++	f.mustRegister(t, parleyBody(t, f.parley, "guarded"))
++	f.mustProtect(t, "guarded", map[string]any{"glob": "secrets/**", "block": true})
++	newcomer := parleyBody(t, f.parley, "newcomer")
++
++	_, memberKey := f.s.MakeMember(t, "max")
++	_, outsiderKey := f.s.SignIn(t, "olga", "olga@example.com")
++	callers := []struct {
++		name       string
++		credential string
++		message    string
++	}{
++		{"a Member's key", memberKey, "forbidden"},
++		{"a Member's PAT with workspaces:admin", f.s.CreatePAT(t, memberKey, "workspaces:admin"), "forbidden"},
++		{"an Admin's PAT without workspaces:admin", f.s.CreatePAT(t, f.adminKey, servertest.ScopesBut("workspaces:admin")...), "insufficient permissions"},
++		{"a non-member", outsiderKey, "not a member of the team"},
++	}
++	routes := []struct {
++		name   string
++		method string
++		path   string
++		body   any
++		status int // the answer to an Admin
++	}{
++		{"register", http.MethodPost, "/api/v1/workspaces", newcomer, http.StatusCreated},
++		{"change", http.MethodPatch, "/api/v1/workspaces/guarded", map[string]any{"paused": true, "health_timeout_s": 30}, http.StatusOK},
++		{"recheck", http.MethodPost, "/api/v1/workspaces/guarded/recheck", nil, http.StatusOK},
++		{"protect", http.MethodPost, "/api/v1/workspaces/guarded/protected", map[string]any{"glob": "docs/**", "block": true}, http.StatusCreated},
++		{"unprotect", http.MethodDelete, "/api/v1/workspaces/guarded/protected?glob=" + url.QueryEscape("secrets/**"), nil, http.StatusNoContent},
++	}
++
++	for _, route := range routes {
++		for _, caller := range callers {
++			t.Run(route.name+" by "+caller.name, func(t *testing.T) {
++				rows, calls, runs := f.stored(t), len(f.parley.Requests()), len(f.engine.Runs())
++				r := f.s.Do(t, route.method, route.path, caller.credential, route.body)
++				wantError(t, r, http.StatusForbidden, caller.message)
++				if after := f.stored(t); after != rows {
++					t.Errorf("the refused call changed the store:\nbefore %s\nafter  %s", rows, after)
++				}
++				if reqs := f.parley.Requests()[calls:]; len(reqs) != 0 {
++					t.Errorf("the refused call called the hub: %v", routesOf(reqs))
++				}
++				if n := len(f.engine.Runs()) - runs; n != 0 {
++					t.Errorf("the refused call ran %d containers", n)
++				}
++			})
++		}
++	}
++
++	// An Admin's PAT needs workspaces:admin, not team:admin.
++	adminPAT := f.s.CreatePAT(t, f.adminKey, servertest.ScopesBut("team:admin")...)
++	for _, route := range routes {
++		t.Run(route.name+" by an Admin's PAT without team:admin", func(t *testing.T) {
++			r := f.s.Do(t, route.method, route.path, adminPAT, route.body)
++			if r.Status != route.status {
++				t.Fatalf("status %d, want %d: %s", r.Status, route.status, r.Body)
++			}
++		})
++	}
++	v := f.workspace(t, "guarded")
++	if v["paused"] != true || v["health_timeout_s"] != float64(30) {
++		t.Fatalf("after the Admin's change: paused %v, health_timeout_s %v, want true and 30", v["paused"], v["health_timeout_s"])
++	}
++	if f.rows(t, "newcomer") != 1 {
++		t.Fatalf("the Admin's registration stored no workspace newcomer")
++	}
++}

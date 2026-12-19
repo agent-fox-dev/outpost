@@ -53,7 +53,8 @@ var schema = []string{
 	// owner_id ''). owner_id is never NULL, so the unique key holds for team
 	// rows too. sealed is the value sealed by the vault, never the value
 	// itself. id is a UUID v4; updated_at is RFC 3339 UTC with milliseconds.
-	// updated_by is NULL when the admin token wrote the row.
+	// updated_by is NULL when the admin token wrote the row. The column
+	// workspaces is added by columns below.
 	`CREATE TABLE IF NOT EXISTS outpost_secrets (
 	id TEXT NOT NULL PRIMARY KEY,
 	scope TEXT NOT NULL CHECK (scope IN ('member', 'team')),
@@ -137,11 +138,26 @@ var schema = []string{
 )`,
 }
 
-// Migrate creates every Outpost table that does not exist yet.
+// columns are the columns added to tables that released databases already
+// hold, each added by AddColumn when it is missing.
+var columns = []struct{ table, column, decl string }{
+	// outpost_secrets.workspaces is the JSON array of the ids of the
+	// workspaces a team secret is limited to; [] gives it to every
+	// workspace. A personal secret's is always [].
+	{"outpost_secrets", "workspaces", `TEXT NOT NULL DEFAULT '[]'`},
+}
+
+// Migrate creates every Outpost table that does not exist yet, then adds
+// every column a table lacks.
 func Migrate(ctx context.Context, db *sql.DB) error {
 	for _, stmt := range schema {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("creating Outpost's tables: %w", err)
+		}
+	}
+	for _, c := range columns {
+		if err := AddColumn(ctx, db, c.table, c.column, c.decl); err != nil {
+			return err
 		}
 	}
 	return nil

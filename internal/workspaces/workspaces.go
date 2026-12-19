@@ -69,6 +69,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("", h.write(h.register))
 	g.GET("", h.read(h.list))
 	g.GET("/:ref", h.read(h.get))
+	g.PATCH("/:ref", h.write(h.change))
 	g.POST("/:ref/recheck", h.write(h.recheck))
 	g.GET("/:ref/issues", h.read(h.issues))
 	g.POST("/:ref/protected", h.write(h.protect))

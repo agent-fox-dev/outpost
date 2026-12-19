@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "workspaces_and_hubs",
   "schema_version": 3,
-  "updated_at": "2026-12-19T22:36:44Z",
+  "updated_at": "2026-12-19T22:47:34Z",
   "activation": {
     "profile": "full",
     "intent_hash": "780966f849bce64a43742b044012572119796ad078456165c29e392a9250fe3b",
@@ -886,7 +886,286 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestSettings_Change",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/settings_test.go",
+              "red": "8d265a149522eee2ba6c68d468c66125ad4389b17095c85623120d91f9a90620"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestAdminEndpoints_RefuseOthers",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/settings_test.go",
+              "red": "8d265a149522eee2ba6c68d468c66125ad4389b17095c85623120d91f9a90620"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/secrets:TestForSession_WorkspaceScopes",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/secrets/forsession_test.go",
+              "red": "ebe0c2714d35cb6972a533a0c4945171f6a070eda37b0f41afa753b6428a949a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/secrets:TestTeamSecret_UnknownWorkspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/secrets:TestSetSecret_PersonalAndTeam",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/store:TestMigrate_AddsTheWorkspacesOfTeamSecretsToAReleasedDatabase",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/store:TestMigrate_NewDatabase",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/store:TestAddColumn_OnlyWhenMissing",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/secrets/secrets_test.go",
+              "red": "9bff53a3ee8e1b8121eed566a1e0cfa1845121545bb63e6297b738b6238f6d6a"
+            },
+            {
+              "path": "internal/store/store_test.go",
+              "red": "fb60d7c42e3a75c8706bbb43df886118decc240f937ca223cbe4213648d645cf"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestSessionPreview_Workspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/cli:TestAccountCommands_CallTheirEndpoints/session-preview_in_a_workspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/cli:TestAccountCommands_CallTheirEndpoints/team_secrets_set_for_workspaces",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            },
+            {
+              "test": "./internal/cli:TestAccountCommands_ReportAPIErrors/a_team_secret_for_an_unknown_workspace",
+              "failed": {
+                "at": "2026-12-19T22:42:57Z",
+                "tree": "f7e3a7d16271dd17a43fc677dc25f341a19e0d49",
+                "commit": "e43b222c5efdff3907d8cade716cc3a70113dcfc",
+                "patch": "be53f535c2cacb84d211943c42489f7fa9611760bdf97ce62e74c01211ce4129"
+              },
+              "passed": {
+                "at": "2026-12-19T22:47:27Z",
+                "tree": "f98045b5f026ff5542b04989ea1ee55e4a898a54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/preview_test.go",
+              "red": "0cb77ced57ecb8b2a122701b6ee61f3c1f8aaee45b1b3fa3ed8d680fb5f0b506"
+            },
+            {
+              "path": "internal/cli/accounts_test.go",
+              "red": "9fdc49b16ac23d8395b1284b3356d5ed476107e8b581165000cb0ad6c5f9ffae"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "472d2e39a4bc96e7738907b030c57634bc11fa704660ca078708a99b2bbdf6b2"
+        },
+        {
+          "path": "internal/accounts/preview.go",
+          "sha256": "e17071ec7a40095583d10fee6e6987123ba2287c44bd5a55b04f32d72ba179e8"
+        },
+        {
+          "path": "internal/accounts/preview_test.go",
+          "sha256": "0cb77ced57ecb8b2a122701b6ee61f3c1f8aaee45b1b3fa3ed8d680fb5f0b506"
+        },
+        {
+          "path": "internal/cli/accounts.go",
+          "sha256": "42b341885ef2a591971f15fb171a044b30ddad19e17282da382723764fed10c6"
+        },
+        {
+          "path": "internal/cli/accounts_test.go",
+          "sha256": "9fdc49b16ac23d8395b1284b3356d5ed476107e8b581165000cb0ad6c5f9ffae"
+        },
+        {
+          "path": "internal/cli/team.go",
+          "sha256": "f19e09a2bc42d877f593d83ddf2cbc753748f751644a16d6bfb7a018f12fa547"
+        },
+        {
+          "path": "internal/secrets/forsession.go",
+          "sha256": "7f8e62802ed72a890726f87c8b63f4ec5a8a03c561a0a81d0390e656ace75b16"
+        },
+        {
+          "path": "internal/secrets/forsession_test.go",
+          "sha256": "ebe0c2714d35cb6972a533a0c4945171f6a070eda37b0f41afa753b6428a949a"
+        },
+        {
+          "path": "internal/secrets/secrets.go",
+          "sha256": "aa2bcf02d73e372d5c075222b2fe2262796427f548b2acd2b565c006a941b2bb"
+        },
+        {
+          "path": "internal/secrets/secrets_test.go",
+          "sha256": "9bff53a3ee8e1b8121eed566a1e0cfa1845121545bb63e6297b738b6238f6d6a"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "2270600069d797512ce0a2dcc91c3a63ccd0fdf35fb2699168faef9cef944a98"
+        },
+        {
+          "path": "internal/store/store.go",
+          "sha256": "00f40c93b450a63fbd370d054b5654f3d19e8bbbdd8893a3c8f055b9c8d4bbc8"
+        },
+        {
+          "path": "internal/workspaces/settings.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/settings_test.go",
+          "sha256": "8d265a149522eee2ba6c68d468c66125ad4389b17095c85623120d91f9a90620"
+        }
+      ]
     },
     {
       "id": 6,

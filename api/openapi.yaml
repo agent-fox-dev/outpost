@@ -279,7 +279,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SecretList"
+                $ref: "#/components/schemas/TeamSecretList"
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
@@ -291,16 +291,21 @@ paths:
       summary: Set a team secret, replacing a value of that name; the value is never shown again
       description: |
         Admins only; a personal access token needs `team:admin`. Every
-        member's session receives the team's secrets, a member's personal
+        member's session in a workspace receives the team's secrets whose
+        workspaces are none or name that workspace, a member's personal
         secret of the same name winning. The name is checked first (400
         "name must match ^[A-Z_][A-Z0-9_]{0,63}$"), then the body (400 "body
-        must be a JSON object", then "value must be 1 to 65536 bytes").
+        must be a JSON object", then "value must be 1 to 65536 bytes", then
+        "workspaces must be a list of workspace ids or names"); a workspace
+        that is not registered answers 400 "unknown workspace <ref>" and
+        stores nothing. A body without workspaces keeps the secret's stored
+        list (none for a new secret); [] makes it every workspace's.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SetSecretRequest"
+              $ref: "#/components/schemas/SetTeamSecretRequest"
       responses:
         "204": { description: Stored }
         "400": { $ref: "#/components/responses/Error" }
@@ -462,6 +467,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Workspace"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: changeWorkspace
+      summary: Change a workspace's models, health command, health timeout, image or pause
+      description: |
+        Admins only; a personal access token needs `workspaces:admin`. Each
+        field the body gives (not null) is checked, in the order models,
+        health_command, health_timeout_s, image, paused, and the first that
+        fails answers 400 and changes nothing: "unknown role <role>",
+        "models.<role>.model must be 1 to 128 characters",
+        "models.<role>.provider must be 1 to 64 characters", "health_command
+        is required", "health_timeout_s must be 1 to 3600", "image is
+        required", "paused must be true or false". Models are merged role by
+        role, and a role set to null is removed. A reference that names no
+        workspace answers 404 "workspace not found". Neither the hub nor the
+        container engine is called.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeWorkspaceRequest"
+      responses:
+        "200":
+          description: The workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -727,8 +764,11 @@ paths:
         The caller's own account for the agent (a subscription before an API
         key, within a kind the one connected last), else the team's key for
         the agent added first. With neither, 409 "connect an account for
-        <agent>". Shows names only, never a credential or a value, and
-        records nothing.
+        <agent>". The secrets are those a session in the workspace would
+        receive; without a workspace, a session in no workspace, which
+        receives no team secret limited to some workspaces. A workspace
+        that is not registered answers 404 "workspace not found". Shows
+        names only, never a credential or a value, and records nothing.
       parameters:
         - name: agent
           in: query
@@ -736,6 +776,12 @@ paths:
           schema:
             type: string
             enum: [claude-code, codex]
+        - name: workspace
+          in: query
+          required: false
+          description: A workspace's id, else its name.
+          schema:
+            type: string
       responses:
         "200":
           description: The preview
@@ -746,6 +792,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
   /user:
@@ -1618,6 +1665,19 @@ components:
       properties:
         value: { type: string, description: 1 to 65536 bytes }
 
+    SetTeamSecretRequest:
+      type: object
+      required: [value]
+      properties:
+        value: { type: string, description: 1 to 65536 bytes }
+        workspaces:
+          type: array
+          description: |
+            The workspaces, by id or name, whose sessions receive the
+            secret; stored as their ids. Left out, the stored list is kept;
+            [] gives it to every workspace.
+          items: { type: string }
+
     Secret:
       type: object
       description: A secret; never its value.
@@ -1635,6 +1695,28 @@ components:
           description: Ordered by name.
           items:
             $ref: "#/components/schemas/Secret"
+
+    TeamSecret:
+      type: object
+      description: A team secret; never its value.
+      required: [name, updated_at, workspaces]
+      properties:
+        name: { type: string }
+        updated_at: { type: string, format: date-time, description: RFC 3339 UTC with milliseconds }
+        workspaces:
+          type: array
+          description: The ids of the workspaces the secret is limited to; [] for every workspace.
+          items: { type: string }
+
+    TeamSecretList:
+      type: object
+      required: [secrets]
+      properties:
+        secrets:
+          type: array
+          description: Ordered by name.
+          items:
+            $ref: "#/components/schemas/TeamSecret"
 
     AuditPage:
       type: object
@@ -1731,6 +1813,26 @@ components:
         glob: { type: string }
         approver: { type: string }
         block: { type: boolean }
+
+    ChangeWorkspaceRequest:
+      type: object
+      description: The fields to change; a field left out or null is kept.
+      properties:
+        models:
+          type: object
+          description: Merged role by role; a role set to null is removed.
+          properties:
+            planner:
+              oneOf: [{ $ref: "#/components/schemas/Model" }, { type: "null" }]
+            implementer:
+              oneOf: [{ $ref: "#/components/schemas/Model" }, { type: "null" }]
+            reviewer:
+              oneOf: [{ $ref: "#/components/schemas/Model" }, { type: "null" }]
+          additionalProperties: false
+        health_command: { type: string, minLength: 1 }
+        health_timeout_s: { type: integer, minimum: 1, maximum: 3600 }
+        image: { type: string, minLength: 1 }
+        paused: { type: boolean }
 
     RegisterWorkspaceRequest:
       type: object

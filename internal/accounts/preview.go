@@ -10,6 +10,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/team"
+	"github.com/agent-fox-dev/outpost/internal/workspaces"
 )
 
 // PreviewAccount is the account a session would run on, without its
@@ -30,8 +31,11 @@ type Preview struct {
 	Secrets []string       `json:"secrets"`
 }
 
-// preview serves GET /me/session-preview?agent=. It records nothing and
-// starts nothing.
+// preview serves GET /me/session-preview?agent=&workspace=. The secrets
+// are those a session in the workspace, named by id or by name, would
+// receive; without one, a session in no workspace, which receives no team
+// secret limited to some workspaces. An unknown workspace answers 404. It
+// records nothing and starts nothing.
 func (h *Handlers) preview(c echo.Context) error {
 	agent := c.QueryParam("agent")
 	if !ValidAgent(agent) {
@@ -41,6 +45,16 @@ func (h *Handlers) preview(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	var workspaceID string
+	if ref := c.QueryParam("workspace"); ref != "" {
+		workspaceID, err = workspaces.IDOf(c.Request().Context(), h.DB.SqlDB, ref)
+		if errors.Is(err, workspaces.ErrNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, workspaces.MsgNotFound)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	a, err := Resolve(c.Request().Context(), h.DB.SqlDB, me, agent)
 	if errors.Is(err, ErrNoAccount) {
 		return echo.NewHTTPError(http.StatusConflict, err.Error())
@@ -48,7 +62,7 @@ func (h *Handlers) preview(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	values, err := secrets.ForSession(c.Request().Context(), h.DB.SqlDB, h.Vault, me)
+	values, err := secrets.ForSession(c.Request().Context(), h.DB.SqlDB, h.Vault, me, workspaceID)
 	if err != nil {
 		return err
 	}
