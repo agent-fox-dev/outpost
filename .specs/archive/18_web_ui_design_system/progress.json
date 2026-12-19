@@ -3,7 +3,7 @@
   "spec_id": "18",
   "spec_name": "web_ui_design_system",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-19T20:12:14Z",
   "activation": {
     "profile": "full",
     "intent_hash": "93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d",
@@ -15,31 +15,31 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "dropped"
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "dropped"
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "dropped"
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "dropped"
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "dropped"
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "dropped"
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "dropped"
     }
   ]
 }
