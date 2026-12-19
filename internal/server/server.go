@@ -31,6 +31,9 @@ type Options struct {
 	// Stdout receives the bootstrap admin token, once, on the first start.
 	// Nil means os.Stdout.
 	Stdout io.Writer
+	// Pre is middleware run before every other on each request, outermost
+	// first; tests use it to observe exchanges.
+	Pre []echo.MiddlewareFunc
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -115,9 +118,25 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}
 
 	api := apikit.NewServer(cfg, func() error { return db.Ping(context.Background()) })
+	e := api.Echo()
+	e.Pre(opts.Pre...)
+	providers := make([]string, 0, len(cfg.OAuth.Providers))
+	for _, p := range cfg.OAuth.Providers {
+		providers = append(providers, p.Name)
+	}
+	e.Pre(unknownProvider(MountPoint+"/auth/callback", providers, cfg.Server.MaxBodyBytes()))
+
+	// apikit captures the hook when the handlers are mounted.
+	api.OnAfterUserCreate(team.JoinBootstrapAdmin(teamID))
 	if err := api.MountHandlers(db, Scopes...); err != nil {
 		return nil, fmt.Errorf("mounting the API: %w", err)
 	}
+
+	// Routes added to the API group after MountHandlers sit behind apikit's
+	// credential check; the team's endpoints sit behind membership as well.
+	teamGroup := api.APIGroup().Group("/team", team.RequireMember(db.SqlDB, teamID))
+	teamGroup.GET("", team.GetTeam(db.SqlDB, teamID))
+
 	return &Server{api: api, db: db, teamID: teamID}, nil
 }
 

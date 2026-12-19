@@ -1,0 +1,335 @@
+// Package servertest runs a real Outpost server for tests: built through
+// server.New, the constructor `outpost serve` uses, on a temporary
+// database, listening on an ephemeral loopback port, with a fake `github`
+// OAuth provider configured.
+package servertest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
+	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/server"
+	"github.com/agent-fox-dev/outpost/internal/testutil"
+)
+
+// AdminEmail is the bootstrap admin email every test server starts with.
+const AdminEmail = "admin@example.com"
+
+// TeamName is the name of every test server's team.
+const TeamName = "acme"
+
+// ExternalURL is the external_url every test server is configured with.
+const ExternalURL = "http://outpost.test"
+
+// RedirectURI is a redirect URI apikit accepts for every sign-in.
+const RedirectURI = "http://localhost/callback"
+
+var adminTokenPattern = regexp.MustCompile(`ak_admin_[0-9a-f]{64}`)
+
+// Server is a running Outpost test server.
+type Server struct {
+	// URL is the server's base URL, http://127.0.0.1:<port>.
+	URL string
+	// AdminToken is the bootstrap admin token printed on the first start.
+	AdminToken string
+	// OAuth is the fake `github` provider the server is configured with.
+	OAuth *testutil.FakeOAuth
+	// Recorder holds every exchange when the server was built WithRecorder.
+	Recorder *Recorder
+
+	t   testing.TB
+	srv *server.Server
+}
+
+type config struct {
+	extraTOML string
+	recorder  bool
+}
+
+// Option configures New.
+type Option func(*config)
+
+// WithOIDCProvider adds an OpenID Connect provider with the given name and
+// issuer to the configuration.
+func WithOIDCProvider(name, issuer string) Option {
+	return func(c *config) {
+		c.extraTOML += fmt.Sprintf("\n[[oauth.providers]]\nname = %q\ntype = \"oidc\"\nissuer = %q\nclient_id = \"id\"\nclient_secret = \"secret\"\n", name, issuer)
+	}
+}
+
+// WithRecorder records every request and its answer in Server.Recorder.
+func WithRecorder() Option {
+	return func(c *config) { c.recorder = true }
+}
+
+// New starts a test server, shut down when the test ends. It sets the XDG
+// directories for the rest of the test, so tests that use it cannot run in
+// parallel.
+func New(t testing.TB, opts ...Option) *Server {
+	t.Helper()
+	var cfg config
+	for _, o := range opts {
+		o(&cfg)
+	}
+	s := &Server{t: t, OAuth: testutil.NewFakeOAuth(t)}
+
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("XDG_DATA_HOME", dataDir)
+	toml := fmt.Sprintf(`[server]
+port = 0
+bind = "127.0.0.1"
+external_url = %q
+
+[logging]
+level = "error"
+
+[[oauth.providers]]
+name = "github"
+client_id = "outpost-test"
+client_secret = "outpost-test-secret"
+authorize_url = %q
+token_url = %q
+userinfo_url = %q
+`, ExternalURL, s.OAuth.AuthorizeURL(), s.OAuth.TokenURL(), s.OAuth.UserinfoURL()) + cfg.extraTOML
+	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var pre []echo.MiddlewareFunc
+	if cfg.recorder {
+		s.Recorder = &Recorder{}
+		pre = append(pre, s.Recorder.middleware())
+	}
+	var stdout bytes.Buffer
+	srv, err := server.New(context.Background(), server.Options{
+		AdminEmail: AdminEmail,
+		TeamName:   TeamName,
+		Stdout:     &stdout,
+		Pre:        pre,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	s.srv = srv
+	s.AdminToken = adminTokenPattern.FindString(stdout.String())
+	if s.AdminToken == "" {
+		t.Fatalf("the first start printed no admin token: %q", stdout.String())
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Start() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for srv.Addr() == "" {
+		select {
+		case err := <-done:
+			t.Fatalf("server stopped before listening: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("server did not start listening")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.URL = "http://" + srv.Addr()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-done
+	})
+	return s
+}
+
+// TeamID is the id of the team's organization.
+func (s *Server) TeamID() string { return s.srv.TeamID() }
+
+// DB is the database the server opened.
+func (s *Server) DB() *apikit.DB { return s.srv.DB() }
+
+// Response is one answer of the server.
+type Response struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// JSON decodes the body into v, failing the test when it is not JSON.
+func (r *Response) JSON(t testing.TB, v any) {
+	t.Helper()
+	if err := json.Unmarshal(r.Body, v); err != nil {
+		t.Fatalf("decoding the answer (status %d): %v: %s", r.Status, err, r.Body)
+	}
+}
+
+// ErrorMessage is the message of apikit's error envelope, or "".
+func (r *Response) ErrorMessage() string {
+	var env struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(r.Body, &env)
+	return env.Error.Message
+}
+
+// Do sends a request with the credential (none when empty) and a JSON body
+// (none when nil), and returns the answer.
+func (s *Server) Do(t testing.TB, method, path, credential string, body any) *Response {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, s.URL+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if credential != "" {
+		req.Header.Set("Authorization", "Bearer "+credential)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Response{Status: resp.StatusCode, Header: resp.Header, Body: b}
+}
+
+// SignInAnswer is the body of a successful sign-in.
+type SignInAnswer struct {
+	User struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Email    string `json:"email"`
+		Role     string `json:"role"`
+	} `json:"user"`
+	APIKey struct {
+		Key       string  `json:"key"`
+		KeyID     string  `json:"key_id"`
+		ExpiresAt *string `json:"expires_at"`
+	} `json:"api_key"`
+}
+
+// SignInRequest completes a sign-in through the fake `github` provider for
+// the person with this login and email, and returns the raw answer.
+func (s *Server) SignInRequest(t testing.TB, login, email string) *Response {
+	t.Helper()
+	return s.Do(t, http.MethodPost, "/api/v1/auth/callback", "", map[string]any{
+		"provider":     "github",
+		"code":         s.OAuth.Code(login, email),
+		"redirect_uri": RedirectURI,
+	})
+}
+
+// SignIn signs a person in and returns their user id and new API key.
+func (s *Server) SignIn(t testing.TB, login, email string) (userID, apiKey string) {
+	t.Helper()
+	r := s.SignInRequest(t, login, email)
+	if r.Status != http.StatusOK {
+		t.Fatalf("signing %s in: status %d: %s", login, r.Status, r.Body)
+	}
+	var a SignInAnswer
+	r.JSON(t, &a)
+	return a.User.ID, a.APIKey.Key
+}
+
+// CreatePAT creates a personal access token with the scopes for the holder
+// of the API key and returns it.
+func (s *Server) CreatePAT(t testing.TB, apiKey string, scopes ...string) string {
+	t.Helper()
+	if scopes == nil {
+		scopes = []string{}
+	}
+	r := s.Do(t, http.MethodPost, "/api/v1/user/tokens", apiKey, map[string]any{
+		"name":        fmt.Sprintf("pat-%d", time.Now().UnixNano()),
+		"permissions": scopes,
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("creating a PAT: status %d: %s", r.Status, r.Body)
+	}
+	var a struct {
+		Token string `json:"token"`
+	}
+	r.JSON(t, &a)
+	if a.Token == "" {
+		t.Fatalf("creating a PAT: no token in %s", r.Body)
+	}
+	return a.Token
+}
+
+// ClosedPortURL returns an http URL on the loopback interface where nothing
+// listens.
+func ClosedPortURL(t testing.TB) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return "http://" + addr
+}
+
+// Exchange is one request and its answer, as the recorder saw them.
+type Exchange struct {
+	Method       string
+	Path         string
+	RequestBody  []byte
+	Status       int
+	ResponseBody []byte
+}
+
+// Recorder records the exchanges of a server built WithRecorder.
+type Recorder struct {
+	mu        sync.Mutex
+	exchanges []Exchange
+}
+
+// Exchanges returns the exchanges recorded so far.
+func (r *Recorder) Exchanges() []Exchange {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Exchange(nil), r.exchanges...)
+}
+
+func (r *Recorder) middleware() echo.MiddlewareFunc {
+	return middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.exchanges = append(r.exchanges, Exchange{
+			Method:       c.Request().Method,
+			Path:         strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0],
+			RequestBody:  reqBody,
+			Status:       c.Response().Status,
+			ResponseBody: resBody,
+		})
+	})
+}

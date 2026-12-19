@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "server_team_and_sign_in",
   "schema_version": 3,
-  "updated_at": "2026-12-19T13:03:24Z",
+  "updated_at": "2026-12-19T13:07:26Z",
   "activation": {
     "profile": "full",
     "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
@@ -159,7 +159,106 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "no_red": "apikit's own OAuth callback delivers the user and a new API key; the server has mounted apikit's handlers since the start task, so the behaviour exists before this task's code",
+          "tests": [
+            {
+              "test": "./internal/server:TestSignIn_ConfiguredProviderReturnsKey",
+              "passed": {
+                "at": "2026-12-19T13:07:26Z",
+                "tree": "bfa06b45b1d9a267de540cc17a8c1a9ccff39451"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/server/signin_test.go",
+              "red": "029eb91e9d3d9c8a852c3712e33fb6befe6af23e707705f585ac5f280cabca1d"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/server:TestSignIn_UnknownProviderIs404",
+              "failed": {
+                "at": "2026-12-19T13:06:34Z",
+                "tree": "d49fdb6fd972a4968eceda4ef87ed24eacd0c899",
+                "commit": "bb4ea30cc1b508648ea82a7112c0678218d5fb1b",
+                "patch": "54ac60c12c7585361fac2dab37d8c87e99e282fe7e7396238bd45617e955cb82"
+              },
+              "passed": {
+                "at": "2026-12-19T13:07:26Z",
+                "tree": "bfa06b45b1d9a267de540cc17a8c1a9ccff39451"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/server/signin_test.go",
+              "red": "029eb91e9d3d9c8a852c3712e33fb6befe6af23e707705f585ac5f280cabca1d"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/server:TestSignIn_BootstrapAdminEmailJoinsAsAdmin",
+              "failed": {
+                "at": "2026-12-19T13:06:34Z",
+                "tree": "d49fdb6fd972a4968eceda4ef87ed24eacd0c899",
+                "commit": "bb4ea30cc1b508648ea82a7112c0678218d5fb1b",
+                "patch": "54ac60c12c7585361fac2dab37d8c87e99e282fe7e7396238bd45617e955cb82"
+              },
+              "passed": {
+                "at": "2026-12-19T13:07:26Z",
+                "tree": "bfa06b45b1d9a267de540cc17a8c1a9ccff39451"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/server/signin_test.go",
+              "red": "029eb91e9d3d9c8a852c3712e33fb6befe6af23e707705f585ac5f280cabca1d"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/server/server.go",
+          "sha256": "958e3f3637c25be92ecb7598497f4febee4e9336b44e19838ca927417812c83b"
+        },
+        {
+          "path": "internal/server/signin.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/signin_test.go",
+          "sha256": "029eb91e9d3d9c8a852c3712e33fb6befe6af23e707705f585ac5f280cabca1d"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "030c95788257e169d19f005af892128359f96e879b9c2a663c52b0a67d5a36e2"
+        },
+        {
+          "path": "internal/team/members.go",
+          "absent": true
+        },
+        {
+          "path": "internal/team/store.go",
+          "sha256": "6a3cec982356534c9128e2472881dec2e5fdef4314fa0eecb83a40f059335478"
+        },
+        {
+          "path": "internal/testutil/fakeoauth.go",
+          "sha256": "83e8ca5b45f103edd88269f0802ecd764bfd038be4d4f53311c15853db66f022"
+        }
+      ]
     },
     {
       "id": 3,

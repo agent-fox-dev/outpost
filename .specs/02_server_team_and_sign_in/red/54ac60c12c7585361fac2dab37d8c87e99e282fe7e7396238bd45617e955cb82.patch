@@ -1,0 +1,617 @@
+diff --git a/go.mod b/go.mod
+index 2c5f5f0..fb523c2 100644
+--- a/go.mod
++++ b/go.mod
+@@ -26,6 +26,7 @@ require (
+ 	golang.org/x/net v0.56.0 // indirect
+ 	golang.org/x/sys v0.46.0 // indirect
+ 	golang.org/x/text v0.39.0 // indirect
++	golang.org/x/time v0.15.0 // indirect
+ 	modernc.org/libc v1.74.1 // indirect
+ 	modernc.org/mathutil v1.7.1 // indirect
+ 	modernc.org/memory v1.11.0 // indirect
+diff --git a/go.sum b/go.sum
+index a2bad32..aea929c 100644
+--- a/go.sum
++++ b/go.sum
+@@ -55,6 +55,8 @@ golang.org/x/sys v0.46.0 h1:noSf2Fq6F8DBgS+LysIkx7rIExoNHJsxOAtPp4rthXw=
+ golang.org/x/sys v0.46.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
+ golang.org/x/text v0.39.0 h1:UbZz4pLOvn600D6Oh6GGEI6VAmndrEBLv8/6BEXzyus=
+ golang.org/x/text v0.39.0/go.mod h1:3UwRclnC2g0TU9x8PZiyfOajCd1zaUNHF9cvqcQZ+ZM=
++golang.org/x/time v0.15.0 h1:bbrp8t3bGUeFOx08pvsMYRTCVSMk89u4tKbNOZbp88U=
++golang.org/x/time v0.15.0/go.mod h1:Y4YMaQmXwGQZoFaVFk4YpCt4FLQMYKZe9oeV/f4MSno=
+ golang.org/x/tools v0.47.0 h1:7Kn5x/d1svx/PzryTsqeoZN4TZwqeH5pGWjefhLi/1Q=
+ golang.org/x/tools v0.47.0/go.mod h1:dFHnyTvFWY212G+h7ZY4Vsp/K3U4/7W9TyVaAul8uCA=
+ gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 485911e..3ff9ca6 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -31,6 +31,9 @@ type Options struct {
+ 	// Stdout receives the bootstrap admin token, once, on the first start.
+ 	// Nil means os.Stdout.
+ 	Stdout io.Writer
++	// Pre is middleware run before every other on each request, outermost
++	// first; tests use it to observe exchanges.
++	Pre []echo.MiddlewareFunc
+ }
+ 
+ // StartError is a failure met before the server serves. `outpost serve`
+diff --git a/internal/server/signin_test.go b/internal/server/signin_test.go
+new file mode 100644
+index 0000000..0cc7d32
+--- /dev/null
++++ b/internal/server/signin_test.go
+@@ -0,0 +1,129 @@
++package server_test
++
++import (
++	"net/http"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// teamAnswer is the body of GET /api/v1/team.
++type teamAnswer struct {
++	Name    string       `json:"name"`
++	Members []teamMember `json:"members"`
++}
++
++type teamMember struct {
++	ID       string `json:"id"`
++	Username string `json:"username"`
++	Email    string `json:"email"`
++	Role     string `json:"role"`
++}
++
++func getTeam(t *testing.T, s *servertest.Server, credential string) teamAnswer {
++	t.Helper()
++	r := s.Do(t, http.MethodGet, "/api/v1/team", credential, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET /api/v1/team: status %d: %s", r.Status, r.Body)
++	}
++	var team teamAnswer
++	r.JSON(t, &team)
++	return team
++}
++
++func countUsers(t *testing.T, s *servertest.Server) int {
++	t.Helper()
++	var n int
++	if err := s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
++		t.Fatal(err)
++	}
++	return n
++}
++
++func TestSignIn_ConfiguredProviderReturnsKey(t *testing.T) {
++	s := servertest.New(t)
++	r := s.SignInRequest(t, "ada", "ada@example.com")
++	if r.Status != http.StatusOK {
++		t.Fatalf("sign-in: status %d: %s", r.Status, r.Body)
++	}
++	var a servertest.SignInAnswer
++	r.JSON(t, &a)
++	if a.APIKey.Key == "" || a.APIKey.KeyID == "" || a.User.ID == "" || a.User.Email != "ada@example.com" {
++		t.Fatalf("sign-in answer lacks the user or the key: %s", r.Body)
++	}
++	if got := s.Do(t, http.MethodGet, "/api/v1/user", a.APIKey.Key, nil); got.Status != http.StatusOK {
++		t.Fatalf("GET /api/v1/user with the new key: status %d: %s", got.Status, got.Body)
++	}
++}
++
++func TestSignIn_UnknownProviderIs404(t *testing.T) {
++	s := servertest.New(t, servertest.WithOIDCProvider("corp", servertest.ClosedPortURL(t)))
++	for _, name := range []string{"google", "gitlab", "keycloak"} {
++		t.Run(name, func(t *testing.T) {
++			before := countUsers(t, s)
++			r := s.Do(t, http.MethodPost, "/api/v1/auth/callback", "", map[string]any{
++				"provider": name, "code": "x", "redirect_uri": servertest.RedirectURI,
++			})
++			if r.Status != http.StatusNotFound {
++				t.Fatalf("status %d, want 404: %s", r.Status, r.Body)
++			}
++			if got, want := r.ErrorMessage(), "unknown provider: "+name; got != want {
++				t.Fatalf("message %q, want %q", got, want)
++			}
++			if after := countUsers(t, s); after != before {
++				t.Fatalf("users went from %d to %d", before, after)
++			}
++		})
++	}
++	t.Run("configured but unreachable", func(t *testing.T) {
++		r := s.Do(t, http.MethodPost, "/api/v1/auth/callback", "", map[string]any{
++			"provider": "corp", "code": "x", "redirect_uri": servertest.RedirectURI,
++		})
++		if r.Status == http.StatusNotFound {
++			t.Fatalf("a configured provider was answered 404: %s", r.Body)
++		}
++	})
++}
++
++func TestSignIn_BootstrapAdminEmailJoinsAsAdmin(t *testing.T) {
++	cases := []struct {
++		name  string
++		setup func(t *testing.T, s *servertest.Server)
++	}{
++		{"fresh server with no apikit admin yet", func(*testing.T, *servertest.Server) {}},
++		{"apikit admins and a team Admin exist already", func(t *testing.T, s *servertest.Server) {
++			// A team Admin added by the admin token through apikit's org routes.
++			leadID, _ := s.SignIn(t, "lead", "lead@example.com")
++			if r := s.Do(t, http.MethodPut, "/api/v1/orgs/"+s.TeamID()+"/members/"+leadID, s.AdminToken, nil); r.Status >= 300 {
++				t.Fatalf("adding lead to the team: status %d: %s", r.Status, r.Body)
++			}
++			if r := s.Do(t, http.MethodPost, "/api/v1/users/"+leadID+"/promote", s.AdminToken, nil); r.Status >= 300 {
++				t.Fatalf("promoting lead: status %d: %s", r.Status, r.Body)
++			}
++			// Another signed-in user the admin token promoted.
++			opsID, _ := s.SignIn(t, "ops", "ops@example.com")
++			if r := s.Do(t, http.MethodPost, "/api/v1/users/"+opsID+"/promote", s.AdminToken, nil); r.Status >= 300 {
++				t.Fatalf("promoting ops: status %d: %s", r.Status, r.Body)
++			}
++		}},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			s := servertest.New(t)
++			tc.setup(t, s)
++			email := strings.ToUpper(servertest.AdminEmail[:1]) + servertest.AdminEmail[1:5] + "@EXAMPLE.com"
++			_, key := s.SignIn(t, "boot", email)
++			team := getTeam(t, s, key)
++			var found []teamMember
++			for _, m := range team.Members {
++				if m.Email == email {
++					found = append(found, m)
++				}
++			}
++			if len(found) != 1 || found[0].Role != "admin" {
++				t.Fatalf("the team lists %v for %s, want one member with role admin; team: %+v", found, email, team)
++			}
++		})
++	}
++}
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+new file mode 100644
+index 0000000..b47fb5b
+--- /dev/null
++++ b/internal/servertest/servertest.go
+@@ -0,0 +1,335 @@
++// Package servertest runs a real Outpost server for tests: built through
++// server.New, the constructor `outpost serve` uses, on a temporary
++// database, listening on an ephemeral loopback port, with a fake `github`
++// OAuth provider configured.
++package servertest
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/labstack/echo/v4"
++	"github.com/labstack/echo/v4/middleware"
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/testutil"
++)
++
++// AdminEmail is the bootstrap admin email every test server starts with.
++const AdminEmail = "admin@example.com"
++
++// TeamName is the name of every test server's team.
++const TeamName = "acme"
++
++// ExternalURL is the external_url every test server is configured with.
++const ExternalURL = "http://outpost.test"
++
++// RedirectURI is a redirect URI apikit accepts for every sign-in.
++const RedirectURI = "http://localhost/callback"
++
++var adminTokenPattern = regexp.MustCompile(`ak_admin_[0-9a-f]{64}`)
++
++// Server is a running Outpost test server.
++type Server struct {
++	// URL is the server's base URL, http://127.0.0.1:<port>.
++	URL string
++	// AdminToken is the bootstrap admin token printed on the first start.
++	AdminToken string
++	// OAuth is the fake `github` provider the server is configured with.
++	OAuth *testutil.FakeOAuth
++	// Recorder holds every exchange when the server was built WithRecorder.
++	Recorder *Recorder
++
++	t   testing.TB
++	srv *server.Server
++}
++
++type config struct {
++	extraTOML string
++	recorder  bool
++}
++
++// Option configures New.
++type Option func(*config)
++
++// WithOIDCProvider adds an OpenID Connect provider with the given name and
++// issuer to the configuration.
++func WithOIDCProvider(name, issuer string) Option {
++	return func(c *config) {
++		c.extraTOML += fmt.Sprintf("\n[[oauth.providers]]\nname = %q\ntype = \"oidc\"\nissuer = %q\nclient_id = \"id\"\nclient_secret = \"secret\"\n", name, issuer)
++	}
++}
++
++// WithRecorder records every request and its answer in Server.Recorder.
++func WithRecorder() Option {
++	return func(c *config) { c.recorder = true }
++}
++
++// New starts a test server, shut down when the test ends. It sets the XDG
++// directories for the rest of the test, so tests that use it cannot run in
++// parallel.
++func New(t testing.TB, opts ...Option) *Server {
++	t.Helper()
++	var cfg config
++	for _, o := range opts {
++		o(&cfg)
++	}
++	s := &Server{t: t, OAuth: testutil.NewFakeOAuth(t)}
++
++	configDir, dataDir := t.TempDir(), t.TempDir()
++	t.Setenv("XDG_CONFIG_HOME", configDir)
++	t.Setenv("XDG_DATA_HOME", dataDir)
++	toml := fmt.Sprintf(`[server]
++port = 0
++bind = "127.0.0.1"
++external_url = %q
++
++[logging]
++level = "error"
++
++[[oauth.providers]]
++name = "github"
++client_id = "outpost-test"
++client_secret = "outpost-test-secret"
++authorize_url = %q
++token_url = %q
++userinfo_url = %q
++`, ExternalURL, s.OAuth.AuthorizeURL(), s.OAuth.TokenURL(), s.OAuth.UserinfoURL()) + cfg.extraTOML
++	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(toml), 0o600); err != nil {
++		t.Fatal(err)
++	}
++
++	var pre []echo.MiddlewareFunc
++	if cfg.recorder {
++		s.Recorder = &Recorder{}
++		pre = append(pre, s.Recorder.middleware())
++	}
++	var stdout bytes.Buffer
++	srv, err := server.New(context.Background(), server.Options{
++		AdminEmail: AdminEmail,
++		TeamName:   TeamName,
++		Stdout:     &stdout,
++		Pre:        pre,
++	})
++	if err != nil {
++		t.Fatalf("server.New: %v", err)
++	}
++	s.srv = srv
++	s.AdminToken = adminTokenPattern.FindString(stdout.String())
++	if s.AdminToken == "" {
++		t.Fatalf("the first start printed no admin token: %q", stdout.String())
++	}
++
++	done := make(chan error, 1)
++	go func() { done <- srv.Start() }()
++	deadline := time.Now().Add(10 * time.Second)
++	for srv.Addr() == "" {
++		select {
++		case err := <-done:
++			t.Fatalf("server stopped before listening: %v", err)
++		default:
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("server did not start listening")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	s.URL = "http://" + srv.Addr()
++	t.Cleanup(func() {
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++		defer cancel()
++		_ = srv.Shutdown(ctx)
++		<-done
++	})
++	return s
++}
++
++// TeamID is the id of the team's organization.
++func (s *Server) TeamID() string { return s.srv.TeamID() }
++
++// DB is the database the server opened.
++func (s *Server) DB() *apikit.DB { return s.srv.DB() }
++
++// Response is one answer of the server.
++type Response struct {
++	Status int
++	Header http.Header
++	Body   []byte
++}
++
++// JSON decodes the body into v, failing the test when it is not JSON.
++func (r *Response) JSON(t testing.TB, v any) {
++	t.Helper()
++	if err := json.Unmarshal(r.Body, v); err != nil {
++		t.Fatalf("decoding the answer (status %d): %v: %s", r.Status, err, r.Body)
++	}
++}
++
++// ErrorMessage is the message of apikit's error envelope, or "".
++func (r *Response) ErrorMessage() string {
++	var env struct {
++		Error struct {
++			Message string `json:"message"`
++		} `json:"error"`
++	}
++	_ = json.Unmarshal(r.Body, &env)
++	return env.Error.Message
++}
++
++// Do sends a request with the credential (none when empty) and a JSON body
++// (none when nil), and returns the answer.
++func (s *Server) Do(t testing.TB, method, path, credential string, body any) *Response {
++	t.Helper()
++	var reader io.Reader
++	if body != nil {
++		b, err := json.Marshal(body)
++		if err != nil {
++			t.Fatal(err)
++		}
++		reader = bytes.NewReader(b)
++	}
++	req, err := http.NewRequest(method, s.URL+path, reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if body != nil {
++		req.Header.Set("Content-Type", "application/json")
++	}
++	if credential != "" {
++		req.Header.Set("Authorization", "Bearer "+credential)
++	}
++	resp, err := http.DefaultClient.Do(req)
++	if err != nil {
++		t.Fatalf("%s %s: %v", method, path, err)
++	}
++	defer resp.Body.Close()
++	b, err := io.ReadAll(resp.Body)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return &Response{Status: resp.StatusCode, Header: resp.Header, Body: b}
++}
++
++// SignInAnswer is the body of a successful sign-in.
++type SignInAnswer struct {
++	User struct {
++		ID       string `json:"id"`
++		Username string `json:"username"`
++		Email    string `json:"email"`
++		Role     string `json:"role"`
++	} `json:"user"`
++	APIKey struct {
++		Key       string  `json:"key"`
++		KeyID     string  `json:"key_id"`
++		ExpiresAt *string `json:"expires_at"`
++	} `json:"api_key"`
++}
++
++// SignInRequest completes a sign-in through the fake `github` provider for
++// the person with this login and email, and returns the raw answer.
++func (s *Server) SignInRequest(t testing.TB, login, email string) *Response {
++	t.Helper()
++	return s.Do(t, http.MethodPost, "/api/v1/auth/callback", "", map[string]any{
++		"provider":     "github",
++		"code":         s.OAuth.Code(login, email),
++		"redirect_uri": RedirectURI,
++	})
++}
++
++// SignIn signs a person in and returns their user id and new API key.
++func (s *Server) SignIn(t testing.TB, login, email string) (userID, apiKey string) {
++	t.Helper()
++	r := s.SignInRequest(t, login, email)
++	if r.Status != http.StatusOK {
++		t.Fatalf("signing %s in: status %d: %s", login, r.Status, r.Body)
++	}
++	var a SignInAnswer
++	r.JSON(t, &a)
++	return a.User.ID, a.APIKey.Key
++}
++
++// CreatePAT creates a personal access token with the scopes for the holder
++// of the API key and returns it.
++func (s *Server) CreatePAT(t testing.TB, apiKey string, scopes ...string) string {
++	t.Helper()
++	if scopes == nil {
++		scopes = []string{}
++	}
++	r := s.Do(t, http.MethodPost, "/api/v1/user/tokens", apiKey, map[string]any{
++		"name":        fmt.Sprintf("pat-%d", time.Now().UnixNano()),
++		"permissions": scopes,
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating a PAT: status %d: %s", r.Status, r.Body)
++	}
++	var a struct {
++		Token string `json:"token"`
++	}
++	r.JSON(t, &a)
++	if a.Token == "" {
++		t.Fatalf("creating a PAT: no token in %s", r.Body)
++	}
++	return a.Token
++}
++
++// ClosedPortURL returns an http URL on the loopback interface where nothing
++// listens.
++func ClosedPortURL(t testing.TB) string {
++	t.Helper()
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	addr := ln.Addr().String()
++	ln.Close()
++	return "http://" + addr
++}
++
++// Exchange is one request and its answer, as the recorder saw them.
++type Exchange struct {
++	Method       string
++	Path         string
++	RequestBody  []byte
++	Status       int
++	ResponseBody []byte
++}
++
++// Recorder records the exchanges of a server built WithRecorder.
++type Recorder struct {
++	mu        sync.Mutex
++	exchanges []Exchange
++}
++
++// Exchanges returns the exchanges recorded so far.
++func (r *Recorder) Exchanges() []Exchange {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	return append([]Exchange(nil), r.exchanges...)
++}
++
++func (r *Recorder) middleware() echo.MiddlewareFunc {
++	return middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		r.exchanges = append(r.exchanges, Exchange{
++			Method:       c.Request().Method,
++			Path:         strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0],
++			RequestBody:  reqBody,
++			Status:       c.Response().Status,
++			ResponseBody: resBody,
++		})
++	})
++}
+diff --git a/internal/testutil/fakeoauth.go b/internal/testutil/fakeoauth.go
+new file mode 100644
+index 0000000..ff758dd
+--- /dev/null
++++ b/internal/testutil/fakeoauth.go
+@@ -0,0 +1,96 @@
++// Package testutil holds test doubles shared by Outpost's tests.
++package testutil
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"testing"
++)
++
++// FakeOAuth is an OAuth provider served by httptest, speaking the protocol of
++// apikit's `github` provider type: a code is exchanged at /token for an
++// access token, which /user answers with the identity the test chose.
++type FakeOAuth struct {
++	srv *httptest.Server
++
++	mu         sync.Mutex
++	identities map[string]identity // code (also the access token) → identity
++	ids        map[string]int64    // login → stable numeric id
++	next       int
++}
++
++type identity struct {
++	Login string
++	Email string
++	ID    int64
++}
++
++// NewFakeOAuth starts a fake provider, closed when the test ends.
++func NewFakeOAuth(t testing.TB) *FakeOAuth {
++	t.Helper()
++	f := &FakeOAuth{identities: map[string]identity{}, ids: map[string]int64{}}
++	mux := http.NewServeMux()
++	mux.HandleFunc("POST /token", f.token)
++	mux.HandleFunc("GET /user", f.user)
++	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
++	f.srv = httptest.NewServer(mux)
++	t.Cleanup(f.srv.Close)
++	return f
++}
++
++// AuthorizeURL, TokenURL and UserinfoURL are the endpoints to configure for
++// apikit's `github` provider.
++func (f *FakeOAuth) AuthorizeURL() string { return f.srv.URL + "/authorize" }
++func (f *FakeOAuth) TokenURL() string     { return f.srv.URL + "/token" }
++func (f *FakeOAuth) UserinfoURL() string  { return f.srv.URL + "/user" }
++
++// Code returns a fresh authorization code for the person with this login and
++// email. The same login always carries the same provider id, so signing in
++// again with it is the same apikit user.
++func (f *FakeOAuth) Code(login, email string) string {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	id, ok := f.ids[login]
++	if !ok {
++		id = int64(1000 + len(f.ids))
++		f.ids[login] = id
++	}
++	f.next++
++	code := fmt.Sprintf("code-%d", f.next)
++	f.identities[code] = identity{Login: login, Email: email, ID: id}
++	return code
++}
++
++func (f *FakeOAuth) token(w http.ResponseWriter, r *http.Request) {
++	if err := r.ParseForm(); err != nil {
++		http.Error(w, err.Error(), http.StatusBadRequest)
++		return
++	}
++	code := r.PostForm.Get("code")
++	f.mu.Lock()
++	_, ok := f.identities[code]
++	f.mu.Unlock()
++	w.Header().Set("Content-Type", "application/json")
++	if !ok {
++		_ = json.NewEncoder(w).Encode(map[string]string{"error": "bad_verification_code"})
++		return
++	}
++	_ = json.NewEncoder(w).Encode(map[string]string{"access_token": code, "token_type": "bearer"})
++}
++
++func (f *FakeOAuth) user(w http.ResponseWriter, r *http.Request) {
++	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
++	f.mu.Lock()
++	who, ok := f.identities[token]
++	f.mu.Unlock()
++	if !ok {
++		http.Error(w, "unauthorized", http.StatusUnauthorized)
++		return
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(map[string]any{"login": who.Login, "email": who.Email, "id": who.ID})
++}
