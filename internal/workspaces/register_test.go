@@ -51,7 +51,7 @@ func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
 		{"github", func(t *testing.T) registration {
 			b, _ := githubBody(t, f.github, "web-github")
 			return registration{b, f.github.Token(), f.github.CloneURL("acme/web-github"), f.github.URL(),
-				"people with admin rights can bypass it", outpostChecks, basic("x-access-token", f.github.Token())}
+				"people with admin rights can bypass it", []string{}, basic("x-access-token", f.github.Token())}
 		}},
 		{"git without a credential", func(t *testing.T) registration {
 			b, _, srv := gitBody(t, "web-git")

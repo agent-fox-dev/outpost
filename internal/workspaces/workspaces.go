@@ -69,6 +69,8 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("", h.write(h.register))
 	g.GET("", h.read(h.list))
 	g.GET("/:ref", h.read(h.get))
+	g.POST("/:ref/recheck", h.write(h.recheck))
+	g.GET("/:ref/issues", h.read(h.issues))
 	g.POST("/:ref/protected", h.write(h.protect))
 	g.DELETE("/:ref/protected", h.write(h.unprotect))
 }
@@ -255,7 +257,7 @@ func (h *Handlers) view(ctx context.Context, q querier, w *workspace) (View, err
 		DefaultBranch: w.DefaultBranch, HealthCommand: w.HealthCommand, HealthTimeoutS: w.HealthTimeoutS,
 		Image: w.Image, State: w.State, StateReason: w.StateReason, Guarantee: hb.Guarantee(),
 		ItemsAllowed: w.ItemsAllowed, ItemsReason: w.ItemsReason, WeakPolicy: w.WeakPolicy,
-		RequiredChecks: requiredChecks(w.Hub), Capabilities: hb.Capabilities(),
+		RequiredChecks: requiredChecks(w), Capabilities: hb.Capabilities(),
 		ProtectedPaths: paths, Models: w.Models, Paused: w.Paused, Warnings: []string{},
 	}
 	if len(v.ProtectedPaths) == 0 {
@@ -264,11 +266,17 @@ func (h *Handlers) view(ctx context.Context, q querier, w *workspace) (View, err
 	return v, nil
 }
 
-// requiredChecks are the checks the landing policy of a hub of the kind
-// must require: Outpost's three on Parley and GitHub, none on plain Git,
-// whose policy is Outpost's own.
-func requiredChecks(kind string) []string {
-	if kind == hub.KindGit {
+// requiredChecks are the checks the landing policy of the workspace's hub
+// is asked to require: Outpost's three on Parley, whose policy must
+// require them; on GitHub the three while the branch protection lacks
+// them, as the last policy check found, and none once it requires them;
+// none on plain Git, whose policy is Outpost's own. A GitHub workspace's
+// protection requires them when its work items are allowed without an
+// accepted weak policy, which gives a reason.
+func requiredChecks(w *workspace) []string {
+	switch {
+	case w.Hub == hub.KindGit,
+		w.Hub == hub.KindGitHub && w.ItemsAllowed && w.ItemsReason == "":
 		return []string{}
 	}
 	return slices.Clone(hub.Checks)

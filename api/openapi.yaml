@@ -531,6 +531,78 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /workspaces/{ref}/recheck:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceRef"
+    post:
+      operationId: recheckWorkspace
+      summary: Run a workspace's four checks again and store its state
+      description: |
+        Admins only; a personal access token needs `workspaces:admin`. The
+        checks run on the stored workspace with its credential, in order,
+        and the policy is never adopted. A failing `reachable`,
+        `default_branch` or `health` check sets the state red, a failing
+        policy check on Parley held, each with the check's message "check
+        <name> failed: <reason>" as state_reason; otherwise the state is
+        green with an empty reason. On GitHub items_allowed, items_reason
+        and required_checks are decided again from the branch protection,
+        and a weak policy an Admin accepted stays accepted and keeps work
+        items allowed; a GitHub workspace is never held. The hub's own
+        rules the policy check read are stored. A hub that does not answer
+        within 10 seconds answers 503 "hub <name> unreachable: <reason>", a
+        container engine that does not answer 503 "container engine
+        unreachable: <reason>", and the stored state is left as it was.
+      responses:
+        "200":
+          description: The workspace with its new state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /workspaces/{ref}/issues:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceRef"
+    get:
+      operationId: listWorkspaceIssues
+      summary: The open issues of a workspace's hub, ordered by number
+      description: |
+        Open to members; a personal access token needs `team:read`. Every
+        page of the hub's open issues is read and pull requests are left
+        out; url is the issue's web page. A hub without issues (plain Git)
+        answers 409 "capability issues unavailable: <reason>" without
+        being called; a hub that does not answer within 10 seconds 503
+        "hub <name> unreachable: <reason>", one that answers an error 502
+        "hub answered <status>: <message>".
+      responses:
+        "200":
+          description: The open issues
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issues]
+                properties:
+                  issues:
+                    type: array
+                    items:
+                      type: object
+                      required: [number, title, url]
+                      properties:
+                        number: { type: integer }
+                        title: { type: string }
+                        url: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
   /me/accounts:
     post:
       operationId: connectAccount
@@ -1744,7 +1816,12 @@ components:
         weak_policy: { type: boolean }
         required_checks:
           type: array
-          description: The checks the hub's policy must require; empty for git.
+          description: |
+            The checks the hub's policy is asked to require: outpost-gate,
+            outpost-review and outpost-release on parley; on github the
+            three while the branch protection lacks them, as the last
+            policy check found, and empty once it requires them; empty for
+            git.
           items: { type: string }
         capabilities:
           type: object

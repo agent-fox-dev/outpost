@@ -178,8 +178,13 @@ func TestWeakPolicy_GitHub(t *testing.T) {
 				t.Errorf("items_allowed %v, weak_policy %v, items_reason %q, want %v, %v, %q",
 					v["items_allowed"], v["weak_policy"], v["items_reason"], tc.allowed, tc.weak, tc.reason)
 			}
-			if got := strs(t, v["required_checks"]); !slices.Equal(got, outpostChecks) {
-				t.Errorf("required_checks %v, want %v", got, outpostChecks)
+			// The checks stay required while the protection lacks them.
+			required := outpostChecks
+			if tc.allowed && !tc.weak {
+				required = []string{}
+			}
+			if got := strs(t, v["required_checks"]); !slices.Equal(got, required) {
+				t.Errorf("required_checks %v, want %v", got, required)
 			}
 			id := v["id"].(string)
 			err := workspaces.AllowItems(context.Background(), f.s.DB().SqlDB, id)
