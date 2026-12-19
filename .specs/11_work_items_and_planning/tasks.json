@@ -1,0 +1,194 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "11",
+  "spec_name": "work_items_and_planning",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "03",
+      "reason": "resolves the owner's agent account"
+    },
+    {
+      "spec": "04",
+      "reason": "workspaces, protected paths, hubs and issues"
+    },
+    {
+      "spec": "05",
+      "reason": "the engine, the agent driver and the fake agent"
+    },
+    {
+      "spec": "06",
+      "reason": "item events and MCP tools"
+    },
+    {
+      "spec": "08",
+      "reason": "the plan and session_failed decisions"
+    },
+    {
+      "spec": "10",
+      "reason": "notes on items"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Store items and their states",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/items_test.go and state_test.go and confirm they fail",
+        "Add the tables outpost_items (number INTEGER PRIMARY KEY, workspace_id, kind, title, text, state, hold, owner_id, package JSON, package_number, branch, fork_url, plan_approval, issue JSON, source_task, parent, mode (full), failed_step, step_due (planner|reviewer|revision|activation or empty), waits_noticed, review_round, change JSON, findings_count, created_at, updated_at), outpost_item_notices (id, item_number, text, created_at), outpost_item_thread (id INTEGER PRIMARY KEY AUTOINCREMENT, item_number, type notice|note, ref_id), outpost_item_sessions (id, item_number, step planner|reviewer|activation, state running|ended|failed, container_id, result JSON, started_at, ended_at; later packages add steps) and outpost_item_transcript (id, session_id, type, data JSON, created_at) to internal/store/schema.go; add spec_root, spec_version, spec_supported and spec_problem to outpost_workspaces through store.AddColumn (filled by task 2's probe)",
+        "Create package internal/items with items.Next(state, hold, event string) (newState, newHold string, err error) as REQ-1.4's table gives it, items.Move(ctx, tx, n int64, event string) error, the one function that writes an item's state and hold (applying Next, publishing item.state, then calling every function registered with items.OnState(fn(ctx, n int64, from, to, event string)), which keeps a list of subscribers), type items.Step string with StepPlanner, StepReviewer, StepRevision and StepActivation, items.Due(it Item) (step Step, ok bool) returning the item's step_due when its hold is null, its state allows the step and no session of it runs (each handler writes step_due: create or plan -> planner, a valid package -> reviewer, an objection -> revision, approve -> activation, an open decision -> empty; later packages add theirs), items.HeldNumbers(ctx, q, workspaceID string) ([]int, error), and Handlers{DB, Vault, Engine, OpenHub, Options}; POST and GET /items, GET /items/:n (GET routes under the scope items:read, the others items:write), PATCH /items/:n {owner} for an Admin, POST /items/:n/pause, /resume, /abandon and /notes (internal/notes with subject item), GET /items/:n/thread reading outpost_item_thread in id order; PATCH /items/:n accepts mode full only (400 \"items run in full mode\"); abandon clears the hold; at server start items.RecoverAtStart marks running outpost_item_sessions rows failed and removes their containers, leaving step_due as it was so the loop starts the step again",
+        "Publish item.created and item.state through events.Publish in the change's transaction, and register the visibility of \"item.\" events for every member",
+        "Add Options.ItemTick (5 s) and the item loop s.Items().RunOnce(ctx), which starts the next session of each item whose hold is null and whose step is due; on abandon stop the item's running session and cancel its open requests and decisions through a new asks.CancelForItem(ctx, tx, itemRef) (no handler runs); read OUTPOST_ITEM_TICK in cmd/outpost/engine_local.go's testOptions",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/items/items.go",
+        "internal/items/state.go",
+        "internal/items/loop.go",
+        "internal/items/items_test.go",
+        "internal/items/state_test.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "api/openapi.yaml",
+        "internal/asks/requests.go",
+        "cmd/outpost/engine_local.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Run item sessions and check the spec version",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/specversion_test.go and confirm they fail",
+        "Create package internal/specver with Parse(out string) (Version, error), reading only the first line, and Supported(Version) bool for >= 1.6.3 and < 2.0, imported by internal/workspaces and internal/items",
+        "Extend the workspace registration and recheck of package 04 with a spec probe after the health check: a one-shot container of the workspace image on a volume of its own, started with Start and driven by Exec (so enginetest.Local's PathDirs apply), cloning the default branch at depth 1 and running `test -d .specs` and `speca --version` (exit 127 meaning not found), its volume removed at the end, stored on the workspace as spec_root, spec_version and spec_problem, and shown in the workspace view as spec {root, version, supported, problem}",
+        "Add items.Session: EnsureVolume outpost-item-<n>, Start a container of the workspace image, fetch and check out the item's branch with the hub's CloneEnv (cloning into /outpost/repo the first time), run every exec with HOME /outpost/home, run `speca --version` and refuse as REQ-3.3 says (a planner session through the event refused to new; a reviewer, revision or activation session leaving the item planning with step_due empty and a session_failed decision; the problem recorded on the item and the workspace), StartSession first checking that the item's state allows the step, write the files the prompt names under /outpost/home/.outpost, run one turn of the claude-code driver with the owner's account (accounts.Resolve), the workspace's role model when its provider is absent or anthropic, else, or with no role model, no --model at all (the claude driver omits --model for an empty model), with the notice of REQ-4.2 for another provider and the agent's mode full, record its events in outpost_item_sessions and outpost_item_transcript, Close it after its result and remove the container; s.Items().StartSession(ctx, n, step) is the one entry that starts a session, used by the loop and the routes; after the agent ends Outpost itself pushes item-<n>'s local head with the hub's CloneEnv in its own exec (the agent's execs never get the credential), then fetches; a session's end handler does nothing when the item was abandoned meanwhile",
+        "Extend agenttest with a fake speca (`--version` printing the version file beside its executable that the handle's SetSpecaVersion writes, `<NN> --validate` answering speca's envelope {ok, result: {valid, validation: {errors: [{check}]}}} with the rules listed in $HOME/.fake-validate, `<NN> --status active` rewriting prd.md's status and intent_hash, requirements.json and spec.md and writing progress.json as the real speca does, `<NN>` reporting the status) and RemoveSpeca() (a stub exiting 127 'speca: not found'), an embedded valid package under internal/agent/agenttest/testdata/package and the fake planner (prompt starting /af-spec, $HOME/.fake-afspec, dirty: true) and reviewer (first line 'Review the specification package', $HOME/.fake-review entries {verdict, findings} or {raw}) modes of the fake agent; add a realspec-tagged test running the real speca --version through specver.Parse when it is installed (internal/specver/specver_realspec_test.go); the fake agent appends every prompt to $HOME/.fake-prompts, and without a script the fake planner writes the embedded package and the fake reviewer agrees"
+      ],
+      "touches": [
+        "internal/items/session.go",
+        "internal/items/specversion_test.go",
+        "internal/workspaces/checks.go",
+        "internal/workspaces/workspaces.go",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "internal/agent/agenttest/fakespeca/main.go",
+        "internal/agent/agenttest/agenttest.go",
+        "internal/store/schema.go",
+        "internal/specver/specver.go",
+        "internal/specver/specver_test.go",
+        "internal/agent/agenttest/testdata/package/prd.md",
+        "internal/agent/agenttest/testdata/package/requirements.json",
+        "internal/agent/agenttest/testdata/package/tasks.json",
+        "internal/agent/claude.go",
+        "internal/specver/specver_realspec_test.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Plan an item",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/numbers_test.go and planning_test.go and confirm they fail",
+        "Add items.ParsePrefixes(lsTree string) []int (the numeric prefixes of NN_name entries) and items.NextNumber(branch, archive []int, held []int) string and the reservation under a per-workspace mutex, listing prefixes with `git ls-tree --name-only origin/<default> .specs/ .specs/archive/` in the session's container",
+        "Add POST /items/:n/plan (202; 409 with the workspace's spec_problem when spec_supported is false): resolve the owner's account first (409), and start the planner session, whose container clones the default branch, creates item-<n> and pushes it before the agent runs (on Parley into the fork <slug>--i<n> made through Hub.CreateFork); the planner's prompt being that of REQ-4.2 followed by pending notes; the loop finding no account for the owner leaves the item planning, starts nothing and adds the notice \"planning waits: connect an account for claude-code\" once (waits_noticed, cleared when a session starts)",
+        "On the planner's end read the result file, fetch the branch, add a fresh worktree of the fetched head at /outpost/check and run `speca <NN> --validate` there; on a valid package record it and queue the reviewer; else create the session_failed decision through decisions.Create with the reason of REQ-4.4, recording the failed step (planner, reviewer or activation) on the item",
+        "Register with decisions.OnAnswer(\"session_failed\", …) the answers of REQ-4.5 for items (retry of the failed step, abandon, take_over naming the branch's clone URL without credentials) and add POST /items/:n/give-back, which fetches the pushed head and reviews a valid package there, else plans again; let fakeparley and fakegithub accept pushes (git http-backend with http.receivepack) only with the hub's credentials",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/items/numbers.go",
+        "internal/items/planning.go",
+        "internal/items/numbers_test.go",
+        "internal/items/planning_test.go",
+        "internal/hub/hub.go",
+        "api/openapi.yaml",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Review the plan and decide it",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/review_test.go and confirm they fail",
+        "Run the reviewer session with a fresh claude-code session on the reviewer model, its prompt's first line 'Review the specification package', naming the item text file and the package directory and asking for the JSON verdict; parse with items.ParseVerdict(text string) (Verdict{Verdict string; Findings []Finding}, error) the first JSON object of its result text, retrying once",
+        "On object in round 1 or 2 write /outpost/home/.outpost/findings-<k>.json, k the item's findings_count column plus one (a per-item counter that every findings file of the item advances) (af-spec-findings.v1 shape, ids R<round>-<i>, a finding's criterion kept and its task dropped when both are given) and run the revision prompt of REQ-5.2; on agree, or object in round 3, create the plan decision, or with plan_approval false and agree activate at once",
+        "Build the plan decision's body from the package's tasks.json touches, the workspace's protected_paths matched with path.Match semantics extended by ** and the draft change, opened once at the first plan decision and stored on the item as the column change JSON {number, url, node_id, draft} (node_id from GitHub's pull request answer, empty on Parley) for later ones: add Hub.OpenDraftChange(ctx, DraftChange{SourceWorkspace, Branch, Base, Title, Body}) (Change{Number int; URL, NodeID string}, error) for parley (POST .../changes with draft true) and github (POST /repos/{o}/{r}/pulls with draft true), git returning the capability error; extend fakeparley and fakegithub",
+        "Register with decisions.OnAnswer(\"plan\", …): approve runs, in a new one-shot session container of step activation that checks the spec version first, `speca <NN> --status active`, commits every change under the package's directory ('git add -A .specs/<NN_name>') as 'chore: activate package <NN_name>' as outpost and pushes, then sets ready; revise resets review_round to 0 and runs a revision with [{id P<k>, k the findings file's number, source person, text: the comment, or 'The owner asked for a revision without a comment.'}]; abandon abandons; the plan decision's title is cut to 200 characters, ending in '…'"
+      ],
+      "touches": [
+        "internal/items/review.go",
+        "internal/items/decide.go",
+        "internal/items/review_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/hub/gitrepo.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Import issues, packages and tasks, and split",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/sources_test.go and confirm they fail",
+        "Add Hub.Issue(ctx, number int) (Issue{Number, Title, Body, State, URL}, error) and hub.ErrIssueNotFound for parley (GET .../issues/{n}) and github (GET /repos/{o}/{r}/issues/{n}), and accept issue in POST /items (an empty body giving the text 'Imported from issue <n>: <title>', a title over 200 characters cut to 199 and '…')",
+        "Accept package in POST /items: run a probe container cloning the default branch and `speca <NN>`, answering 404 or 409 as REQ-2.2 says, and create the item ready",
+        "Add POST /tasks/:n/promote in internal/items/promote.go (internal/items imports internal/tasks, never the reverse), mounted on the tasks group, under the scopes tasks:read and items:write, for the task's owner through tasks.Role (a Driver or Watcher answered 403 \"only the owner can change this\"), building the text from outpost_transcript's user and agent text events",
+        "On a planner's first written result create one item per remaining scope with parent and the notice"
+      ],
+      "touches": [
+        "internal/items/sources.go",
+        "internal/items/sources_test.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "api/openapi.yaml",
+        "internal/items/promote.go",
+        "internal/hub/hub.go",
+        "internal/hub/gitrepo.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI commands and MCP tools",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/items_test.go and confirm they fail",
+        "Add outpost items create (--kind, --title, --text-file or --issue or --package, --no-plan, --no-plan-approval), list (--state, --workspace, --mine), show, plan, pause, resume, abandon, reassign, note, thread, give-back outpost items import WORKSPACE ISSUE (--kind, sending {issue}) and outpost tasks promote through the call helper of internal/cli/team.go",
+        "Register create_item (scope items:write), list_items and get_item (items:read) with mcp.MustRegister from init, with the schemas REQ-6.3 gives"
+      ],
+      "touches": [
+        "internal/cli/items.go",
+        "internal/cli/items_test.go",
+        "internal/cli/tasks.go",
+        "internal/items/mcp.go",
+        "internal/mcp/mcp_test.go",
+        "cmd/outpost/e2e_test.go",
+        "internal/cli/root.go"
+      ]
+    }
+  ]
+}
