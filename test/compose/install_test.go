@@ -22,7 +22,8 @@ import (
 
 var adminToken = regexp.MustCompile(`ak_admin_[0-9a-f]{64}`)
 
-// checkout is the repository root, which holds compose.yaml and the Dockerfile.
+// checkout is the repository root, which holds compose.yaml and the
+// Containerfile.
 func checkout(t *testing.T) string {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
@@ -30,14 +31,17 @@ func checkout(t *testing.T) string {
 }
 
 type composeService struct {
-	Build       any               `yaml:"build"`
+	Build struct {
+		Context    string `yaml:"context"`
+		Dockerfile string `yaml:"dockerfile"`
+	} `yaml:"build"`
 	Ports       []string          `yaml:"ports"`
 	Volumes     []string          `yaml:"volumes"`
 	Environment map[string]string `yaml:"environment"`
 	Restart     string            `yaml:"restart"`
 }
 
-// image is what the Dockerfile's final stage runs: its environment and its
+// image is what the Containerfile's final stage runs: its environment and its
 // command line.
 type image struct {
 	env  map[string]string
@@ -50,10 +54,10 @@ var (
 	composeVar = regexp.MustCompile(`\$\{([A-Z0-9_]+)(?::-([^}]*))?\}`)
 )
 
-func readImage(t *testing.T, dockerfile []byte) image {
+func readImage(t *testing.T, containerfile []byte) image {
 	t.Helper()
 	img := image{env: map[string]string{}}
-	for _, m := range envLine.FindAllSubmatch(dockerfile, -1) {
+	for _, m := range envLine.FindAllSubmatch(containerfile, -1) {
 		for _, kv := range strings.Fields(string(m[1])) {
 			if k, v, ok := strings.Cut(kv, "="); ok {
 				img.env[k] = v
@@ -61,10 +65,10 @@ func readImage(t *testing.T, dockerfile []byte) image {
 		}
 	}
 	var entrypoint, cmd []string
-	for _, m := range execLine.FindAllSubmatch(dockerfile, -1) {
+	for _, m := range execLine.FindAllSubmatch(containerfile, -1) {
 		var argv []string
 		if err := json.Unmarshal(m[2], &argv); err != nil {
-			t.Fatalf("the Dockerfile's %s is not an exec form: %v", m[1], err)
+			t.Fatalf("the Containerfile's %s is not an exec form: %v", m[1], err)
 		}
 		if string(m[1]) == "ENTRYPOINT" {
 			entrypoint = argv
@@ -180,7 +184,7 @@ func status(t *testing.T, url, token string) int {
 }
 
 // TestComposeFile_DeclaresTheInstall checks the compose install without
-// Docker: compose.yaml builds the image from the Dockerfile, mounts the named
+// Podman: compose.yaml builds the image from the Containerfile, mounts the named
 // volume on /data, publishes 8080, passes the bootstrap variables and
 // restarts unless stopped; and the image's own command line, run with the
 // image's environment and the service's, bootstraps the team once, printing
@@ -202,8 +206,8 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
 	if !ok {
 		t.Fatal("compose.yaml has no outpost service")
 	}
-	if svc.Build == nil {
-		t.Error("the outpost service is not built from the checkout")
+	if svc.Build.Context != "." || svc.Build.Dockerfile != "Containerfile" {
+		t.Errorf("the outpost service is built from %+v, want the checkout's Containerfile", svc.Build)
 	}
 	if !slices.ContainsFunc(svc.Ports, func(p string) bool { return strings.HasSuffix(p, "8080:8080") }) {
 		t.Errorf("ports %v do not publish 8080", svc.Ports)
@@ -218,7 +222,7 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
 		t.Errorf("restart %q, want unless-stopped", svc.Restart)
 	}
 
-	dockerfile, err := os.ReadFile(filepath.Join(root, "Dockerfile"))
+	containerfile, err := os.ReadFile(filepath.Join(root, "Containerfile"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,11 +231,11 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
 		regexp.MustCompile(`(?m)^USER [^r0\s]\S*`),
 		regexp.MustCompile(`(?m)^EXPOSE 8080`),
 	} {
-		if !want.Match(dockerfile) {
-			t.Errorf("the Dockerfile does not match %s", want)
+		if !want.Match(containerfile) {
+			t.Errorf("the Containerfile does not match %s", want)
 		}
 	}
-	img := readImage(t, dockerfile)
+	img := readImage(t, containerfile)
 	if img.env["XDG_CONFIG_HOME"] != "/data/config" || img.env["XDG_DATA_HOME"] != "/data/data" {
 		t.Fatalf("the image's XDG directories are %q and %q, want /data/config and /data/data", img.env["XDG_CONFIG_HOME"], img.env["XDG_DATA_HOME"])
 	}

@@ -1,13 +1,14 @@
+# Built with Podman (podman build, or podman compose up --build).
 # Builds the outpost binary and runs `outpost serve` as a non-root user,
 # with its configuration and data under /data (a volume).
-FROM golang:1.27 AS build
+FROM docker.io/library/golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/outpost ./cmd/outpost
 
-FROM alpine:3.21
+FROM docker.io/library/alpine:3.21
 RUN addgroup -S outpost && adduser -S -G outpost -H -h /data outpost \
     && mkdir -p /data/config /data/data \
     && chown -R outpost:outpost /data
