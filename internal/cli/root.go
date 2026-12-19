@@ -13,5 +13,7 @@ func NewRootCommand() *cobra.Command {
 	root.Use = "outpost"
 	root.Short = "Outpost server and CLI"
 	root.Long = "outpost runs the Outpost server (outpost serve) and is the CLI for its API."
+	root.AddCommand(apikit.LoginCmd(), apikit.UserCmd(), apikit.KeysCmd(), apikit.TokensCmd())
+	root.AddCommand(newTeamCmd(), newInvitesCmd())
 	return root
 }

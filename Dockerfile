@@ -1,0 +1,22 @@
+# Builds the outpost binary and runs `outpost serve` as a non-root user,
+# with its configuration and data under /data (a volume).
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/outpost ./cmd/outpost
+
+FROM alpine:3.21
+RUN addgroup -S outpost && adduser -S -G outpost -H -h /data outpost \
+    && mkdir -p /data/config /data/data \
+    && chown -R outpost:outpost /data
+COPY --from=build /out/outpost /usr/local/bin/outpost
+# apikit reads /data/config/config.toml when it exists (defaults otherwise:
+# port 8080 on every interface) and keeps its database in /data/data.
+ENV XDG_CONFIG_HOME=/data/config XDG_DATA_HOME=/data/data
+USER outpost
+VOLUME /data
+EXPOSE 8080
+ENTRYPOINT ["outpost"]
+CMD ["serve"]

@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "server_team_and_sign_in",
   "schema_version": 3,
-  "updated_at": "2026-12-19T13:18:31Z",
+  "updated_at": "2026-12-19T13:23:04Z",
   "activation": {
     "profile": "full",
     "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
@@ -952,7 +952,139 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-19T13:21:32Z",
+                "tree": "a53198124a98afb9ee13bff94cc8eb821b601e9e",
+                "commit": "8e0d231a26431f87362fc27ae51eb0805030b71c",
+                "patch": "7bdec2bd90f5425385a5c7d855e1c00bde0a23231d24dbfe8af840e8e255057d"
+              },
+              "passed": {
+                "at": "2026-12-19T13:23:03Z",
+                "tree": "25ec8282691e9aa6f3add0adaf48e8e8d00b208d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/team_test.go",
+              "red": "75deb04ddd7081ff15a9e66b58b91f204fd20e22c80304aa456e4c7bb1a7094a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestCommands_ReportAPIErrors",
+              "failed": {
+                "at": "2026-12-19T13:21:32Z",
+                "tree": "a53198124a98afb9ee13bff94cc8eb821b601e9e",
+                "commit": "8e0d231a26431f87362fc27ae51eb0805030b71c",
+                "patch": "7bdec2bd90f5425385a5c7d855e1c00bde0a23231d24dbfe8af840e8e255057d"
+              },
+              "passed": {
+                "at": "2026-12-19T13:23:03Z",
+                "tree": "25ec8282691e9aa6f3add0adaf48e8e8d00b208d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/team_test.go",
+              "red": "75deb04ddd7081ff15a9e66b58b91f204fd20e22c80304aa456e4c7bb1a7094a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestCommands_UnreachableServer",
+              "failed": {
+                "at": "2026-12-19T13:21:32Z",
+                "tree": "a53198124a98afb9ee13bff94cc8eb821b601e9e",
+                "commit": "8e0d231a26431f87362fc27ae51eb0805030b71c",
+                "patch": "7bdec2bd90f5425385a5c7d855e1c00bde0a23231d24dbfe8af840e8e255057d"
+              },
+              "passed": {
+                "at": "2026-12-19T13:23:03Z",
+                "tree": "25ec8282691e9aa6f3add0adaf48e8e8d00b208d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/team_test.go",
+              "red": "75deb04ddd7081ff15a9e66b58b91f204fd20e22c80304aa456e4c7bb1a7094a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./test/compose:TestComposeFile_DeclaresTheInstall",
+              "failed": {
+                "at": "2026-12-19T13:21:32Z",
+                "tree": "a53198124a98afb9ee13bff94cc8eb821b601e9e",
+                "commit": "8e0d231a26431f87362fc27ae51eb0805030b71c",
+                "patch": "7bdec2bd90f5425385a5c7d855e1c00bde0a23231d24dbfe8af840e8e255057d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "test/compose/install_test.go",
+              "red": "42674a45f4994f0fc7ff14f30dcc65153f3977530d94e8e50d5898629a44def7"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": ".dockerignore",
+          "absent": true
+        },
+        {
+          "path": "Dockerfile",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/main.go",
+          "sha256": "3418b16f0c30a10105794cc7425c5f3911c64be8434832147380a5eb22630cab"
+        },
+        {
+          "path": "compose.yaml",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "60966937810e866162d4149d38aff83ee5e8e47aaadea7e9bffbbc1ad5436de4"
+        },
+        {
+          "path": "internal/cli/team.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/team_test.go",
+          "sha256": "75deb04ddd7081ff15a9e66b58b91f204fd20e22c80304aa456e4c7bb1a7094a"
+        },
+        {
+          "path": "test/compose/compose_test.go",
+          "sha256": "1c17aea000a3dc41d3a72f4cd169206ae23d2957e04e7da0fed8b1d0d5d4602c"
+        }
+      ]
     },
     {
       "id": 7,
