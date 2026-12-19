@@ -1,0 +1,196 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "10",
+  "spec_name": "sharing_driving_and_take_over",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "03",
+      "reason": "resolves the Driver's account"
+    },
+    {
+      "spec": "05",
+      "reason": "extends tasks, messages and the runner"
+    },
+    {
+      "spec": "06",
+      "reason": "shows task events to everyone with a role"
+    },
+    {
+      "spec": "07",
+      "reason": "opens previews and the terminal to Watchers and Drivers, and stops the session as sleep does"
+    },
+    {
+      "spec": "08",
+      "reason": "lets Drivers answer requests and decisions, and adds mentions to the inbox and notifications"
+    },
+    {
+      "spec": "09",
+      "reason": "keeps mode and access changes the owner's"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Grant access and check roles on every task route",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/access_test.go and confirm they fail",
+        "Add the tables outpost_task_access (task_number, general) and outpost_task_grants (task_number, user_id, role) to internal/store/schema.go",
+        "Add tasks.Role(ctx, q tasks.Querier, n int64, userID string) (Role, error), Role an ordered int type RoleNone < RoleWatcher < RoleDriver < RoleOwner with String(), tasks.Querier the QueryRowContext and QueryContext of *sql.DB and *sql.Tx, and replace the owner-only check of every task route with the route's level as REQ-1.3's table gives it (a Driver deleting only their own messages), answering 404 \"task not found\", 403 \"only a driver can do this\" or 403 \"only the owner can change this\"; reading routes take the scope tasks:read and the others tasks:drive; a session token is refused with 403 \"a session cannot do this\" on every route this package adds other than GET",
+        "Add GET /tasks/:n/access for every role, PUT /tasks/:n/access and PUT and DELETE /tasks/:n/grants/:user (by id or username) for the owner, and ?shared=true on GET /tasks with the caller's role in each entry",
+        "Register a visibility function for \"task.\" events through events.RegisterVisibility and add events.SetTaskAccess(fn func(ctx, userID string, n int64) bool), used by 06's ?task check and by the visibility of each task event as it is sent, and register tasks.Role through it, so internal/events does not import internal/tasks, visible to every member with a role; through 07's events.OnTaskStream hold the task only for the owner's and Drivers' streams; and record a client action (package 07) only for requests of the owner and Drivers",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/access.go",
+        "internal/tasks/access_test.go",
+        "internal/tasks/tasks.go",
+        "internal/tasks/messages.go",
+        "internal/tasks/archive.go",
+        "internal/tasks/preview.go",
+        "internal/tasks/terminal.go",
+        "internal/events/visibility.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "internal/events/stream.go",
+        "internal/tasks/transcript.go",
+        "internal/tasks/services.go",
+        "internal/tasks/scripts.go",
+        "internal/tasks/checkins.go",
+        "internal/tasks/ciwait.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Drive on the Driver's account, stop, and answer for the owner",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/drive_test.go and confirm they fail",
+        "Resolve the account of a turn from the member who sent the message or comment that starts it (outpost_messages.source message or comment; 08's answer routes now send with the reason \"an answer\", stored as source answer), with accounts.Resolve, answering ErrNoAccount's own message with 409 before storing; notes, answers, the prompt and outpost's messages run on the owner's account; between turns, restart a claude-code agent with --resume when the next turn's account differs; append the turn event {by: {id, username} or null, account: {id, kind, team}} for every turn; codex takes the account per exec through SetCredential(cred), a new method of the Run interface in internal/agent/agent.go called before Turn, which claude's Run implements doing nothing since claude switches by restart",
+        "Cancel a member's queued messages of a task when their role falls below driver",
+        "Add POST /tasks/:n/stop (driver) ending the running turn as an expected stop with the notice and answering 200 once it has ended, within 10 s; queued messages stay until the next message is sent",
+        "Let internal/asks and internal/decisions accept a Driver's answer to the owner's requests and decisions, recording the Driver as answered_by, except an approval (403 \"only the addressee can answer an approval\"), and let a request's to be a member with drive access; GET /decisions/:id answers a Driver of the task for a decision addressed to its owner",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/drive.go",
+        "internal/tasks/drive_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/messages.go",
+        "internal/agent/claude.go",
+        "internal/asks/requests.go",
+        "internal/decisions/decisions.go",
+        "api/openapi.yaml",
+        "internal/agent/codex.go",
+        "internal/agent/agent.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Notes, the diff, comments and the thread",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/notes_test.go, diff_test.go and comments_test.go and confirm they fail",
+        "Create package internal/notes with outpost_notes (id, subject_kind task|item, subject_ref, author_id, text, state pending|delivered, created_at, delivered_at), Add(ctx, tx, Subject, author, text), Pending(ctx, q, Subject) and MarkDelivered(ctx, tx, ids); POST /tasks/:n/notes; a note to an asleep task wakes it with the reason \"a note\"; text lengths count Unicode code points",
+        "At every session start, meaning each start of the agent process for a start, wake, retry, resume, a server restart's relaunch, or the relaunch of an idle task's agent at its next message after a server restart (not the relaunch between turns for another member's account), after resume and the services, deliver the pending notes as the first turn, ahead of the prompt and of every queued message, as one message by outpost, or several when one would pass 100000 bytes, split between notes and each with the header, and mark them delivered",
+        "Add GET /tasks/:n/diff: an exec of git in /outpost/repo (`git fetch origin <base>` with the hub's CloneEnv, merge-base with origin/<base>, `git diff <merge-base>` and `git ls-files --others --exclude-standard`), cut at 1 MiB (truncated only when longer); store a snapshot in outpost_task_diffs whenever a session stops (sleep, hold, archive, failure), a task with no container answering its last snapshot, answered with snapshot_at when the task has no container, and 409 \"no diff yet\" with neither",
+        "Add POST /tasks/:n/comments: resolve the author's account first (409, nothing stored), send the message through tasks.Send with the reason \"a comment\", which 08's mapping (extended here with \"a comment\" -> comment and \"an answer\" -> answer) stores as source comment and only then store outpost_task_comments, and GET /tasks/:n/thread reading outpost_task_thread (id INTEGER PRIMARY KEY AUTOINCREMENT, task_number, type note|comment|mention, ref_id, created_at), one row added with each note, each comment and each mention when it is delivered, in id order",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/notes/notes.go",
+        "internal/tasks/notes.go",
+        "internal/tasks/diff.go",
+        "internal/tasks/comments.go",
+        "internal/tasks/notes_test.go",
+        "internal/tasks/diff_test.go",
+        "internal/tasks/comments_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/sleep.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "internal/tasks/archive.go",
+        "internal/tasks/messages.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Take over and resume",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/takeover_test.go and confirm they fail",
+        "Add the state held and held_by to outpost_tasks; Admit does not count held tasks; tasks.Wake does nothing for a held task and a message to it stays queued; asks.Status becomes asks.Status(state, heldBy string, all []Ask, viewerID string), held taking precedence over every open ask: the holder sees Needs you and others Waiting on <holder's username>; its callers pass held_by",
+        "Add POST /tasks/:n/takeover: refuse as REQ-4.3 says; with no container running, create a short-lived container of the task's image on its volume for the git execs and remove it afterwards; when the tree is dirty build the wip commit off to the side (`git add -A`, `git write-tree`, `git commit-tree` with the caller's username and email as author and committer, then `git reset -q` of the index), and push the resulting head, dirty or clean, with `git push --no-verify <remote URL> <sha>:refs/heads/<branch>` (plain, never forced; a rejection answers 502 \"push failed: <git's message>\" and changes nothing) with the hub's CloneEnv to the task's remote (the fork on Parley), and only after the push succeeds move the branch to the wip commit with `git reset --soft`; take the diff snapshot; stop the session as sleep does; set held",
+        "Make POST /tasks/:n/resume, after fetching, run `git reset --hard <head>` and `git clean -fd`, and answer 202 with the task view; POST /tasks/:n/stop answers 200 with the task view",
+        "Add POST /tasks/:n/resume: set a resume flag and Admit; at that start fetch the branch and `git reset --hard FETCH_HEAD` before resume, append the notice, then deliver notes and queued messages",
+        "Extend internal/testutil/gitrepo so that its HTTP server accepts pushes (http.receivepack), and add gitrepo.RefusePushes(dir string, refuse bool), installing or removing a pre-receive hook that refuses pushes in the bare repository at dir",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/takeover.go",
+        "internal/tasks/takeover_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/limits.go",
+        "internal/asks/status.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "internal/tasks/wake.go",
+        "internal/tasks/messages.go",
+        "internal/testutil/gitrepo/gitrepo.go",
+        "internal/tasks/drive.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Mentions",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/mentions/mentions_test.go and confirm they fail",
+        "Create package internal/mentions, fed by tasks.OnText(fn(ctx, tx, n, authorID, kind message|note|comment, text)), a hook internal/tasks runs once for each message, note and comment a person writes (not for a comment's message nor outpost's); store outpost_task_mentions (the task's history: id, task_number, user_id, by, kind, excerpt of 200 characters around the mention, state delivered|pending_grant|refused, created_at) and, when delivered, outpost_mentions (the inbox entry); register the inbox section mentions with asks.RegisterInboxSection; notify type mention, added to internal/notify's types; DELETE /me/mentions/:id, mounted beside 08's /me/inbox with team.RequireMember, team.RequirePerson and the scope tasks:read, removes the inbox entry only; the notification is titled '<username> mentioned you on task <n>' with the excerpt and the link '/tasks/<n>'; mentions.Register(me *echo.Group) is called from server.build with the /me group, as members.Register takes its group; mentions are found by the pattern of REQ-5.1 and excerpted 100 code points either side with '…' at a cut, one entry per member and text",
+        "For a member with no role, create a request to the owner through asks.CreateRequest with the question \"Grant <username> watch access to task <n>?\" and Source \"mention_grant:<task mention id>\" for its pending_grant history row, and register with asks.RegisterAnswerHandler(\"mention_grant\", …) its answer: yes grants watcher, marks the row delivered, adds the inbox entry, adds the thread row and notifies the member with type mention, no marks it refused; no message goes to the agent",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/mentions/mentions.go",
+        "internal/mentions/mentions_test.go",
+        "internal/tasks/hooks.go",
+        "internal/notify/notify.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI commands",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/share_test.go and confirm they fail",
+        "Add outpost tasks share, grant, ungrant, note, diff, comment (PATH:LINE TEXT), thread, stop, takeover, resume and list --shared through the call helper of internal/cli/team.go; takeover --stop sends stop first, going on when it answers 409 \"no turn is running\"; the plain output lines are those REQ-6.1 gives"
+      ],
+      "touches": [
+        "internal/cli/tasks.go",
+        "internal/cli/share.go",
+        "internal/cli/share_test.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}
