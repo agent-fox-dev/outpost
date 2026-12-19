@@ -1,0 +1,246 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "18",
+  "spec_name": "web_ui_design_system",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make test",
+    "linter": "make lint"
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "sign-in and invites"
+    },
+    {
+      "spec": "05",
+      "reason": "tasks"
+    },
+    {
+      "spec": "06",
+      "reason": "the event stream"
+    },
+    {
+      "spec": "07",
+      "reason": "previews and the terminal"
+    },
+    {
+      "spec": "08",
+      "reason": "the inbox and decisions"
+    },
+    {
+      "spec": "10",
+      "reason": "sharing, diff and comments"
+    },
+    {
+      "spec": "11",
+      "reason": "items"
+    },
+    {
+      "spec": "12",
+      "reason": "versions and checks"
+    },
+    {
+      "spec": "13",
+      "reason": "lands"
+    },
+    {
+      "spec": "15",
+      "reason": "rules and the brief"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "The web app on the design system, served, and sign-in",
+      "criteria": [
+        "REQ-1.1",
+        "REQ-1.2",
+        "REQ-1.3",
+        "REQ-1.4",
+        "REQ-1.5",
+        "REQ-1.6",
+        "REQ-1.8",
+        "REQ-2.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/web_test.go and browser_test.go (package web_test, as servertest imports server, which imports web) and to web/src/design-system.test.ts, design-rules.test.ts and api.test.ts, and confirm they fail",
+        "Create web/ from webui-design-system at commit 56ff781b194d452141641f6f25c73f8298d27331: copy the files REQ-1.4 lists to the same paths under web/ (src/web/... becoming web/src/...), the template's LICENSE as web/LICENSE.design-system, and write web/design-system.lock.json {repo, commit, files: {path: sha256}, icon_paths: the upstream PATHS of Icon.tsx}; leave out the template's server, Cloudflare, Hono, arctic, Google sign-in and demo login; write web/package.json (type module, engines node >=22, scripts build: vite build, test: vitest run, lint: tsc --noEmit && eslint . && prettier --check ., dependencies exactly REQ-1.5's list, devDependencies vite, @vitejs/plugin-react, @tailwindcss/vite, tailwindcss, typescript, vitest, yaml, eslint with the template's config, prettier and @types/react, @types/react-dom, @types/node) and its package-lock.json, web/tsconfig.json from the template's without the Cloudflare types, web/vite.config.ts (plugins react() and tailwindcss(), base '/ui/', the @/ alias to web/src, build.outDir ../internal/web/dist with emptyOutDir), web/index.html (title Outpost, div#root, the module entry src/main.tsx), web/src/main.tsx importing theme.css, styles.css and app.css in that order, web/src/brand.ts (APP_NAME 'Outpost'), Outpost's Mark in Icon.tsx and web/public/favicon.svg",
+        "Write web/src/App.tsx: the public pages /ui/signin, /ui/callback and /ui/invite/:token outside the frame, every other page inside ConfirmProvider and AppShell with SECTIONS Tasks (/ui/tasks), Items (/ui/items), Needs you (/ui/inbox) and Settings (/ui/settings), the Toaster mounted once, a route table matching path patterns to page components (later tasks add their pages; until then each section shows the design system's .blankslate), and the account menu showing the signed-in username with Sign out; write web/src/api.ts (api(method, path, body, query), path relative to /api/v1, the bearer key from localStorage when one is held, ApiError carrying the status and the error envelope's message, on 401 the key removed and navigate('/ui/signin'))",
+        "Write the sign-in page from the template's SignIn.tsx look (.signin, .signin-card, .signin-box, the design system's Button per provider, Alert for errors), setting state and redirect_uri on the provider's authorize_url with URLSearchParams.set, redirect_uri from location.origin; the callback (refusing a missing, different or already used state, and removing it on read), sign-out and invite pages",
+        "Create package internal/web embedding dist/ with go:embed and Register(e *echo.Echo) serving /ui/ with the SPA fallback for paths without an extension, the CSP on every answer, ETag and no-cache, the redirects of / and /join/:token, /ui/invite/:token as its own route serving index.html; call it from server.build; add a middleware beside package 02's redactInviteToken rewriting paths under /join/ and /ui/invite/ to /join/{token} and /ui/invite/{token} before the request is logged",
+        "Create internal/web/webtest with Browser(t, origin) *B and SignIn, Open, Click, Type, WaitText, Eval, Requests (with At), WSFramesSent, Resize, WaitTab and ColorScheme as the shared setup gives them; add servertest.WithOAuthProvider(name, fake) configuring a further github-type provider and servertest.WithSelfExternalURL() (a reserved free port written as port and external_url); make internal/testutil/fakeoauth.go's GET /authorize redirect to redirect_uri with the state and a code for the identity of its new Next(login, email); add github.com/chromedp/chromedp to go.mod",
+        "Add a Makefile with test (go test ./... -count=1, then npm --prefix web test), lint (go vet ./..., npm --prefix web run lint, then ui-check), ui (npm --prefix web run build) and ui-check (REQ-1.8), each npm target first running npm --prefix web ci when web/node_modules is missing; add ignore ./web/node_modules to go.mod and web/node_modules to .gitignore; build and commit internal/web/dist"
+      ],
+      "touches": [
+        "web/package.json",
+        "web/package-lock.json",
+        "web/tsconfig.json",
+        "web/vite.config.ts",
+        "web/eslint.config.js",
+        "web/.prettierrc.json",
+        "web/.prettierignore",
+        "web/components.json",
+        "web/index.html",
+        "web/public/favicon.svg",
+        "web/LICENSE.design-system",
+        "web/design-system.lock.json",
+        "web/src/main.tsx",
+        "web/src/brand.ts",
+        "web/src/App.tsx",
+        "web/src/api.ts",
+        "web/src/app.css",
+        "web/src/theme.css",
+        "web/src/motion.css",
+        "web/src/styles.css",
+        "web/src/components/ui",
+        "web/src/components/AppShell.tsx",
+        "web/src/components/BarChart.tsx",
+        "web/src/components/Icon.tsx",
+        "web/src/confirm.tsx",
+        "web/src/router.tsx",
+        "web/src/lib/utils.ts",
+        "web/src/hooks/use-animate-on-change.ts",
+        "web/src/hooks/use-loaded.ts",
+        "web/src/pages/SignIn.tsx",
+        "web/src/pages/Callback.tsx",
+        "web/src/pages/Invite.tsx",
+        "web/src/design-system.test.ts",
+        "web/src/design-rules.test.ts",
+        "web/src/api.test.ts",
+        "internal/web/web.go",
+        "internal/web/dist",
+        "internal/web/web_test.go",
+        "internal/web/browser_test.go",
+        "internal/web/webtest/webtest.go",
+        "internal/server/server.go",
+        "internal/server/signin.go",
+        "internal/servertest/servertest.go",
+        "internal/testutil/fakeoauth.go",
+        "go.mod",
+        "go.sum",
+        "Makefile",
+        ".gitignore"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "The event stream and the task view",
+      "criteria": [
+        "REQ-2.2",
+        "REQ-2.3",
+        "REQ-3.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write web/src/stream.ts: one fetch of /api/v1/events (no ?task) with the bearer key parsing SSE, subscribe({types, task, item}, handler) filtering in the page and returning an unsubscribe, onGone(reload) per view, Last-Event-ID on reconnect after 1, 2, 4 and then 5 s at most, and 410 handling",
+        "Add servertest.DropStreams() calling package 06's events.CloseStreams() and servertest.RefuseStreams(n) answering the next n stream requests 503 (0 ending a refusal), for tests",
+        "Write the task view (pages/TaskView.tsx: transcript, composer with the design system's Textarea and Button, Stop through useConfirm, notes, sharing, take-over) and add its route to App.tsx"
+      ],
+      "touches": [
+        "web/src/stream.ts",
+        "internal/servertest/servertest.go",
+        "internal/web/browser_test.go",
+        "web/src/pages/Tasks.tsx",
+        "web/src/pages/TaskView.tsx",
+        "web/src/App.tsx",
+        "internal/web/dist"
+      ],
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Item view and lists",
+      "criteria": [
+        "REQ-3.2",
+        "REQ-3.3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the task list (pages/Tasks.tsx, the design system's .list-box) and the item list and view (pages/Items.tsx, Discard through useConfirm: state, thread, versions, lands, and the viewer's open decisions from GET /me/inbox), re-reading versions, lands and the inbox on the item's item.state and notification events, with the filters REQ-3.3 lists, and add their routes to App.tsx"
+      ],
+      "touches": [
+        "web/src/pages/Tasks.tsx",
+        "web/src/pages/Items.tsx",
+        "internal/web/browser_test.go",
+        "web/src/App.tsx",
+        "internal/web/dist"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 4,
+      "title": "The needs-you list",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the inbox page: requests and decisions with their options, comment and record (on requests and decisions), mentions and done entries dismissed, waiting on, each entry a design-system Card with its options as Buttons and the record choice a NativeSelect, a refused answer's message in a destructive Alert"
+      ],
+      "touches": [
+        "web/src/pages/Inbox.tsx",
+        "internal/web/browser_test.go",
+        "web/src/App.tsx",
+        "internal/web/dist"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Diff, previews and terminal",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the diff page (pages/Diff.tsx) parsing the unified patch into files and hunks with new-file line numbers, the line comment box, the previews panel listing every declared service and the terminal with @xterm/xterm and @xterm/addon-fit (npm dependencies, bundled by Vite with xterm's CSS) over the ticket's WebSocket; add to package 07's preview answers the header Content-Security-Policy 'sandbox allow-scripts allow-forms allow-popups' so previews run in an opaque origin"
+      ],
+      "touches": [
+        "web/src/pages/Diff.tsx",
+        "web/src/pages/Terminal.tsx",
+        "internal/web/browser_test.go",
+        "internal/tasks/preview.go",
+        "internal/tasks/preview_test.go",
+        "web/src/App.tsx",
+        "internal/web/dist"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Settings",
+      "criteria": [
+        "REQ-1.7",
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write pages/Settings.tsx as the design system's .sections with .stacked-form fields (Input, NativeSelect, Button), removals and revocations through useConfirm and a toast for each saved change, holding the workspace (models, health command, health timeout, image, protected paths, allowed hosts, pause), team, audit (action, actor, since, until, paging) and account settings pages, showing errors under their fields, each field saved by a request of its own",
+        "Add TestE2E_WebTask and TestE2E_WebDecision to cmd/outpost/e2e_test.go as the paths give them"
+      ],
+      "touches": [
+        "web/src/pages/Settings.tsx",
+        "internal/web/browser_test.go",
+        "cmd/outpost/e2e_test.go",
+        "web/src/App.tsx",
+        "internal/web/dist"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    }
+  ]
+}

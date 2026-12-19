@@ -4,11 +4,13 @@
 
 - **Spec:** `16_web_ui` (id `16`, name `web_ui`)
 - **Title:** Web UI
-- **Status:** active
+- **Status:** superseded
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:32:04Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md
 - **Intent hash:** `76c9e98bb70f97afd477fa069ab3b564737473904c301641f45733f3afaef21d`
+
+> **DEPRECATED:** This specification has been superseded by spec 18. Refer to the replacement specification for current requirements.
 
 
 # Web UI

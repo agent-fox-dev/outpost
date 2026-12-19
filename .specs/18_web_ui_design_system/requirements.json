@@ -1,0 +1,394 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "18",
+  "spec_name": "web_ui_design_system",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Serve the UI, built on the design system, and sign in",
+      "rationale": "People reach the UI on the server they already run, sign in the way the CLI does, and see the look and feel the team's web UIs share.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a browser requests /, /join/<token> or a path under /ui/",
+          "action": "answer the file, index.html for any other path under /ui/ whose last segment has no extension, 404 for a missing file with an extension, a redirect from / to /ui/ and from /join/<token> to /ui/invite/<token>, each UI answer with the header Content-Security-Policy \"default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server; the UI built into internal/web/dist and embedded in internal/web"
+            ],
+            "pseudocode": "in internal/web/web_test.go, TestServe: a table: GET /ui/ -> 200 text/html index.html; GET /ui/assets/<the entry chunk named in index.html> -> 200 text/javascript; GET /ui/assets/<the stylesheet named in index.html> -> 200 text/css; GET /ui/tasks/3 -> 200 index.html; GET /ui/missing.js -> 404; each row asserting the CSP header; GET / -> 302 to /ui/; GET /join/abc -> 302 to /ui/invite/abc; GET /api/v1/... unchanged; the files are served with Cache-Control no-cache and an ETag, and a matching If-None-Match gives 304"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "a person who is not signed in opens the UI and chooses a provider",
+          "action": "list the providers, send the person to the chosen provider's authorize_url with its redirect_uri and state parameters set (replaced, not appended) to <the page's origin>/ui/callback and a state of 16 random bytes from crypto.getRandomValues kept in sessionStorage, and on the callback check the state, POST /api/v1/auth/callback {provider, code, redirect_uri, expires: 30} and keep the API key in localStorage",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestSignIn: servertest's fake OAuth provider (internal/testutil/fakeoauth.go, whose GET /authorize this package makes redirect to redirect_uri with the state it was given and a code for the identity set by its new Next(login, email)) answering a code for A's email; with a second provider gh2 configured (servertest.WithOAuthProvider('gh2', a second FakeOAuth)), open /ui/ signed out -> the sign-in page lists both providers; click it -> the browser reaches the provider's authorize URL with exactly one redirect_uri, <the server's address>/ui/callback, and one state of 32 hex characters, held in sessionStorage and not in localStorage; with crypto.getRandomValues replaced before load by a function filling bytes 0x00..0x0f, the state is '000102030405060708090a0b0c0d0e0f'; a second sign-in with the real function uses another state; the provider redirects back -> webtest's Requests show POST /api/v1/auth/callback with expires 30 and redirect_uri equal to the one sent to the provider, localStorage holds an API key, the page shows the signed-in home with A's username in its header; a callback with another state, a callback in a fresh session with no state stored, and a second use of a state already used (it is removed from sessionStorage when the callback reads it) each show 'sign-in failed: state mismatch', send no POST /auth/callback and store nothing; sign out removes the key and shows the sign-in page"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "a person opens /ui/invite/<token>",
+          "action": "accept the invite through POST /api/v1/invites/{token}/accept once the person is signed in, and show the team and role, or the API's message",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestInvite: an invite created by the Admin; a signed-in non-member C opens /ui/invite/<token> -> the page shows 'You joined <team> as member'; a used invite -> 'invite already used'; signed out, the page signs in first and returns to /ui/invite/<token>; an admin invite shows 'as admin'; the server's request log holds neither /join/<token> nor /ui/invite/<token> with the token (a new middleware rewriting any path under /join/ or /ui/invite/ to /join/{token} or /ui/invite/{token} before the log line, /ui/invite/:token being its own route serving index.html)"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "ubiquitous",
+          "action": "build the UI from the files of webui-design-system (github.com/agent-fox-dev/webui-design-system) at commit 56ff781b194d452141641f6f25c73f8298d27331, copied into web/ unchanged: src/web/theme.css, motion.css and styles.css, components/ui/*, components/AppShell.tsx and BarChart.tsx, confirm.tsx, router.tsx, lib/utils.ts, hooks/use-animate-on-change.ts and use-loaded.ts, components.json and the template's LICENSE; components/Icon.tsx changed only by adding entries to PATHS and by Outpost's Mark",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "web/ with its packages installed (npm ci); vitest run from web/; the design system's files copied into web/src at commit 56ff781b194d452141641f6f25c73f8298d27331 with web/design-system.lock.json recording each one's path and sha256"
+            ],
+            "pseudocode": "in web/src/design-system.test.ts, TestDesignSystemUnchanged (a vitest test): read web/design-system.lock.json {repo, commit, files: {path: sha256}}; assert commit is 56ff781b194d452141641f6f25c73f8298d27331, its files are exactly the list this criterion gives, and each file under web/ hashes to its entry, else the test fails naming the file; parse web/src/components/Icon.tsx with the TypeScript compiler API and assert every key of the lock's recorded upstream PATHS (icon_paths in the lock) is present with the same value; a changed byte in theme.css -> the test fails naming src/theme.css"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "ubiquitous",
+          "action": "show every signed-in page inside the design system's AppShell with the sections Tasks, Items, Needs you and Settings, and build its controls only from the design system's components, shared classes and tokens",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "web/ with its packages installed (npm ci); vitest run from web/; the design system's files copied into web/src at commit 56ff781b194d452141641f6f25c73f8298d27331 with web/design-system.lock.json recording each one's path and sha256"
+            ],
+            "pseudocode": "in web/src/design-rules.test.ts, TestDesignRules (vitest), over every .ts, .tsx and .css file under web/src that the lock does not list (the application's own) with the TypeScript compiler API: no JSX intrinsic element button, input, select, textarea, dialog or table without the class data-table; no style prop; no colour literal (#rgb, #rrggbb, #rrggbbaa, rgb(, rgba(, hsl(, oklch() in a .ts, .tsx or app.css; no import from a package outside web/package.json's dependencies, which are exactly react, react-dom, radix-ui, class-variance-authority, clsx, tailwind-merge, lucide-react, sonner, tw-animate-css, @xterm/xterm and @xterm/addon-fit; and in internal/web/browser_test.go, TestShell: /ui/tasks, /ui/items, /ui/inbox and /ui/settings each show .shell with one .site-header whose .site-nav holds the four tabs in that order, the current one aria-current=page, and the account menu holding A's username"
+          }
+        },
+        {
+          "id": "REQ-1.6",
+          "pattern": "event_driven",
+          "condition": "the browser's preferred colour scheme is light or dark",
+          "action": "show the design system's light or dark theme accordingly, with no switch of its own",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestColorScheme: with ColorScheme('light'), Eval of getComputedStyle(document.body).backgroundColor equals the value of --background in theme.css's light block as the browser computes it; with ColorScheme('dark') it equals the dark block's, and the two differ; no element with the text 'Dark' or 'Theme' or a .dark class exists"
+          }
+        },
+        {
+          "id": "REQ-1.7",
+          "pattern": "event_driven",
+          "condition": "a person starts an action that cannot be undone: stopping a task, removing an agent account, revoking an invite, removing a member or abandoning an item",
+          "action": "ask through the design system's confirmation dialog (useConfirm) naming the action, and send nothing until the person confirms",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestConfirm, a table over {Stop on task 1 -> POST /api/v1/tasks/1/stop; Remove an agent account -> DELETE /api/v1/me/accounts/{id}; Revoke an invite -> DELETE /api/v1/team/invites/{id}; Remove member B -> DELETE /api/v1/team/members/{id}; Discard an item -> POST /api/v1/items/{n}/abandon}: clicking the action shows one element of role alertdialog naming it; Cancel -> webtest's Requests hold no such request; confirming -> exactly one, and a toast (the design system's Toaster) reports the result"
+          }
+        },
+        {
+          "id": "REQ-1.8",
+          "pattern": "ubiquitous",
+          "action": "serve the UI from internal/web/dist, the output of building web/ with Vite, committed so that building and testing the Go code need no Node",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "web/ with its packages installed (npm ci); vitest run from web/; the design system's files copied into web/src at commit 56ff781b194d452141641f6f25c73f8298d27331 with web/design-system.lock.json recording each one's path and sha256"
+            ],
+            "pseudocode": "make ui-check (a new target of the new Makefile) builds web/ with npm --prefix web run build into a temporary directory and compares it byte for byte with internal/web/dist, failing with the first differing path; a page source changed without a rebuild -> it fails naming the changed asset; and go build ./... with web/node_modules absent succeeds, internal/web embedding dist with go:embed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Only the public API",
+      "rationale": "The UI can do nothing another client cannot.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "ubiquitous",
+          "action": "send each call the UI makes through api(method, path, body, query) in web/src/api.ts with the API key as a bearer token when one is held, to a method and path relative to /api/v1 that the OpenAPI document describes",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "web/ with its packages installed (npm ci); vitest run from web/; the design system's files copied into web/src at commit 56ff781b194d452141641f6f25c73f8298d27331 with web/design-system.lock.json recording each one's path and sha256"
+            ],
+            "pseudocode": "in web/src/api.test.ts, TestUICallsOnlyDocumentedOperations (vitest): parse every application file under web/src (those the lock does not list) with the TypeScript compiler API and read api/openapi.yaml with the yaml package; every call of api( must have a literal method and a string or template-literal path relative to /api/v1 without a query (queries go in api's fourth argument), else the test fails naming the file and line; map each ${...} to a parameter; assert every (method, path) matches an operation of api/openapi.yaml; no application file except api.ts and stream.ts refers to fetch, XMLHttpRequest, navigator.sendBeacon, EventSource, a form's action or an import from another origin; no application file refers to globalThis, self, Reflect, Function or eval, and window appears only as window.<name> for a literal name in {location, localStorage, sessionStorage, crypto, addEventListener, removeEventListener, open, history, matchMedia, scrollTo, dispatchEvent}; api appears only as the callee of a call; api.ts exports api and ApiError alone and calls fetch only inside api's body; stream.ts exports subscribe and onGone alone; only pages/Terminal.tsx opens a WebSocket, to the URL POST .../terminal answered; api.ts sends the key only in the Authorization header, calls GET /auth/providers and POST /auth/callback without it, and on 401 removes the key and navigates to /ui/signin; stream.ts reads only /api/v1/events"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "a live view is open",
+          "action": "read GET /api/v1/events with fetch and the bearer token, apply each event to the open views, and after a drop reconnect with Last-Event-ID of the last event seen",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestStream_Resumes: open task 1's view; the fake agent answers 'hi' -> the transcript shows 'echo: hi' within 2 s; the test closes the server's open streams (servertest.DropStreams) and a turn runs meanwhile -> after the reconnect the missed events appear once, in order; webtest's Requests show the reconnect's GET /api/v1/events carried Last-Event-ID of the last event shown and Authorization: Bearer <key>; with servertest.RefuseStreams(4) answering the next four stream requests 503, the reconnects' At times are 1, 2, 4 and 5 s apart (±0.5 s), the wait capped at 5 s; views subscribe through subscribe({types, task, item}, handler) of web/src/stream.ts returning an unsubscribe, from a useEffect that calls it on unmount, and register their reload with onGone(fn); the page holds one stream, without ?task, filtering events for its views itself, so an open page does not keep a task awake"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "unwanted",
+          "condition": "the stream answers 410 to a reconnect",
+          "action": "reload the open view's data from the API and show the notice \"Some updates were missed; the page was reloaded\"",
+          "contract": "the notice \"Some updates were missed; the page was reloaded\"; the view reloaded; a new stream without Last-Event-ID",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestStream_Gone: with the stream dropped after event N and servertest.RefuseStreams(1000) holding every reconnect off, three events created meanwhile, the clock advanced past 7 days and the pruner run (pruned_through above N), then servertest.RefuseStreams(0), the next reconnect with Last-Event-ID N answers 410 -> the notice shows, the view's data is fetched again and the stream reopened without Last-Event-ID"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Tasks and items",
+      "rationale": "People follow and drive work from the browser.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a member opens a task's view",
+          "action": "show the task's transcript live and send what the person does through the task's endpoints: messages, stop, notes, sharing for the owner and take-over showing the command to run",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestTaskView: A opens /ui/tasks/1, types 'hello' and presses Send -> POST /api/v1/tasks/1/messages and 'echo: hello' appears; Stop during 'sleep 30', confirmed in the dialog, -> POST .../stop and the notice 'stopped by a'; a note -> POST .../notes and 'waits for the next session'; Share -> PUT .../access {general: team_watch}; as B (watcher) the Send box and Share are absent and the transcript still updates on A's next turn; as C (a Driver) Send is present and Share absent; then as A Take over -> POST .../takeover and the text 'git push <remote> HEAD:outpost/1'"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "event_driven",
+          "condition": "a member opens an item's view",
+          "action": "show the item's state, thread, versions with their checks, lands and open decisions, updating them from the stream",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestItemView: item 1 with a version whose gate passed and review pending -> the view shows 'version 1 · gate passed · review pending'; an item.state event of item 1 to landing updates the state and makes the view read again GET /api/v1/items/1/versions, /lands and /api/v1/me/inbox, so a new version, a land and a decision addressed to the viewer appear without a reload, as does a notification.* event naming item 1; with the stream held by servertest.RefuseStreams, a version added meanwhile does not appear within 3 s and webtest's Requests hold no read of /items/1/versions after the view's first; its thread lists the notes in order; its lands (GET /api/v1/items/1/lands) show 'attempt 1 · conflict'; its open decisions, the entries of GET /api/v1/me/inbox whose item is 1 and so those addressed to the viewer, show with their options; for a viewer with none the section reads 'No decisions for you'"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a member opens the tasks or items list",
+          "action": "list the tasks and items the API answers, with its filters",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestLists: /ui/tasks shows A's tasks and, under Shared, those with a role; /ui/tasks?shared=true asks GET /api/v1/tasks?shared=true; the filters offered are those the API takes, tasks: shared; items: state, workspace and mine, the page's query passed as the API's; /ui/items?workspace=w&mine=true asks GET /api/v1/items?workspace=w&mine=true; /ui/items?state=ready asks GET /api/v1/items?state=ready and shows its answer; a new task created elsewhere appears without a reload; every request webtest's Requests recorded to /api/v1 other than the sign-in routes carries Authorization: Bearer <A's key> and no key in its URL"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Needs you",
+      "rationale": "What waits for a person is answered where they see it.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a member opens the needs-you list",
+          "action": "show the member's inbox oldest first and answer a request or decision in place, with record where the person asks for it",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestInbox: a plan decision to A, then a request to A, then a second decision -> /ui/inbox lists them in that order with their options; answering the request 'yes' with the record choice 'steering' -> POST /api/v1/requests/{id}/answer {answer: yes, record: {form: steering}}; answering the decision 'revise' with a comment and the record choice 'decision' (offered: none, adr, steering, decision) -> POST /api/v1/decisions/{id}/answer {option: revise, comment, record: {form: decision}} and the entry leaves the list; a mention dismissed -> DELETE /api/v1/me/mentions/{id}; a done entry dismissed -> DELETE /api/v1/me/done/{id}; 'Waiting on' lists A's requests to B; the record choice 'none' sends no record member"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "unwanted",
+          "condition": "an answer is refused",
+          "action": "show the API's message beside the entry and keep the entry in the list until the next refresh",
+          "contract": "the envelope's message shown beside the entry; nothing else changes",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestInbox_AnswerFails: a decision on A's task 1 (decisions.New with options approve and revise), B a Driver of task 1 answering it approve through the API first -> answering it in the page shows 'decision already answered: approve by b' (08's message) beside the entry in the design system's destructive Alert, which stays in the list; the next inbox event or a reload removes it"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Diff, previews and terminal",
+      "rationale": "Reviewing and poking at the work need no other tool.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a member opens a task's diff",
+          "action": "show the diff as files and hunks, and send a comment on a line as POST /api/v1/tasks/{n}/comments {path, line, text}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestDiff: the agent changes a.go -> /ui/tasks/1/diff lists a.go with its hunks and line numbers of the new file; clicking line 3 and sending 'rename this' -> POST .../comments {path: a.go, line: 3, text: 'rename this'} and the agent's next turn holds it; a truncated diff shows 'The diff is cut at 1 MiB'; on a modified b.go whose hunk '@@ -40,5 +40,6 @@' holds the lines ' a', '-b', '+c', ' d', clicking ' d' sends line 42"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "event_driven",
+          "condition": "the owner opens a preview or the terminal",
+          "action": "open each declared service as a preview through POST /api/v1/tasks/{n}/previews, and the terminal in the page through POST /api/v1/tasks/{n}/terminal and its WebSocket, sending resizes",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestPreviewAndTerminal: a task declaring ports 8080 and 9090 -> the Previews panel lists both; Open on 9090 -> WaitTab('/p/') finds a new tab at /p/<ticket>/ answering the 9090 service; Terminal -> the WebSocket opens, typing 'echo hi' + Enter shows 'hi', and Resize(1000, 600) sends, in WSFramesSent, {resize: {cols, rows}} equal to the xterm instance's cols and rows read with Eval after the resize (the instance @xterm/xterm's Terminal, fitted by @xterm/addon-fit and exposed on the terminal's element as its data-cols and data-rows attributes); the preview's answers carry Content-Security-Policy 'sandbox allow-scripts allow-forms allow-popups', so Eval in that tab reading localStorage gets a SecurityError and cannot read the key"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "Settings",
+      "rationale": "The team runs its setup from the browser.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member opens the settings",
+          "action": "show and change the workspace settings for Admins, team members and invites, the audit log with its filters, and the member's agent accounts, secrets and brief time, each through its endpoint",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestSettings, a table over {workspace w: allowed hosts 'pypi.org' -> PATCH /api/v1/workspaces/w {allowed_hosts: [pypi.org]}; models -> PATCH .../w {models}; health command -> PATCH .../w {health_command}; health timeout 120 -> PATCH .../w {health_timeout_s: 120}; image -> PATCH .../w {image}; pause -> PATCH .../w {paused: true}; protect 'docs/**' for B -> POST /api/v1/workspaces/w/protected; team: create an invite -> POST /api/v1/team/invites and the link shown once; change B's role -> PATCH /api/v1/team/members/{id}; audit: filter by action task.reassign -> GET /api/v1/team/audit?action=task.reassign; by actor B and the range since/until -> GET /api/v1/team/audit?actor=<B's id>&since=<RFC 3339>&until=<RFC 3339>; More -> the same query with before=<next_before>; account: connect an agent account and set a personal secret -> the operations api/openapi.yaml gives package 03's account and secret routes; remove the account -> DELETE /api/v1/me/accounts/{id}; brief 08:30 Europe/Berlin -> PATCH /api/v1/me/brief}: assert the request and the page showing the answer; as a member the workspace settings are read-only and the audit and team role controls absent"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "a settings change is refused",
+          "action": "show the API's message by the field it concerns and keep the form's values",
+          "contract": "the envelope's message under the field; the form keeps its values",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install, servertest.WithClock(clock) and servertest.WithSelfExternalURL() (reserving a free port, then writing it as the port and http://127.0.0.1:<port> as external_url); members A (claude-code account) and B, an Admin; a git workspace w served by gitrepo; webtest.Browser(t, origin) *webtest.B (internal/web/webtest: a chromedp context on headless Chrome or Chromium, skipping the test when neither is installed, with SignIn(key), Open(path), Click(selector), Type(selector, text), WaitText(text), Eval(js), Requests() []Request{Method, URL, Headers, Body, At} from chromedp's network events, WSFramesSent() []string, Resize(width, height) setting the browser window's bounds and WaitTab(urlPrefix) *B attaching to a new tab whose URL starts with the prefix, and ColorScheme(scheme) emulating prefers-color-scheme light or dark) signed in as A by putting A's API key in localStorage"
+            ],
+            "pseudocode": "in internal/web/browser_test.go, TestSettings_Errors: allowed hosts 'bad host' -> 'allowed host bad host must be a host name or *.domain' under the field and the value kept; a health timeout of 0 -> its message under the health timeout field and nothing under allowed hosts; each field is saved by a request of its own, so its error belongs to it; the field's design-system Input carries aria-invalid and the message is its .form-caption"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A member signs in and follows a task live",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "signs in through the provider"
+        },
+        {
+          "actor": "member",
+          "action": "opens a task and sends a message"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "runs the turn and streams its events"
+        },
+        {
+          "actor": "member",
+          "action": "sees the agent's answer appear"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve)",
+          "Outpost server",
+          "the UI built from web/ (internal/web/dist) in headless Chrome",
+          "testutil.FakeOAuth as the github-type provider",
+          "the fake agent",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "Chrome or Chromium"
+        ],
+        "end_state": [
+          "the transcript shows the agent's answer",
+          "localStorage holds the member's API key"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_WebTask: reserve a free port and serve on it with testutil.FakeOAuth as the provider and external_url http://127.0.0.1:<port>; startAndJoin, register the workspace and connect the fake claude-code account as the existing e2e tests do, and create the task with runCLI and mia's key; then webtest.Browser signs mia in through /ui/ (FakeOAuth.Next('mia', her email)), which revokes that key; open /ui/tasks/1, send 'hi', wait for 'echo: hi'; skipped without Chrome"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A member answers a plan decision in the browser",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "raises a plan decision"
+        },
+        {
+          "actor": "member",
+          "action": "answers it in the needs-you list"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "activates the package and moves the item to ready"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve)",
+          "Outpost server",
+          "the UI built from web/ (internal/web/dist) in headless Chrome",
+          "the fake agent and fake speca",
+          "the in-process engine"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "Chrome or Chromium"
+        ],
+        "end_state": [
+          "the item is ready",
+          "the needs-you list is empty"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_WebDecision: an item planned through 11's scripts; webtest.Browser signed in as its owner opens /ui/inbox, clicks approve; poll GET /api/v1/items/1 until ready; the page's needs-you list then reads empty (WaitText('Nothing needs you')); skipped without Chrome"
+      }
+    }
+  ]
+}

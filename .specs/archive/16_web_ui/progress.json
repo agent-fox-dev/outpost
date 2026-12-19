@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "16",
+  "spec_name": "web_ui",
+  "schema_version": 3,
+  "updated_at": "2026-12-19T19:19:18Z",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "76c9e98bb70f97afd477fa069ab3b564737473904c301641f45733f3afaef21d",
+    "contract_hash": {
+      "requirements.json": "aa262852e735367ec70c807e79089260bb80be5b56c91acf17b5129054cab4a6",
+      "tasks.json": "8fa25cebffa05bcc5eb537806d20b0774348701a2f50b4161fd26da7865dfcc9"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "dropped"
+    },
+    {
+      "id": 2,
+      "state": "dropped"
+    },
+    {
+      "id": 3,
+      "state": "dropped"
+    },
+    {
+      "id": 4,
+      "state": "dropped"
+    },
+    {
+      "id": 5,
+      "state": "dropped"
+    },
+    {
+      "id": 6,
+      "state": "dropped"
+    },
+    {
+      "id": 7,
+      "state": "dropped"
+    }
+  ]
+}
