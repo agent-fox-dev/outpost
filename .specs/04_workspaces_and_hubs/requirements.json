@@ -1,0 +1,575 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "04",
+  "spec_name": "workspaces_and_hubs",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Registration and its checks",
+      "rationale": "A workspace that is unreachable, unhealthy or unguarded would fail every piece of work started in it, so it is refused before any is.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends POST /api/v1/workspaces with a name matching ^[a-z0-9][a-z0-9-]{0,62}$, a hub of parley, github or git, a repo, a default_branch, a health_command, an image, a credential where the hub needs one, and optionally hub_url (for github the API base URL, default https://api.github.com), credential_user (git only, default git), health_timeout_s, protected, adopt_policy, accept_weak_policy and models",
+          "action": "run the checks reachable, default_branch, health and policy in that order and, when all pass, store the workspace with its credential encrypted and answer it",
+          "contract": "201 with the workspace {id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, warnings}; no field holds the credential",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/register_test.go, TestRegister_StoresAWorkspacePerHub, a table over hub {parley with a policy already requiring the three checks, github with branch protection requiring them, git}: r = s.Do(POST /api/v1/workspaces, adminKey, body with health_command 'test -f README.md'); assert r.status == 201; assert r.json has id, name, hub, repo, default_branch, health_command, health_timeout_s == 600 when omitted, image, state == 'green', guarantee, items_allowed, capabilities, protected_paths, models; assert no field holds the credential; assert s.Vault().Open(the stored credential column) == the credential and the column does not contain it; for parley and github assert the local engine ran the clone container with GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=http.extraHeader and GIT_CONFIG_VALUE_0 == 'Authorization: Basic ' + base64(user + ':' + credential) with user 'x' on parley, 'x-access-token' on github and credential_user (default 'git') on git with a credential, and for a git workspace without a credential no GIT_CONFIG_ variable; assert the health container's environment holds no GIT_CONFIG_ variable and no value containing the credential or that header; a github registration without hub_url stores and answers hub_url https://api.github.com, asserted with hub.Open's Name() in internal/hub/hub_test.go without any network call; and the view's required_checks is [outpost-gate, outpost-review, outpost-release] on parley, [] on git, and items_reason is '' whenever items_allowed is true"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "a registration's name, hub, repo, default_branch, health_command, health_timeout_s, image, hub_url or credential breaks its rule",
+          "action": "refuse the request before calling the hub or the engine and store nothing",
+          "contract": "400 with one of \"name must match ^[a-z0-9][a-z0-9-]{0,62}$\", \"hub must be parley, github or git\", \"repo is required\", \"default_branch is required\", \"health_command is required\", \"health_timeout_s must be 1 to 3600\", \"image is required\", \"hub_url is required for parley\", \"credential is required for <hub>\", \"body must be a JSON object\", \"credential_user applies to git\", \"hub_url applies to parley and github\", or a protected rule's message of REQ-3.2 prefixed \"protected[<i>]: \"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/workspaces/register_test.go, TestRegister_RejectsBadFields, a table over {name 'Web', name '', name '-web', name of 64 characters, hub 'gitlab', hub 'svn', repo '', default_branch '', health_command '', health_timeout_s 0, health_timeout_s 3601, image '', parley without hub_url, parley without credential, github without credential, a body that is not JSON}: assert 400 with the contract's message for the field; assert count(outpost_workspaces) == 0; assert the fake hubs recorded no request and the local engine no run; and the passing sides, a name of 63 characters, health_timeout_s 1 and 3600, answer 201; and a registration whose protected list holds {glob 'src/[', block: true} -> 400 \"protected[0]: glob src/[ is not a valid pattern\", one holding {glob 'a/**'} -> 400 \"protected[0]: give either approver or block\", each before any hub or engine call; credential_user on a github workspace -> 400 \"credential_user applies to git\"; hub_url on a git workspace -> 400 \"hub_url applies to parley and github\""
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "a registration names a workspace that exists",
+          "action": "refuse the request and store nothing",
+          "contract": "409 \"workspace <name> exists\"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/workspaces/register_test.go, TestRegister_RefusesADuplicateName: register 'web' (201); register 'web' again with another repo; assert 409 \"workspace web exists\"; assert one row"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "unwanted",
+          "condition": "a check of a registration fails",
+          "action": "stop at that check, run none after it and store nothing",
+          "contract": "400 \"check <name> failed: <reason>\" where <name> is reachable, default_branch, health or policy; reachable's reason is \"hub answered <status>: <the hub's error message>\" for parley and github and \"git ls-remote exited <n>: <its last line of stderr>\" for git; default_branch's is \"branch <b> not found\", \"<b> diverged from origin\" or \"<b> has a name conflict on the hub\" (a Parley sync result of created, up_to_date, fast_forward or ahead follows origin); health's is \"exit code <n>\", a newline and the last 20 lines of the command's output, or \"clone: exit code <n>\", a newline and the clone's last 20 lines when the clone fails; nothing stored",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/register_test.go, TestRegister_StopsAtTheFirstFailingCheck, a table over {fakegithub answers 401 with GitHub's body {message: 'Bad credentials', documentation_url} -> exactly \"check reachable failed: hub answered 401: Bad credentials\", fakeparley answers 401 with Parley's error body for 'bad token' -> exactly \"check reachable failed: hub answered 401: bad token\", a git repo URL whose server answers 404 -> prefix \"check reachable failed: git ls-remote exited 128: \", default branch missing on each hub (parley: absent from the sync answer's branches; github: 404 for the branch; git: no refs/heads/main in ls-remote) -> exactly \"check default_branch failed: branch main not found\", parley sync answering main name_conflict -> exactly \"check default_branch failed: main has a name conflict on the hub\", parley sync answering main diverged -> exactly \"check default_branch failed: main diverged from origin\", health command 'seq 1 30; exit 3' -> exactly \"check health failed: exit code 3\\n\" followed by the lines 11 to 30 joined by newlines, an image the local engine reports without git -> prefix \"check health failed: clone: exit code 127\", parley policy without the checks and no adopt_policy -> prefix \"check policy failed: \"}: assert 400 and the message; assert count(outpost_workspaces) == 0; assert no check after the failing one ran (the fake hub recorded no policy request after a health failure, the local engine recorded no run after a reachable or default_branch failure); after a reachable failure assert the fake hub recorded no POST .../sync"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "unwanted",
+          "condition": "the health command runs longer than the workspace's health timeout",
+          "action": "fail the health check",
+          "contract": "400 \"check health failed: timed out after <n> s\"; the container is stopped and removed; nothing stored",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/register_test.go, TestRegister_HealthTimeout, a table over {health_command 'sleep 3', health_timeout_s 1 -> 400 \"check health failed: timed out after 1 s\"; health_command 'sleep 1', health_timeout_s 3 -> 201}: assert the status and message; assert the timed-out container was removed (the local engine reports no running process); assert the 400 for 'sleep 3' with timeout 1 arrives within 1.5 s of the request and Local recorded the process group killed at the timeout"
+          }
+        },
+        {
+          "id": "REQ-1.6",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/workspaces or GET /api/v1/workspaces/{id}",
+          "action": "answer the workspaces without credentials",
+          "contract": "200 {workspaces: [workspace]} ordered by name, or 200 with the workspace; an unknown id answers 404 \"workspace not found\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/workspaces/register_test.go, TestListWorkspaces: register 'zeta' then 'alpha'; r = s.Do(GET /api/v1/workspaces, memberKey); assert 200 and names == [alpha, zeta]; GET /api/v1/workspaces/{id of zeta} answers zeta; an unknown id answers 404 \"workspace not found\"; no body holds the credential; GET /api/v1/workspaces/zeta (by name) answers the same body as by id"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Landing policy and guarantee",
+      "rationale": "A team decides what to trust from what the hub can actually enforce, so the guard is checked and its strength is shown.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "ubiquitous",
+          "action": "show on every workspace the guarantee of its hub kind: parley \"nobody can bypass the policy\", github \"people with admin rights can bypass it\", git \"anyone with push rights can bypass it\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/policy_test.go, TestGuarantee_PerHub, a table over the three hubs: register; assert r.json.guarantee == the string for that hub, compared against the literal in the test"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "an Admin registers a parley workspace with adopt_policy true and its policy does not require the three checks",
+          "action": "write outpost-gate, outpost-review and outpost-release with fresh_checks into the policy's default requirement and every rule that does not block, under the policy's revision, then pass the policy check",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/policy_test.go, TestAdoptPolicy_Parley: the fake hub's policy has revision 4, a default requiring ['ci'], a rule 'docs' that does not block requiring ['lint'] and a blocking rule 'vendor'; register with adopt_policy true; assert 201; assert the hub received PUT /api/v1/workspaces/{slug}/policy with If-Match 4 whose default.checks and docs.require.checks each contain their old checks and outpost-gate, outpost-review and outpost-release with fresh_checks true, and whose rule vendor is unchanged"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "unwanted",
+          "condition": "a parley workspace's policy default or a rule that does not block lacks one of the three checks and the registration does not set adopt_policy",
+          "action": "fail the policy check and write nothing to the hub",
+          "contract": "400 \"check policy failed: the policy does not require outpost-gate, outpost-review, outpost-release; register with adopt_policy\"; nothing stored or written",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/policy_test.go, TestPolicyCheck_ParleyWithoutAdopt, a table without adopt_policy: {default requires ['ci']} -> 400 with the contract's message; {default requires the three, a non-blocking rule 'docs' requires ['lint']} -> 400 with the contract's message; {default and docs require the three, a blocking rule requires nothing} -> 201; for each 400 assert the hub recorded no PUT of the policy and nothing is stored"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "event_driven",
+          "condition": "an Admin registers a github workspace whose default branch's protection does not require all three checks",
+          "action": "store the workspace for tasks only, showing the checks branch protection must require",
+          "contract": "201 with items_allowed false, items_reason \"branch protection does not require Outpost's checks\" and required_checks [\"outpost-gate\", \"outpost-review\", \"outpost-release\"]; with accept_weak_policy true: items_allowed true, weak_policy true and one audit entry {action: workspace.accept_weak_policy, subject: {kind: workspace, id: workspace id}, actor: the Admin}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/policy_test.go, TestWeakPolicy_GitHub, a table: {protection requires ['ci'], no accept_weak_policy} -> 201 with items_allowed false, items_reason \"branch protection does not require Outpost's checks\", required_checks [outpost-gate, outpost-review, outpost-release], weak_policy false, and workspaces.AllowItems(ctx, db, id) returns an error with that message; {same, accept_weak_policy true} -> 201 with items_allowed true, weak_policy true, and an audit entry workspace.accept_weak_policy naming the Admin; {protection requires the three} -> items_allowed true, weak_policy false, no audit entry; {the default branch has no protection, GitHub answering 404 to required_status_checks} -> 201 with items_allowed false and the same items_reason and required_checks; {protection answering GitHub's shape {strict, contexts: ['outpost-gate'], checks: [{context: 'outpost-review', app_id: 1}, {context: 'outpost-release', app_id: null}]}} -> items_allowed true, reading both contexts and checks[].context; with accept_weak_policy the view's items_reason is \"an Admin accepted the weak policy\""
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "event_driven",
+          "condition": "an Admin registers a git workspace",
+          "action": "pass the policy check with Outpost's own policy and accept work items",
+          "contract": "201 with items_allowed true and weak_policy false; adopt_policy on another hub answers 400 \"adopt_policy applies to parley\" and accept_weak_policy on another hub 400 \"accept_weak_policy applies to github\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/policy_test.go, TestPolicy_PlainGit: register a git workspace; assert 201, items_allowed true, weak_policy false, required_checks []; adopt_policy on a git or github workspace -> 400 \"adopt_policy applies to parley\"; accept_weak_policy on a git or parley workspace -> 400 \"accept_weak_policy applies to github\"; accept_weak_policy on github whose protection already requires the three -> 201 with weak_policy false and no audit entry"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Protected paths",
+      "rationale": "Some paths must not change without a named person, or at all, whatever the agent and the checks say.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends POST /api/v1/workspaces/{id}/protected with a glob and either an approver who is a member or block true",
+          "action": "store the rule and answer it, and on parley write the rule outpost-<rule id> into the hub's policy requiring the three checks and block when blocked",
+          "contract": "201 with {id, glob, approver_id, block, origin: \"outpost\"}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/protect_test.go, TestProtect_StoresAndWritesTheRule, a table over {github workspace, {glob 'db/**', approver: member id}}, {parley workspace, {glob 'db/**', approver: member id}}, {parley workspace, {glob 'secrets/**', block: true}}: r = POST /api/v1/workspaces/{id}/protected; assert 201 and r.json == {id, glob, approver_id, block, origin: outpost}; assert GET of the workspace lists it; for parley assert the hub received a PUT of the policy adding, first among the rules, a rule named 'outpost-'+id with paths [glob] and require {checks: the three, fresh_checks: true, block: true for the blocked row and false for the approver row}; for github assert the hub recorded no write"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "a protect request sets both an approver and block, sets neither, names an approver who is not a member, or gives a glob that is empty or not a valid pattern, or names a glob already protected by an Outpost rule",
+          "action": "refuse the request and store and write nothing",
+          "contract": "400 with \"give either approver or block\", \"approver must be a member\", \"glob is required\" or \"glob <glob> is not a valid pattern\", or 409 \"glob <glob> is already protected\"; nothing stored or written",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/workspaces/protect_test.go, TestProtect_RejectsBadRules, a table over {approver and block both set, neither set, approver who is not a member, glob 'src/[' , glob ''} with the messages \"give either approver or block\", \"approver must be a member\", \"glob src/[ is not a valid pattern\" and \"glob is required\": assert 400 and the contract's message; assert no rule stored and no policy write recorded by the fake hub; protecting 'db/**' twice -> 409 \"glob db/** is already protected\" with no second hub write"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "an Admin sends DELETE /api/v1/workspaces/{id}/protected?glob=<glob> for a glob an Outpost rule protects",
+          "action": "remove that rule, and on parley its hub rule, and answer it removed",
+          "contract": "204 with an empty body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/protect_test.go, TestUnprotect_RemovesOutpostsRule: protect 'db/**' and 'secrets/**' (block) on parley; DELETE /api/v1/workspaces/{id}/protected?glob=db/** -> 204; assert the workspace lists only the Outpost rule for secrets/**; assert the hub's policy no longer holds the db rule and still holds outpost-<secrets rule id>"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "an unprotect request names a glob no Outpost rule of the workspace protects",
+          "action": "refuse the request and change no rule on Outpost or the hub",
+          "contract": "404 \"no Outpost rule protects <glob>\"; the hub's policy is not written",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/protect_test.go, TestUnprotect_OnlyOutpostsRules: the parley policy holds a hub rule 'legal' with paths ['legal/**', 'contracts/*.md'] and require.block true; DELETE ...?glob=legal/** -> 404 \"no Outpost rule protects legal/**\"; assert the hub's policy still holds 'legal' and the hub recorded no PUT; assert GET of the workspace lists {id: 'hub:legal', glob: 'legal/**', approver_id: null, block: true, origin: hub, rule: 'legal'} and the same for 'contracts/*.md'"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "event_driven",
+          "condition": "a registration succeeds",
+          "action": "answer one warning line when the workspace has no protected path, and none when it has one",
+          "contract": "the 201 body's warnings is [\"every change lands without a person: no path is protected\"] without protected paths, else []",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/protect_test.go, TestRegister_WarnsWithoutProtectedPaths, a table: {no protected field} -> warnings == [\"every change lands without a person: no path is protected\"]; {protected: [{glob: 'db/**', block: true}]} -> warnings == [] and protected_paths lists the rule"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "State, capabilities and an absent hub or engine",
+      "rationale": "Work must know whether a workspace is healthy and what its hub can do, and one absent hub must not stop the rest of Outpost.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends POST /api/v1/workspaces/{id}/recheck",
+          "action": "run the four checks on the stored workspace and set its state to red with the failing check's message when reachable, default_branch or health fails, held with the policy message when a parley workspace's policy check fails, else green; on github recompute items_allowed, items_reason and required_checks from the branch protection, keeping an accepted weak policy; and answer the workspace",
+          "contract": "200 with the workspace whose state is red, held or green and state_reason the failing check's message or empty; a github workspace is never held",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/state_test.go, TestRecheck_SetsState, a table: {health command now exits 1} -> state red, state_reason starts 'check health failed: exit code 1'; {the hub now answers 401 to the stored credential} -> red, 'check reachable failed: hub answered 401: '; {parley main diverged} -> red, 'check default_branch failed: main diverged from origin'; {parley policy no longer requires outpost-review} -> held, 'check policy failed: '; {all pass after red} -> green, state_reason ''; {github protection now requires the three checks, registered weak} -> green and items_allowed true, required_checks []; {github protection drops them, registered without accept_weak_policy} -> green, items_allowed false with items_reason \"branch protection does not require Outpost's checks\"; {protection still lacks them, registered with accept_weak_policy} -> items_allowed true and weak_policy true; each via POST /api/v1/workspaces/{id}/recheck as the Admin answering 200 with the workspace"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "ubiquitous",
+          "action": "keep each workspace's state and state reason across a restart of the server",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/state_test.go, TestState_SurvivesRestart: recheck a workspace into red; build a second servertest server on the same configuration and data directories; assert GET /api/v1/workspaces/{id} answers state red and the same state_reason"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "ubiquitous",
+          "action": "show for each workspace the capabilities issues, ci and forks, each {available, reason}: parley all available; github issues and ci available and forks unavailable with \"this hub has no forks; task branches are used\"; git issues unavailable with \"plain Git has no issues\", ci unavailable with \"plain Git reports no CI\", forks unavailable with \"this hub has no forks; task branches are used\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/state_test.go, TestCapabilities_PerHub, a table over the three hubs asserting capabilities equals the literal map of the criterion"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/workspaces/{id}/issues for a workspace whose hub has issues",
+          "action": "answer the hub's open issues",
+          "contract": "200 {issues: [{number, title, url}]} of the open issues, pull requests left out, every page read, ordered by number; url is the issue's web page",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/state_test.go, TestIssues_FromTheHub, a table over a parley hub answering issues 3 (open), 1 (open) and 2 (closed) in the shapes of nightshift's fake hub, and a github hub answering GET /repos/o/r/issues?state=open&per_page=100 in two pages joined by a Link header rel=\"next\", the pages holding issues 3 and 1 and a pull request 4 (an item with a pull_request key): r = GET /api/v1/workspaces/{id}/issues as a member; assert 200 and r.json.issues == [{number: 1, title, url}, {number: 3, title, url}] with url the issue's web page (GitHub's html_url); and the parley hub answers the open issues in two pages ({items, next_cursor} then next_cursor null) with an item whose is_pr is true, which is left out"
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "unwanted",
+          "condition": "a call needs a capability the workspace's hub lacks",
+          "action": "refuse the request without calling a hub",
+          "contract": "409 \"capability <name> unavailable: <reason>\"",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/workspaces/state_test.go, TestIssues_UnavailableOnPlainGit: GET /api/v1/workspaces/{id}/issues for a git workspace -> 409 \"capability issues unavailable: plain Git has no issues\"; the git workspace's repo URL points at a listener that records connections, and it recorded none"
+          }
+        },
+        {
+          "id": "REQ-4.6",
+          "pattern": "unwanted",
+          "condition": "a call needs a hub that does not answer within 10 seconds",
+          "action": "answer that call 503 and keep answering every call that does not need the hub, a workspace's hub rules included from what the last successful hub call stored, and answer the same call when the hub answers again",
+          "contract": "503 \"hub <name> unreachable: <reason>\" where <name> is the workspace's hub_url for parley and github and its repo URL for git; nothing stored",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "servertest server with the local engine of internal/engine/enginetest, a fakeparley hub (internal/testutil/fakeparley), a fakegithub hub (internal/testutil/fakegithub) and a bare git repository from internal/testutil/gitrepo, each holding a default branch main with one commit"
+            ],
+            "pseudocode": "in internal/workspaces/state_test.go, TestHubUnreachable: (a) with the fake parley hub stopped, a table over {POST /api/v1/workspaces (parley), POST .../recheck, GET .../issues, POST .../protected on parley}: assert 503 with the prefix \"hub <name> unreachable: \"; assert GET /api/v1/workspaces and GET /healthz answer 200 meanwhile; start the hub; assert the recheck answers 200; (b) both sides of the 10-second limit, run as parallel subtests: the hub delays its answer to GET of the workspace by 9 s -> the recheck answers 200; by 11 s -> 503 within 10.5 s of the request; (c) a git workspace whose repo URL points at a TCP listener that accepts connections and never answers: the recheck answers 503 with the prefix \"hub <repo URL> unreachable: \" within 10.5 s; while the hub is stopped also assert GET /api/v1/workspaces/{parley ref} answers 200 with the hub rules stored at registration, that the 503 recheck left state and state_reason as they were, and that the 503 protect stored no rule; (d) with fakegithub stopped, a recheck of the github workspace answers 503 with the prefix \"hub <its hub_url> unreachable: \""
+          }
+        },
+        {
+          "id": "REQ-4.7",
+          "pattern": "unwanted",
+          "condition": "a call needs the container engine and the engine does not answer",
+          "action": "answer that call 503 and store nothing",
+          "contract": "503 \"container engine unreachable: <reason>\"; nothing stored and the state unchanged",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/workspaces/state_test.go, TestEngineUnreachable: the local engine set unreachable; register -> 503 \"container engine unreachable: \" prefix; recheck of a stored workspace -> 503 and the state unchanged; assert count(outpost_workspaces) is unchanged after the 503 registration"
+          }
+        },
+        {
+          "id": "REQ-4.8",
+          "pattern": "event_driven",
+          "condition": "outpost serve starts",
+          "action": "reach the container engine at the socket given by --engine-socket, else OUTPOST_ENGINE_SOCKET, else CONTAINER_HOST, else unix:///run/podman/podman.sock, ping it, and keep serving with a warning when it does not answer",
+          "contract": "the engine used is engine.NewPodman(the resolved socket); an engine that does not answer leaves the server serving and logs a warning holding \"container engine unreachable\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a fake libpod API listening on a unix socket in a short temporary directory, answering its _ping and recording requests"
+            ],
+            "pseudocode": "in internal/engine/socket_test.go, TestResolveSocket, and in cmd/outpost/serve_test.go, TestServe_PingsTheEngine: a table over {flag u1 and env u2 -> u1; no flag, OUTPOST_ENGINE_SOCKET u2 and CONTAINER_HOST u3 -> u2; only CONTAINER_HOST u3 -> u3; none -> unix:///run/podman/podman.sock}: assert engine.ResolveSocket(flag, getenv) == expected; then run the built binary's serve with --engine-socket unix://<fake> and assert the fake recorded a _ping within 2 s; run it with OUTPOST_ENGINE_SOCKET=unix://<fake> and no flag and assert the same; run it with a socket path nobody listens on and assert it serves GET /healthz 200 and its log holds \"container engine unreachable\"; and the binary is run with OUTPOST_ENGINE unset, so the Podman wiring that ships is the one exercised"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Workspace settings and secret scopes",
+      "rationale": "Each workspace needs its own models, health command and image, and a team secret may belong to some workspaces only.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends PATCH /api/v1/workspaces/{id} with any of models (each of planner, implementer and reviewer as {model of 1 to 128 characters, provider of 1 to 64 characters or absent}), health_command, health_timeout_s, image and paused",
+          "action": "change those fields and answer the workspace",
+          "contract": "200 with the workspace; models are merged role by role and a role set to null is removed; a field breaking its rule answers 400 naming it and changes nothing",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/workspaces/settings_test.go, TestSettings_Change: PATCH /api/v1/workspaces/{id} {models: {planner: {model: 'opus'}, implementer: {model: 'sonnet', provider: 'anthropic'}, reviewer: {model: 'o3', provider: 'openai'}}, health_timeout_s: 120, paused: true} -> 200; assert GET shows those values and the other fields unchanged; a table of bad bodies {role 'tester', model '', model of 129 characters, provider '', provider of 65 characters, health_timeout_s 0, health_timeout_s 3601, image ''} answers 400 naming the field and changes nothing; and {model of 128 characters, provider of 64 characters, health_timeout_s 3600} answers 200; PATCH {models: {reviewer: {model: 'x'}}} changes only the reviewer and {models: {planner: null}} removes the planner; {health_command ''} -> 400 \"health_command is required\"; the messages are those of registration for the same fields, and for models \"unknown role <role>\", \"models.<role>.model must be 1 to 128 characters\" and \"models.<role>.provider must be 1 to 64 characters\""
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "a call that registers, changes, rechecks, protects or unprotects a workspace comes from a caller who is not an Admin, or with a PAT without workspaces:admin",
+          "action": "refuse the request and change nothing",
+          "contract": "403 \"forbidden\", \"insufficient permissions\" or \"not a member of the team\"; nothing changed",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/workspaces/settings_test.go, TestAdminEndpoints_RefuseOthers, a table over the routes {POST /api/v1/workspaces, PATCH /api/v1/workspaces/{id}, POST .../recheck, POST .../protected, DELETE .../protected} and the callers {a Member's key -> 403 \"forbidden\", a Member's PAT with workspaces:admin -> 403 \"forbidden\", an Admin's PAT without workspaces:admin -> 403 \"insufficient permissions\", a non-member -> 403 \"not a member of the team\"}: assert status and message; assert the workspace rows unchanged and no hub or engine call recorded; and an Admin's PAT holding workspaces:admin and not team:admin succeeds on each route"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "ubiquitous",
+          "action": "for any team secrets with any workspace scopes, give a session in a workspace a team secret exactly when its workspaces list is empty or names that workspace, the owner's personal secrets winning by name as before",
+          "check": {
+            "kind": "property",
+            "pseudocode": "extends internal/secrets/forsession_test.go with TestForSession_WorkspaceScopes, with rapid: generate 1-3 workspaces, team secrets each with a random subset of the workspace ids (possibly empty) and personal secrets; for each owner and workspace w: got = secrets.ForSession(ctx, db, v, owner, w); assert a team name is in got iff its workspaces is empty or contains w, unless a personal secret of that name exists"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "unwanted",
+          "condition": "a team secret names a workspace, by id or name, that is not registered",
+          "action": "refuse the request and store nothing",
+          "contract": "400 \"unknown workspace <ref>\"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/secrets/secrets_test.go, TestTeamSecret_UnknownWorkspace: PUT /api/v1/team/secrets/X {value, workspaces: ['nope']} -> 400 \"unknown workspace nope\"; nothing stored; with a registered workspace's id -> 204 and GET /api/v1/team/secrets lists workspaces [id]; a later PUT of X without workspaces keeps workspaces [id]; a PUT with workspaces [] makes it every workspace's"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/me/session-preview with agent and workspace",
+          "action": "list the secrets a session in that workspace would receive",
+          "contract": "200 whose secrets are the names secrets.ForSession gives for that workspace, given by id or name; without a workspace only unscoped team secrets and personal ones; an unknown workspace answers 404 \"workspace not found\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/preview_test.go, TestSessionPreview_Workspace: team secret A for workspace w1, B for every workspace; GET /api/v1/me/session-preview?agent=codex&workspace=w1 -> secrets [A, B]; &workspace=w2 -> [B]; &workspace=nope -> 404 \"workspace not found\"; &workspace=<w1's name> answers as for its id; without workspace the secrets are B only (team secrets scoped to some workspaces are left out); and in internal/cli/accounts_test.go, outpost session-preview --agent codex --workspace web sends ?agent=codex&workspace=web and outpost team secrets set X --workspace web sends workspaces ['web'] in one request; with --workspace nope it exits 1 with \"unknown workspace nope\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "The workspaces CLI",
+      "rationale": "Admins register and look after workspaces from the shell without the credential reaching their history.",
+      "system": "outpost CLI",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "an Admin or member runs outpost workspaces register, list, show, set, recheck, protect, unprotect or issues",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's JSON body; a workspace is named by its name on the command line and sent as the {id} path segment, which the server resolves as an id, else as a name",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/cli/workspaces_test.go, TestWorkspaceCommands_CallTheirEndpoints, using the recorder of internal/cli/team_test.go, with a git workspace 'web' (health 'test -f README.md') and a parley workspace 'docs' registered beforehand: a table over {workspaces register site --hub git --repo URL --default-branch main --health 'test -f README.md' --image IMG (empty stdin) -> POST /api/v1/workspaces; list -> GET /api/v1/workspaces; show web -> GET /api/v1/workspaces/web; set web --paused -> PATCH /api/v1/workspaces/web; recheck web -> POST /api/v1/workspaces/web/recheck; protect web 'db/**' --approver ID -> POST /api/v1/workspaces/web/protected; protect web 'x/**' --block; unprotect web 'db/**' -> DELETE /api/v1/workspaces/web/protected?glob=db/**; issues docs -> GET /api/v1/workspaces/docs/issues}: run with --json; assert exactly one request with that method, path, query and body; assert exit code 0 and stdout is the body"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1; the output holds the envelope's message",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/cli/workspaces_test.go, TestWorkspaceCommands_ReportAPIErrors: register whose health fails -> output holds \"check health failed: exit code 1\", exit 1; show of an unknown name -> \"workspace not found\", exit 1"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "unwanted",
+          "condition": "register is run for a parley or github hub with a credential that is empty after one trailing line break is removed, or with a credential flag",
+          "action": "exit with code 2 before sending any request",
+          "contract": "exit code 2; the returned error's message holds \"no credential on stdin\" or cobra's \"unknown flag: --credential\"; no request sent",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/cli/workspaces_test.go, TestWorkspaceRegister_CredentialNeverAnArgument: register --hub github ... with empty stdin and no --credential-file -> exit 2 and the error's message \"no credential on stdin\"; stdin '\\n' -> the same; register given --credential TOKEN -> exit 2 and \"unknown flag: --credential\"; assert no request recorded; and --hub git with empty stdin sends the registration without a credential; and stdin 'tok\\r\\n' sends credential 'tok'"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An Admin registers a Parley workspace that adopts Outpost's checks and blocks a path",
+      "steps": [
+        {
+          "actor": "Admin",
+          "action": "runs outpost workspaces register docs --hub parley --adopt-policy --protect-block 'secrets/**' with the hub token on stdin"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "checks the hub is reachable and main follows origin"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "runs the health command in a container on a fresh clone of main"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "writes the three checks and the rule outpost-<id> into the hub's policy and stores the workspace"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost workspaces list --json"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "git",
+          "the Parley hub stand-in serving Parley's routes and git over HTTP"
+        ],
+        "setup": [
+          "the built binary serving with a fake GitHub OAuth provider, its engine the local test engine selected for tests by OUTPOST_ENGINE=local",
+          "a Parley hub stand-in holding a repository with a README and a policy without Outpost's checks"
+        ],
+        "end_state": [
+          "the hub's policy requires outpost-gate, outpost-review and outpost-release on its default and holds a blocking rule outpost-<id> for secrets/**",
+          "the member's list shows docs with guarantee \"nobody can bypass the policy\", state green and the blocked rule",
+          "the database holds the hub token only encrypted"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_RegisterParleyWorkspace: start fakeparley with a repository; startAndJoin with OUTPOST_ENGINE=local for the test binary's engine; runCLI(admin, 'workspaces register docs ...') with the token on stdin; assert exit 0; assert the hub's policy; l = runCLI(member, 'workspaces list --json'); assert l.workspaces[0].guarantee and protected_paths"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "An Admin registers a GitHub repository with a weak policy and a recheck turns it red",
+      "steps": [
+        {
+          "actor": "Admin",
+          "action": "runs outpost workspaces register api --hub github --repo acme/api with the token on stdin"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "finds branch protection does not require the three checks and stores the workspace for tasks only"
+        },
+        {
+          "actor": "Admin",
+          "action": "breaks the health command on main and runs outpost workspaces recheck api"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "runs the health check, which fails, and sets the state to red"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "git",
+          "the GitHub API stand-in"
+        ],
+        "setup": [
+          "the built binary with OUTPOST_ENGINE=local",
+          "a GitHub API stand-in whose branch protection requires only ci"
+        ],
+        "end_state": [
+          "the workspace shows items_allowed false with \"branch protection does not require Outpost's checks\" and required_checks",
+          "after the recheck it shows state red with \"check health failed\"",
+          "after a restart of the binary it still shows red"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_RegisterGitHubWorkspaceWeakPolicy: start fakegithub; register; assert items_allowed false; push a commit making the health command fail; runCLI(admin, 'workspaces recheck api --json'); assert state red; restart serve; assert show api still red"
+      }
+    },
+    {
+      "id": "PATH-3",
+      "title": "The health check runs in a Podman container",
+      "steps": [
+        {
+          "actor": "Admin",
+          "action": "registers a git workspace whose image is built from docker.io/library/alpine:3.21 with git, and whose health command is 'test -f README.md'"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "pulls the image, clones the repository in one container and runs the health command in another through Podman"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "stores the workspace and removes both containers and the volume"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Outpost server",
+          "Podman",
+          "git"
+        ],
+        "setup": [
+          "a host with Podman and its socket reachable",
+          "the test run with go test -tags podman ./internal/engine/..."
+        ],
+        "end_state": [
+          "the registration answers 201",
+          "podman ps -a and podman volume ls hold no container or volume of the check"
+        ],
+        "pseudocode": "in internal/engine/podman_integration_test.go behind the build tag podman, TestPodman_HealthCheckRegistersAWorkspace: build the image outpost-test-git from docker.io/library/alpine:3.21 with git installed; serve a bare repository over HTTP with internal/testutil/gitrepo.ServeHTTP on all interfaces at a non-loopback IPv4 address of the host, which both the server process and the containers reach; a servertest server whose engine is engine.NewPodman(engine.ResolveSocket(\"\", os.Getenv)); register a git workspace with repo http://<that address>:<port>/repo.git, image outpost-test-git and health 'test -f README.md'; assert 201; assert podman ps -a and podman volume ls hold no container or volume of the check"
+      }
+    }
+  ]
+}
