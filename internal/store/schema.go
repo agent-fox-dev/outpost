@@ -91,7 +91,10 @@ var schema = []string{
 	// weak_policy and paused are 0 or 1. models is a JSON object mapping a
 	// role to its {model, provider}. id is a UUID v4; created_at is RFC
 	// 3339 UTC with milliseconds. created_by is NULL when the admin token
-	// registered the workspace.
+	// registered the workspace. hub_rules is a JSON array of the path rules
+	// of the hub's own policy, as the workspace lists them, stored whenever
+	// the policy is read so that reading the workspace does not call the
+	// hub.
 	`CREATE TABLE IF NOT EXISTS outpost_workspaces (
 	id TEXT NOT NULL PRIMARY KEY,
 	name TEXT NOT NULL UNIQUE,
@@ -111,8 +114,26 @@ var schema = []string{
 	state_reason TEXT NOT NULL,
 	models TEXT NOT NULL DEFAULT '{}',
 	paused INTEGER NOT NULL DEFAULT 0,
+	hub_rules TEXT NOT NULL DEFAULT '[]',
 	created_at TEXT NOT NULL,
 	created_by TEXT REFERENCES users(id) ON DELETE SET NULL
+)`,
+	// outpost_protected_paths holds the path rules Outpost wrote for a
+	// workspace: a glob that waits for the approval of the member
+	// approver_id, or that is blocked (block 1, approver_id NULL). A glob
+	// has at most one rule per workspace. On Parley the rule is also in the
+	// hub's policy, named outpost-<id>. id is a UUID v4; created_at is RFC
+	// 3339 UTC with milliseconds, and ties in time are broken by rowid.
+	// created_by is NULL when the admin token wrote the rule.
+	`CREATE TABLE IF NOT EXISTS outpost_protected_paths (
+	id TEXT NOT NULL PRIMARY KEY,
+	workspace_id TEXT NOT NULL REFERENCES outpost_workspaces(id) ON DELETE CASCADE,
+	glob TEXT NOT NULL,
+	approver_id TEXT,
+	block INTEGER NOT NULL CHECK ((block = 1) = (approver_id IS NULL)),
+	created_at TEXT NOT NULL,
+	created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+	UNIQUE (workspace_id, glob)
 )`,
 }
 

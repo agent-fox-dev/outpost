@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "workspaces_and_hubs",
   "schema_version": 3,
-  "updated_at": "2026-12-19T22:20:00Z",
+  "updated_at": "2026-12-19T22:27:37Z",
   "activation": {
     "profile": "full",
     "intent_hash": "780966f849bce64a43742b044012572119796ad078456165c29e392a9250fe3b",
@@ -524,7 +524,173 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestProtect_StoresAndWritesTheRule",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestProtect_RejectsBadRules",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestUnprotect_RemovesOutpostsRule",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestUnprotect_OnlyOutpostsRules",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "changed_after_red": "The shared test file's helper that finds hub writes now ignores git fetches (git-upload-pack) and requests made before the protect call; the corrected file was run against the task's start tree (git archive of 90fec3d) and every test of it failed there (404 on the protect and unprotect routes, warnings and protected_paths of a registration).",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_WarnsWithoutProtectedPaths",
+              "failed": {
+                "at": "2026-12-19T22:23:02Z",
+                "tree": "048df5ad697c810680a8b59a3b7a833d1522cae6",
+                "commit": "90fec3d4a0af1a6ced25db62825e5ea69c868c18",
+                "patch": "6dac2be308b8df1d345936aeccc6417d32c49e4b2b933b4e38a8544d518479d7"
+              },
+              "passed": {
+                "at": "2026-12-19T22:27:35Z",
+                "tree": "f308091c89d0d98a66d83b4d3644b29636b1c48a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/protect_test.go",
+              "red": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd",
+              "green": "5cf301c1afe73b11e07621222194ee675d1e48f9f5b3d39f27b6e14549c285dd"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "02328d5eba3c2f0da1b64eae1b03cb10d5a2fe3f927ac24f7cf06cb7d964e7a6"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "468355fcbe9eccab92297c184a6d4e4e02fd695b81e5a91ec098f21d721a3b2f"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "f4502333f5d7ad4c55a356603bf676cee4655d49381f3a2fc6c6b6cecfe50200"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "5da282eba456daf954fecd32e33bf0227db5115b7a361ff3d3b9f40cb8df0019"
+        },
+        {
+          "path": "internal/workspaces/protect.go",
+          "absent": true
+        },
+        {
+          "path": "internal/workspaces/protect_test.go",
+          "sha256": "2c439d8337fd1a399f370091c9d040fa008a60d69453b44ac6f8922aa0ceb1bd"
+        },
+        {
+          "path": "internal/workspaces/register.go",
+          "sha256": "5af5f8947e0df3e520525a2eb60d11fc5d5827d01cf81417e1520f7f37409d20"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "02747731e58200e3f4c254d0e6918a8a834f4df736d303c139110f42a835cc3a"
+        }
+      ]
     },
     {
       "id": 4,

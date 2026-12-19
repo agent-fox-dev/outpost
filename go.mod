@@ -3,6 +3,7 @@ module github.com/agent-fox-dev/outpost
 go 1.27
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v4 v4.15.4
 	github.com/pb33f/libopenapi v0.38.7

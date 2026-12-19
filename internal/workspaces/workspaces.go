@@ -69,6 +69,8 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("", h.write(h.register))
 	g.GET("", h.read(h.list))
 	g.GET("/:ref", h.read(h.get))
+	g.POST("/:ref/protected", h.write(h.protect))
+	g.DELETE("/:ref/protected", h.write(h.unprotect))
 }
 
 // read wraps a reading handler with the scope check team:read.
@@ -169,24 +171,29 @@ type workspace struct {
 	StateReason  string
 	Models       map[string]Model
 	Paused       bool
+	// HubRules are the paths of the hub's own policy, as last read.
+	HubRules []ProtectedPath
 }
 
 // columns are the columns a workspace is read from, in the order scan
 // takes them.
 const columns = `id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
 	health_timeout_s, image, credential, items_allowed, items_reason, weak_policy, state,
-	state_reason, models, paused`
+	state_reason, models, paused, hub_rules`
 
 type scanner interface{ Scan(dest ...any) error }
 
 // scan reads a workspace of the columns.
 func scan(row scanner) (*workspace, error) {
 	var w workspace
-	var models string
+	var models, hubRules string
 	if err := row.Scan(&w.ID, &w.Name, &w.Hub, &w.Repo, &w.HubURL, &w.CredentialUser, &w.DefaultBranch,
 		&w.HealthCommand, &w.HealthTimeoutS, &w.Image, &w.Credential, &w.ItemsAllowed, &w.ItemsReason,
-		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused); err != nil {
+		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules); err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(hubRules), &w.HubRules); err != nil {
+		return nil, fmt.Errorf("reading the hub rules of workspace %s: %w", w.ID, err)
 	}
 	if err := json.Unmarshal([]byte(models), &w.Models); err != nil {
 		return nil, fmt.Errorf("reading the models of workspace %s: %w", w.ID, err)
@@ -226,10 +233,11 @@ func (h *Handlers) spec(w *workspace, credential bool) (hub.Spec, error) {
 	return s, nil
 }
 
-// view is the workspace as the API answers it. The guarantee and the
-// capabilities are those of its kind of hub, which the hub is not asked
-// for.
-func (h *Handlers) view(w *workspace) (View, error) {
+// view is the workspace as the API answers it, read with q. The guarantee
+// and the capabilities are those of its kind of hub, and its protected
+// paths are those stored: the hub is not asked for any of them. The
+// warning line is answered only when no path is protected.
+func (h *Handlers) view(ctx context.Context, q querier, w *workspace) (View, error) {
 	spec, err := h.spec(w, false)
 	if err != nil {
 		return View{}, err
@@ -238,13 +246,17 @@ func (h *Handlers) view(w *workspace) (View, error) {
 	if err != nil {
 		return View{}, fmt.Errorf("opening the hub of workspace %s: %w", w.Name, err)
 	}
+	paths, err := protectedPaths(ctx, q, w)
+	if err != nil {
+		return View{}, err
+	}
 	v := View{
 		ID: w.ID, Name: w.Name, Hub: w.Hub, Repo: w.Repo, HubURL: w.HubURL,
 		DefaultBranch: w.DefaultBranch, HealthCommand: w.HealthCommand, HealthTimeoutS: w.HealthTimeoutS,
 		Image: w.Image, State: w.State, StateReason: w.StateReason, Guarantee: hb.Guarantee(),
 		ItemsAllowed: w.ItemsAllowed, ItemsReason: w.ItemsReason, WeakPolicy: w.WeakPolicy,
 		RequiredChecks: requiredChecks(w.Hub), Capabilities: hb.Capabilities(),
-		ProtectedPaths: []ProtectedPath{}, Models: w.Models, Paused: w.Paused, Warnings: []string{},
+		ProtectedPaths: paths, Models: w.Models, Paused: w.Paused, Warnings: []string{},
 	}
 	if len(v.ProtectedPaths) == 0 {
 		v.Warnings = append(v.Warnings, WarnNoProtectedPath)
@@ -264,36 +276,48 @@ func requiredChecks(kind string) []string {
 
 // list answers every workspace, ordered by name.
 func (h *Handlers) list(c echo.Context) error {
-	rows, err := h.DB.SqlDB.QueryContext(c.Request().Context(), `SELECT `+columns+` FROM outpost_workspaces ORDER BY name`)
+	ctx := c.Request().Context()
+	stored, err := h.all(ctx)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	out := []View{}
-	for rows.Next() {
-		w, err := scan(rows)
-		if err != nil {
-			return err
-		}
-		v, err := h.view(w)
+	for _, w := range stored {
+		v, err := h.view(ctx, h.DB.SqlDB, w)
 		if err != nil {
 			return err
 		}
 		out = append(out, v)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	return c.JSON(http.StatusOK, map[string][]View{"workspaces": out})
+}
+
+// all reads every workspace, ordered by name.
+func (h *Handlers) all(ctx context.Context) ([]*workspace, error) {
+	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT `+columns+` FROM outpost_workspaces ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*workspace
+	for rows.Next() {
+		w, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 // get answers the workspace :ref names.
 func (h *Handlers) get(c echo.Context) error {
-	w, err := find(c.Request().Context(), h.DB.SqlDB, c.Param("ref"))
+	ctx := c.Request().Context()
+	w, err := find(ctx, h.DB.SqlDB, c.Param("ref"))
 	if err != nil {
 		return err
 	}
-	v, err := h.view(w)
+	v, err := h.view(ctx, h.DB.SqlDB, w)
 	if err != nil {
 		return err
 	}

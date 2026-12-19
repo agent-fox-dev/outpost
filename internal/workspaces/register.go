@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
-	"github.com/txsvc/apikit"
 
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -252,7 +252,8 @@ func (r *registration) readCredential(fields map[string]json.RawMessage) error {
 }
 
 // readProtected reads the protected rules, answering the first that fails
-// prefixed "protected[<i>]: ".
+// prefixed "protected[<i>]: "; a glob given twice is refused like a glob
+// already protected.
 func (h *Handlers) readProtected(ctx context.Context, fields map[string]json.RawMessage, r *registration) error {
 	raw, found := fields["protected"]
 	if !found || string(raw) == "null" {
@@ -274,6 +275,9 @@ func (h *Handlers) readProtected(ctx context.Context, fields map[string]json.Raw
 				return echo.NewHTTPError(he.Code, fmt.Sprintf("protected[%d]: %v", i, he.Message))
 			}
 			return err
+		}
+		if slices.ContainsFunc(r.protected, func(q ProtectRule) bool { return q.Glob == p.Glob }) {
+			return echo.NewHTTPError(http.StatusConflict, fmt.Sprintf("protected[%d]: %s", i, msgAlreadyProtected(p.Glob)))
 		}
 		r.protected = append(r.protected, p)
 	}
@@ -316,47 +320,8 @@ func (h *Handlers) readProtectRule(ctx context.Context, fields map[string]json.R
 }
 
 // validPattern reports whether glob is a valid pattern of
-// github.com/bmatcuk/doublestar/v4 with '/' as the separator: every
-// character class and alternation closed, no escape at its end.
-func validPattern(glob string) bool {
-	depth := 0
-	for i := 0; i < len(glob); i++ {
-		switch glob[i] {
-		case '\\':
-			if i++; i >= len(glob) {
-				return false
-			}
-		case '[':
-			i++
-			if i < len(glob) && (glob[i] == '^' || glob[i] == '!') {
-				i++
-			}
-			if i < len(glob) && glob[i] == ']' {
-				i++
-			}
-			closed := false
-			for ; i < len(glob); i++ {
-				if glob[i] == '\\' {
-					i++
-				} else if glob[i] == ']' {
-					closed = true
-					break
-				}
-			}
-			if !closed {
-				return false
-			}
-		case '{':
-			depth++
-		case '}':
-			if depth == 0 {
-				return false
-			}
-			depth--
-		}
-	}
-	return depth == 0
-}
+// github.com/bmatcuk/doublestar/v4.
+func validPattern(glob string) bool { return doublestar.ValidatePattern(glob) }
 
 // readModels reads a models object: each of the roles to {model of 1 to
 // 128 characters, provider of 1 to 64 characters or absent}; a role set to
@@ -395,8 +360,12 @@ func readModels(raw json.RawMessage) (map[string]Model, error) {
 }
 
 // register serves POST /workspaces: it checks the body, refuses a name
-// that is taken, runs the four checks, and only when they pass stores the
-// workspace with its credential sealed and answers it.
+// that is taken, runs the four checks, and only when they pass writes the
+// protected rules into the policy of a Parley hub, stores the workspace
+// with its credential sealed, its protected rules and the hub's own rules
+// the policy check read, and answers it. A rule the hub refuses stores
+// nothing, and the rules already written are removed from the hub; an
+// adopted policy is kept.
 func (h *Handlers) register(c echo.Context) error {
 	ctx := c.Request().Context()
 	r, err := h.readRegistration(c)
@@ -411,13 +380,14 @@ func (h *Handlers) register(c echo.Context) error {
 	if taken {
 		return echo.NewHTTPError(http.StatusConflict, msgExists(r.name))
 	}
-	hb, err := h.openHub(hub.Spec{
+	opened, err := h.openHub(hub.Spec{
 		Kind: r.kind, Repo: r.repo, HubURL: r.hubURL, Credential: r.credential,
 		CredentialUser: r.credentialUser, DefaultBranch: r.defaultBranch,
 	})
 	if err != nil {
 		return bad(err.Error())
 	}
+	hb := watchPolicy(opened)
 
 	eng := h.Engine
 	if eng == nil {
@@ -431,6 +401,27 @@ func (h *Handlers) register(c echo.Context) error {
 	if err != nil {
 		return answerCheck(err)
 	}
+	pol, _ := hb.last()
+	hubRules, err := json.Marshal(hubPaths(r.kind, pol))
+	if err != nil {
+		return err
+	}
+
+	// The hub accepts the rules before they are stored.
+	ruleIDs := make([]string, len(r.protected))
+	var written []string
+	for i, p := range r.protected {
+		ruleIDs[i] = uuid.NewString()
+		if r.kind != hub.KindParley {
+			continue
+		}
+		rule := hubRule(ruleIDs[i], p)
+		if err := hb.WriteRule(ctx, rule); err != nil {
+			removeRules(ctx, hb, written)
+			return answerHub(err)
+		}
+		written = append(written, rule.Name)
+	}
 
 	var sealed []byte
 	if len(r.credential) > 0 {
@@ -442,10 +433,7 @@ func (h *Handlers) register(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	var createdBy any
-	if info := apikit.GetAuthInfo(c); info != nil && info.CredentialType != "admin_token" {
-		createdBy = info.UserID
-	}
+	by := createdBy(c)
 	id := uuid.NewString()
 	err = h.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
@@ -454,12 +442,12 @@ func (h *Handlers) register(c echo.Context) error {
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch,
 			   health_command, health_timeout_s, image, credential, items_allowed, items_reason, weak_policy,
-			   state, state_reason, models, paused, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?)
+			   state, state_reason, models, paused, hub_rules, created_at, created_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?, ?)
 			 ON CONFLICT (name) DO NOTHING`,
 			id, r.name, r.kind, r.repo, r.hubURL, r.credentialUser, r.defaultBranch,
 			r.healthCommand, r.healthTimeoutS, r.image, sealed, items.allowed, items.reason, items.weakPolicy,
-			StateGreen, string(models), time.Now().UTC().Format(audit.TimeLayout), createdBy,
+			StateGreen, string(models), string(hubRules), time.Now().UTC().Format(audit.TimeLayout), by,
 		)
 		if err != nil {
 			return err
@@ -468,6 +456,11 @@ func (h *Handlers) register(c echo.Context) error {
 			return err
 		} else if n == 0 {
 			return echo.NewHTTPError(http.StatusConflict, msgExists(r.name))
+		}
+		for i, p := range r.protected {
+			if _, err := insertProtected(ctx, tx, ruleIDs[i], id, p, by); err != nil {
+				return err
+			}
 		}
 		if items.weakPolicy {
 			return audit.Record(ctx, tx, audit.Entry{
@@ -481,13 +474,14 @@ func (h *Handlers) register(c echo.Context) error {
 		return nil
 	})
 	if err != nil {
+		removeRules(ctx, hb, written)
 		return err
 	}
 	w, err := find(ctx, h.DB.SqlDB, id)
 	if err != nil {
 		return err
 	}
-	v, err := h.view(w)
+	v, err := h.view(ctx, h.DB.SqlDB, w)
 	if err != nil {
 		return err
 	}
