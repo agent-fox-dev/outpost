@@ -9,6 +9,8 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -16,6 +18,8 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/servertest"
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
 const podmanImage = "docker.io/library/alpine:3.21"
@@ -114,5 +118,75 @@ func TestPodman_TimeoutKillsAndRemovesTheContainer(t *testing.T) {
 	}
 	if left := leftOverContainers(t); left != "" {
 		t.Fatalf("the timed-out container remains:\n%s", left)
+	}
+}
+
+// gitImage is an image of alpine with git, which a workspace's image must
+// hold.
+const gitImage = "localhost/outpost-test-git"
+
+// buildGitImage builds gitImage from alpine with git installed.
+func buildGitImage(t *testing.T) {
+	t.Helper()
+	build := exec.Command("podman", "build", "-q", "-t", gitImage, "-f", "-", t.TempDir())
+	build.Stdin = strings.NewReader("FROM " + podmanImage + "\nRUN apk add --no-cache git\n")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("podman build: %v\n%s", err, out)
+	}
+}
+
+// hostAddress is a non-loopback IPv4 address of the host, which both this
+// process and the containers reach.
+func hostAddress(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+			return n.IP.String()
+		}
+	}
+	t.Fatal("the host has no non-loopback IPv4 address")
+	return ""
+}
+
+// leftOverVolumes lists the volumes of Outpost's health checks that remain.
+func leftOverVolumes(t *testing.T) string {
+	t.Helper()
+	out, err := exec.Command("podman", "volume", "ls", "--format", "{{.Name}}").CombinedOutput()
+	if err != nil {
+		t.Fatalf("podman volume ls: %v\n%s", err, out)
+	}
+	var left []string
+	for _, name := range strings.Fields(string(out)) {
+		if strings.HasPrefix(name, "outpost-health-") {
+			left = append(left, name)
+		}
+	}
+	return strings.Join(left, " ")
+}
+
+func TestPodman_HealthCheckRegistersAWorkspace(t *testing.T) {
+	buildGitImage(t)
+	repo := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, hostAddress(t)+":0", repo)
+	s := servertest.New(t, servertest.WithEngine(engine.NewPodman(engine.ResolveSocket("", os.Getenv))))
+	_, adminKey := s.AdminKey(t)
+	volumesBefore := leftOverVolumes(t)
+
+	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", adminKey, map[string]any{
+		"name": "site", "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
+		"health_command": "test -f README.md", "image": gitImage,
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("registering on Podman: status %d: %s", r.Status, r.Body)
+	}
+	if left := leftOverContainers(t); left != "" {
+		t.Fatalf("containers of the check remain:\n%s", left)
+	}
+	if left := leftOverVolumes(t); left != volumesBefore {
+		t.Fatalf("volumes of the check remain: %s (before: %s)", left, volumesBefore)
 	}
 }
