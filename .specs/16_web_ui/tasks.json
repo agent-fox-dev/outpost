@@ -1,0 +1,203 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "16",
+  "spec_name": "web_ui",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "sign-in and invites"
+    },
+    {
+      "spec": "05",
+      "reason": "tasks"
+    },
+    {
+      "spec": "06",
+      "reason": "the event stream"
+    },
+    {
+      "spec": "07",
+      "reason": "previews and the terminal"
+    },
+    {
+      "spec": "08",
+      "reason": "the inbox and decisions"
+    },
+    {
+      "spec": "10",
+      "reason": "sharing, diff and comments"
+    },
+    {
+      "spec": "11",
+      "reason": "items"
+    },
+    {
+      "spec": "12",
+      "reason": "versions and checks"
+    },
+    {
+      "spec": "13",
+      "reason": "lands"
+    },
+    {
+      "spec": "15",
+      "reason": "rules and the brief"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Serve the UI and sign in",
+      "criteria": [
+        "REQ-1",
+        "REQ-2.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/web_test.go, api_test.go and browser_test.go (package web_test, as servertest imports server, which imports web) and confirm they fail",
+        "Create package internal/web embedding static/ (index.html, css/app.css, js/*.js modules, vendor/xterm with its LICENSE) and Register(e *echo.Echo) serving /ui/ with the SPA fallback for paths without an extension, the CSP on every answer, ETag and no-cache, the redirects of / and /join/:token, /ui/invite/:token as its own route serving index.html; the home page showing the signed-in username; call it from server.build",
+        "Create internal/web/webtest with Browser(t, origin) *B and SignIn, Open, Click, Type, WaitText, Eval, Requests (with At), WSFramesSent, Resize and WaitTab as the shared setup gives them; add servertest.WithOAuthProvider(name, fake) configuring a further github-type provider; add servertest.WithSelfExternalURL() (a reserved free port written as port and external_url); make internal/testutil/fakeoauth.go's GET /authorize redirect to redirect_uri with the state and a code for the identity of its new Next(login, email); add github.com/chromedp/chromedp and github.com/tdewolff/parse/v2 to go.mod",
+        "Write the sign-in (setting state and redirect_uri on the provider's authorize_url with URLSearchParams.set, redirect_uri from location.origin), callback (refusing a missing, different or already used state, and removing it on read), sign-out and invite pages",
+        "Write static/js/api.js (api(method, path, body, query), path relative to /api/v1, the bearer key when one is held, the error envelope's message thrown) and static/js/app.js's route table, which maps each path pattern to a view module loaded with import() and calls its mount(el, params, query), the returned function cleaning up; later tasks add their routes to it; add a middleware beside package 02's redactInviteToken rewriting paths under /join/ and /ui/invite/ to /join/{token} and /ui/invite/{token} before the request is logged"
+      ],
+      "touches": [
+        "internal/web/web.go",
+        "internal/web/web_test.go",
+        "internal/web/browser_test.go",
+        "internal/web/webtest/webtest.go",
+        "internal/web/static/index.html",
+        "internal/web/static/js/app.js",
+        "internal/web/static/js/signin.js",
+        "internal/web/static/css/app.css",
+        "internal/server/server.go",
+        "go.mod",
+        "go.sum",
+        "internal/servertest/servertest.go",
+        "internal/testutil/fakeoauth.go",
+        "internal/web/api_test.go",
+        "internal/web/static/js/api.js",
+        "internal/server/signin.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "The event stream and the task view",
+      "criteria": [
+        "REQ-2.2",
+        "REQ-2.3",
+        "REQ-3.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write static/js/stream.js: one fetch of /api/v1/events (no ?task) with the bearer key parsing SSE, subscribe({types, task, item}, handler) filtering in the page and returning an unsubscribe, onGone(reload) per view, Last-Event-ID on reconnect after 1, 2, 4 and then 5 s at most, and 410 handling",
+        "Add servertest.DropStreams() calling package 06's events.CloseStreams() and servertest.RefuseStreams(n) answering the next n stream requests 503 (0 ending a refusal), for tests",
+        "Write the task view (transcript.js and tasks.js: transcript, composer, stop, notes, sharing, take-over) and add its route to app.js"
+      ],
+      "touches": [
+        "internal/web/static/js/stream.js",
+        "internal/servertest/servertest.go",
+        "internal/web/browser_test.go",
+        "internal/web/static/js/tasks.js",
+        "internal/web/static/js/transcript.js",
+        "internal/web/static/js/app.js"
+      ],
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Item view and lists",
+      "criteria": [
+        "REQ-3.2",
+        "REQ-3.3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the task list (in tasks.js) and the item list and view (items.js: state, thread, versions, lands, and the viewer's open decisions from GET /me/inbox), re-reading versions, lands and the inbox on the item's item.state and notification events, with the filters REQ-3.3 lists, and add their routes to app.js"
+      ],
+      "touches": [
+        "internal/web/static/js/tasks.js",
+        "internal/web/static/js/items.js",
+        "internal/web/browser_test.go",
+        "internal/web/static/js/app.js"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 4,
+      "title": "The needs-you list",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the inbox page: requests and decisions with their options, comment and record (on requests and decisions), mentions and done entries dismissed, waiting on"
+      ],
+      "touches": [
+        "internal/web/static/js/inbox.js",
+        "internal/web/browser_test.go",
+        "internal/web/static/js/app.js"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Diff, previews and terminal",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the diff page parsing the unified patch into files and hunks with new-file line numbers, the line comment box, the previews panel listing every declared service and the terminal with xterm.js (the @xterm/xterm 5 ES module build xterm.mjs, vendored) over the ticket's WebSocket; vendor xterm.css; add to package 07's preview answers the header Content-Security-Policy 'sandbox allow-scripts allow-forms allow-popups' so previews run in an opaque origin"
+      ],
+      "touches": [
+        "internal/web/static/js/diff.js",
+        "internal/web/static/js/terminal.js",
+        "internal/web/static/vendor/xterm/xterm.mjs",
+        "internal/web/static/vendor/xterm/LICENSE",
+        "internal/web/browser_test.go",
+        "internal/web/static/vendor/xterm/xterm.css",
+        "internal/tasks/preview.go",
+        "internal/tasks/preview_test.go",
+        "internal/web/static/js/app.js"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Settings",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/web/browser_test.go and confirm they fail",
+        "Write the workspace (models, health command, health timeout, image, protected paths, allowed hosts, pause), team, audit (action, actor, since, until, paging) and account settings pages, showing errors under their fields, each field saved by a request of its own",
+        "Add TestE2E_WebTask and TestE2E_WebDecision to cmd/outpost/e2e_test.go as the paths give them"
+      ],
+      "touches": [
+        "internal/web/static/js/settings.js",
+        "internal/web/browser_test.go",
+        "cmd/outpost/e2e_test.go",
+        "internal/web/static/js/app.js"
+      ],
+      "depends_on": [
+        1,
+        2
+      ]
+    }
+  ]
+}
