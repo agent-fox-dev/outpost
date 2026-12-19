@@ -64,6 +64,25 @@ var schema = []string{
 	updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
 	UNIQUE (scope, owner_id, name)
 )`,
+	// outpost_audit is the audit log: one row per change to the team's
+	// access, keys and secrets, written in the change's own transaction.
+	// AUTOINCREMENT never reuses an id, so ids order the entries as they
+	// were written. at is RFC 3339 UTC with milliseconds. actor_kind is
+	// 'member' or 'admin_token'; actor_id is the member's user id, '' for
+	// the admin token. details is a JSON object that never holds a secret
+	// or credential value.
+	`CREATE TABLE IF NOT EXISTS outpost_audit (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	at TEXT NOT NULL,
+	actor_kind TEXT NOT NULL,
+	actor_id TEXT NOT NULL,
+	action TEXT NOT NULL,
+	subject_kind TEXT NOT NULL,
+	subject_id TEXT NOT NULL,
+	details TEXT NOT NULL
+)`,
+	// The pruner removes entries by their time.
+	`CREATE INDEX IF NOT EXISTS outpost_audit_at ON outpost_audit (at)`,
 }
 
 // Migrate creates every Outpost table that does not exist yet.

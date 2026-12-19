@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
@@ -37,6 +39,9 @@ type Options struct {
 	// Pre is middleware run before every other on each request, outermost
 	// first; tests use it to observe exchanges.
 	Pre []echo.MiddlewareFunc
+	// AuditPruneEvery is how often the running server removes audit entries
+	// older than a year; zero means audit.PruneEvery.
+	AuditPruneEvery time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -56,6 +61,9 @@ type Server struct {
 	db     *apikit.DB
 	teamID string
 	vault  *vault.Vault
+
+	pruneEvery time.Duration
+	stopPruner func()
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -116,6 +124,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if err := store.Migrate(ctx, db.SqlDB); err != nil {
 		return nil, err
 	}
+	// Entries older than a year go at every start, then every pruneEvery
+	// while the server runs.
+	if err := audit.Prune(ctx, db.SqlDB, time.Now()); err != nil {
+		return nil, fmt.Errorf("pruning the audit log: %w", err)
+	}
 	// The secret key is loaded before anything listens: a start whose key
 	// cannot open the values already sealed serves nothing.
 	v, err := loadVault(ctx, db)
@@ -167,8 +180,16 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	agentAccounts.Register(meGroup, teamGroup)
 	memberSecrets := &secrets.Handlers{DB: db, Vault: v, TeamID: teamID}
 	memberSecrets.Register(meGroup, teamGroup)
+	teamGroup.GET("/audit", team.AdminOnly(db.SqlDB, audit.ReadHandler(db.SqlDB)))
 
-	return &Server{api: api, db: db, teamID: teamID, vault: v}, nil
+	// The pruner starts last, once nothing can fail: Shutdown, or the end of
+	// Start, stops it.
+	pruneEvery := opts.AuditPruneEvery
+	if pruneEvery <= 0 {
+		pruneEvery = audit.PruneEvery
+	}
+	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
+	return &Server{api: api, db: db, teamID: teamID, vault: v, pruneEvery: pruneEvery, stopPruner: stop}, nil
 }
 
 // requirePermission is middleware that refuses a PAT without the permission
@@ -217,6 +238,9 @@ func printAdminToken(stdout io.Writer) error {
 // Start serves until shutdown. A failure to serve is a *StartError.
 func (s *Server) Start() error {
 	defer s.db.Close()
+	// Deferred last, so it runs first: the pruner stops before the database
+	// closes.
+	defer s.stopPruner()
 	if err := s.api.Start(); err != nil {
 		return startErr(err)
 	}
@@ -226,8 +250,11 @@ func (s *Server) Start() error {
 // Addr is the address the server listens on, once Start has bound it.
 func (s *Server) Addr() string { return s.api.Addr() }
 
-// Shutdown stops the server.
-func (s *Server) Shutdown(ctx context.Context) error { return s.api.Shutdown(ctx) }
+// Shutdown stops the audit pruner, then the server.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopPruner()
+	return s.api.Shutdown(ctx)
+}
 
 // Echo is the server's Echo instance.
 func (s *Server) Echo() *echo.Echo { return s.api.Echo() }
@@ -240,3 +267,7 @@ func (s *Server) TeamID() string { return s.teamID }
 
 // Vault seals and opens values under the server's secret key.
 func (s *Server) Vault() *vault.Vault { return s.vault }
+
+// AuditPruneEvery is how often the running server removes old audit
+// entries.
+func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }

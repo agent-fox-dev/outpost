@@ -318,6 +318,58 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /team/audit:
+    get:
+      operationId: readAuditLog
+      summary: The audit log, newest first
+      description: |
+        Admins only; a personal access token needs `team:admin`. Every
+        change to the team's invites, members' roles and membership, team
+        keys and secrets has one entry, written in the change's own
+        transaction; a refused change, or a role set to what it was, has
+        none. Entries are kept for 365 days. An entry's details never hold a
+        secret or credential value. Each filter given narrows the entries;
+        `since` and `until` are inclusive. The answer holds at most `limit`
+        entries; `next_before` is the last entry's id when more remain, to
+        be sent as `before` for the next page, else null.
+      parameters:
+        - name: action
+          in: query
+          description: Only entries of this action.
+          schema:
+            type: string
+            enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete]
+        - name: actor
+          in: query
+          description: Only entries whose actor has this user id.
+          schema: { type: string }
+        - name: since
+          in: query
+          description: Only entries at or after this time (RFC 3339); otherwise 400 "since must be an RFC 3339 time".
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: Only entries at or before this time (RFC 3339); otherwise 400 "until must be an RFC 3339 time".
+          schema: { type: string, format: date-time }
+        - name: before
+          in: query
+          description: Only entries whose id is lower than this one; otherwise 400 "before must be an entry id".
+          schema: { type: integer, minimum: 1 }
+        - name: limit
+          in: query
+          description: At most this many entries, 1 to 500; otherwise 400 "limit must be 1 to 500".
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: The entries, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
   /me/accounts:
     post:
       operationId: connectAccount
@@ -1344,6 +1396,53 @@ components:
           description: Ordered by name.
           items:
             $ref: "#/components/schemas/Secret"
+
+    AuditPage:
+      type: object
+      required: [entries, next_before]
+      properties:
+        entries:
+          type: array
+          description: Newest first.
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        next_before:
+          type: [integer, "null"]
+          description: The last entry's id when more entries remain, else null.
+
+    AuditEntry:
+      type: object
+      required: [id, at, actor, action, subject, details]
+      properties:
+        id: { type: integer }
+        at: { type: string, format: date-time, description: RFC 3339 UTC with milliseconds. }
+        actor:
+          type: object
+          required: [kind, id]
+          properties:
+            kind: { type: string, enum: [member, admin_token] }
+            id: { type: string, description: "The member's user id; empty for the admin token." }
+        action:
+          type: string
+          enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete]
+        subject:
+          type: object
+          required: [kind, id]
+          description: |
+            An invite by its id, a member by their user id, a team key by its
+            id, a member's secret as "<owner id>:<name>", a team secret by its
+            name.
+          properties:
+            kind: { type: string, enum: [invite, member, team_key, member_secret, team_secret] }
+            id: { type: string }
+        details:
+          type: object
+          description: |
+            What else the change says, never a secret or credential value:
+            {from, to} in team roles for member.role, {role, expires_at} for
+            invite.create, {role} for invite.revoke and invite.accept,
+            {agent, name} for team_key.add, else empty.
+          additionalProperties: true
 
     SessionPreview:
       type: object

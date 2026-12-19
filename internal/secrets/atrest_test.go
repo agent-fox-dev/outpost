@@ -96,6 +96,7 @@ func TestValues_NeverStoredPlainOrReturned(t *testing.T) {
 		"/api/v1/me/session-preview?agent=claude-code",
 		"/api/v1/team/keys",
 		"/api/v1/team/secrets",
+		"/api/v1/team/audit",
 	}
 
 	rapid.Check(t, func(rt *rapid.T) {

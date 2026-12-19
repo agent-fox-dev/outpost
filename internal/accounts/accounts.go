@@ -17,6 +17,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 )
@@ -170,7 +171,8 @@ func readAccount(c echo.Context, teamKey bool) (newAccount, error) {
 
 // insert seals the credential and stores the account in one transaction;
 // check, when not nil, runs first inside it. ownerID is empty for a team
-// key; createdBy is nil when the admin token adds the row.
+// key, whose addition is audited in the same transaction; createdBy is nil
+// when the admin token adds the row.
 func (h *Handlers) insert(c echo.Context, req newAccount, ownerID string, createdBy any, check func(*sql.Tx) error) (Account, error) {
 	sealed, err := h.Vault.Seal([]byte(req.credential))
 	if err != nil {
@@ -192,18 +194,31 @@ func (h *Handlers) insert(c echo.Context, req newAccount, ownerID string, create
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO outpost_agent_accounts (id, owner_id, agent, kind, name, sealed, created_at, created_by)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			a.ID, a.OwnerID, a.Agent, a.Kind, a.Name, sealed, a.CreatedAt, createdBy,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+		if !a.Team {
+			return nil
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor:       audit.ActorFrom(c),
+			Action:      audit.ActionTeamKeyAdd,
+			SubjectKind: audit.SubjectTeamKey,
+			SubjectID:   a.ID,
+			Details:     map[string]any{"agent": a.Agent, "name": a.Name},
+		})
 	})
 	return a, err
 }
 
 // remove deletes the row with the id and owner in one transaction, after
-// check when it is not nil; no such row answers 404 with notFound.
+// check when it is not nil; no such row answers 404 with notFound. The
+// removal of a team key (ownerID empty) is audited in the same
+// transaction.
 func (h *Handlers) remove(c echo.Context, id, ownerID, notFound string, check func(*sql.Tx) error) error {
 	ctx := c.Request().Context()
 	return h.DB.WithTx(ctx, func(tx *sql.Tx) error {
@@ -222,7 +237,15 @@ func (h *Handlers) remove(c echo.Context, id, ownerID, notFound string, check fu
 		} else if n == 0 {
 			return echo.NewHTTPError(http.StatusNotFound, notFound)
 		}
-		return nil
+		if ownerID != "" {
+			return nil
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor:       audit.ActorFrom(c),
+			Action:      audit.ActionTeamKeyRemove,
+			SubjectKind: audit.SubjectTeamKey,
+			SubjectID:   id,
+		})
 	})
 }
 

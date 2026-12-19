@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "agent_accounts_secrets_and_audit",
   "schema_version": 3,
-  "updated_at": "2026-12-19T21:00:42Z",
+  "updated_at": "2026-12-19T21:10:00Z",
   "activation": {
     "profile": "full",
     "intent_hash": "6514767b1a135655a3f1e2af82f7e6b26db982e37db912cf427b80bd10772ca2",
@@ -644,7 +644,192 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/audit:TestAuditEntries_PerChange",
+              "failed": {
+                "at": "2026-12-19T21:06:13Z",
+                "tree": "a573cd57c4cf2529ba54a39598a2ad794d51cc83",
+                "commit": "cc0ccd7575bcc13783504aa20911fac7f841ece6",
+                "patch": "00611b66e7f40ee8d8fb5c486d1d9583f989fbdb6b6dec4d70fcabdcd861da8a"
+              },
+              "passed": {
+                "at": "2026-12-19T21:09:59Z",
+                "tree": "dbcf8a552703312569ae07b7c05bc8abce969009"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/audit/audit_test.go",
+              "red": "31ac3aace9ac19d9488928560ed4dc753820cc88c95bb012a32b386902d1e24f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/audit:TestAuditEntries_NoneForRefusedChanges",
+              "failed": {
+                "at": "2026-12-19T21:06:13Z",
+                "tree": "a573cd57c4cf2529ba54a39598a2ad794d51cc83",
+                "commit": "cc0ccd7575bcc13783504aa20911fac7f841ece6",
+                "patch": "00611b66e7f40ee8d8fb5c486d1d9583f989fbdb6b6dec4d70fcabdcd861da8a"
+              },
+              "passed": {
+                "at": "2026-12-19T21:09:59Z",
+                "tree": "dbcf8a552703312569ae07b7c05bc8abce969009"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/audit/audit_test.go",
+              "red": "31ac3aace9ac19d9488928560ed4dc753820cc88c95bb012a32b386902d1e24f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/audit:TestReadAudit_FiltersAndPages",
+              "failed": {
+                "at": "2026-12-19T21:06:13Z",
+                "tree": "a573cd57c4cf2529ba54a39598a2ad794d51cc83",
+                "commit": "cc0ccd7575bcc13783504aa20911fac7f841ece6",
+                "patch": "00611b66e7f40ee8d8fb5c486d1d9583f989fbdb6b6dec4d70fcabdcd861da8a"
+              },
+              "passed": {
+                "at": "2026-12-19T21:09:59Z",
+                "tree": "dbcf8a552703312569ae07b7c05bc8abce969009"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/audit/audit_test.go",
+              "red": "31ac3aace9ac19d9488928560ed4dc753820cc88c95bb012a32b386902d1e24f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/audit:TestReadAudit_RejectsBadRequests",
+              "failed": {
+                "at": "2026-12-19T21:06:13Z",
+                "tree": "a573cd57c4cf2529ba54a39598a2ad794d51cc83",
+                "commit": "cc0ccd7575bcc13783504aa20911fac7f841ece6",
+                "patch": "00611b66e7f40ee8d8fb5c486d1d9583f989fbdb6b6dec4d70fcabdcd861da8a"
+              },
+              "passed": {
+                "at": "2026-12-19T21:09:59Z",
+                "tree": "dbcf8a552703312569ae07b7c05bc8abce969009"
+              }
+            },
+            {
+              "test": "./internal/server:TestScopes_EndpointNeedsItsScope/read_the_audit_log",
+              "failed": {
+                "at": "2026-12-19T21:06:13Z",
+                "tree": "a573cd57c4cf2529ba54a39598a2ad794d51cc83",
+                "commit": "cc0ccd7575bcc13783504aa20911fac7f841ece6",
+                "patch": "00611b66e7f40ee8d8fb5c486d1d9583f989fbdb6b6dec4d70fcabdcd861da8a"
+              },
+              "passed": {
+                "at": "2026-12-19T21:09:59Z",
+                "tree": "dbcf8a552703312569ae07b7c05bc8abce969009"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/audit/audit_test.go",
+              "red": "31ac3aace9ac19d9488928560ed4dc753820cc88c95bb012a32b386902d1e24f"
+            },
+            {
+              "path": "internal/server/scopes_test.go",
+              "red": "7e4c1589c25b825a1b521bf1a1f4884742c595b5022808655d99fcd53f79b0a3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/audit:TestPrune_KeepsOneYear",
+              "failed": {
+                "at": "2026-12-19T21:06:13Z",
+                "tree": "a573cd57c4cf2529ba54a39598a2ad794d51cc83",
+                "commit": "cc0ccd7575bcc13783504aa20911fac7f841ece6",
+                "patch": "00611b66e7f40ee8d8fb5c486d1d9583f989fbdb6b6dec4d70fcabdcd861da8a"
+              },
+              "passed": {
+                "at": "2026-12-19T21:09:59Z",
+                "tree": "dbcf8a552703312569ae07b7c05bc8abce969009"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/audit/audit_test.go",
+              "red": "31ac3aace9ac19d9488928560ed4dc753820cc88c95bb012a32b386902d1e24f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "b487c7737434e0f5bde7dd462ec05d35ed226b926513708f16ba450913058ed4"
+        },
+        {
+          "path": "internal/accounts/accounts.go",
+          "sha256": "56cbc70e5cfc76dcf5d301a1132566b6dc6909a222e6c08a5f921b125e5603b3"
+        },
+        {
+          "path": "internal/audit/audit.go",
+          "sha256": "77757288ec64524e022ba9ad9f7ff81f258b707540d24a6007b5886109afee48"
+        },
+        {
+          "path": "internal/audit/audit_test.go",
+          "sha256": "31ac3aace9ac19d9488928560ed4dc753820cc88c95bb012a32b386902d1e24f"
+        },
+        {
+          "path": "internal/secrets/atrest_test.go",
+          "sha256": "6a9dd48f1b04c4f9321f1536ae90a11d2276df78c165c774b4b1b350a0cf1c0b"
+        },
+        {
+          "path": "internal/secrets/secrets.go",
+          "sha256": "2fa97db9d43c1e3ef13ac95b1ccfe48634573615cf72be3f7b851a0db1f9bb42"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "50d295b4155f23622a01e51c187271ff4bce4f9eade201e9395fde4ca0aee42a"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "69c2440d4865b5b86f34e5ab2224033588f99935286a2b7a3f9d5f52c1b2ccc0"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "00a2b61ec119399ca3572eedef633cd3a19f9fd62df595ea30e53c1b6fd2c607"
+        },
+        {
+          "path": "internal/team/invites.go",
+          "sha256": "99ef09ba986e51dd669cc7397a6077c9fffbd9f10d1079449701e847d2b11bab"
+        },
+        {
+          "path": "internal/team/members.go",
+          "sha256": "f91c95cb1deccec0054b33d3f690b82de5678a0bbd07a40a0d88c3d62f1de359"
+        }
+      ]
     },
     {
       "id": 5,

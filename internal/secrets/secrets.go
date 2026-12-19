@@ -17,6 +17,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 )
@@ -97,8 +98,9 @@ func readValue(c echo.Context) (name, value string, err error) {
 }
 
 // set seals the value and stores it under (scope, owner, name) in one
-// transaction, replacing the value of an existing secret of that name;
-// check, when not nil, runs first inside it.
+// transaction, replacing the value of an existing secret of that name, and
+// audits it in the same transaction; check, when not nil, runs first inside
+// it.
 func (h *Handlers) set(c echo.Context, scope, ownerID string, check func(*sql.Tx) error) error {
 	name, value, err := readValue(c)
 	if err != nil {
@@ -126,7 +128,10 @@ func (h *Handlers) set(c echo.Context, scope, ownerID string, check func(*sql.Tx
 			   sealed = excluded.sealed, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
 			uuid.NewString(), scope, ownerID, name, sealed, time.Now().UTC().Format(timeLayout), updatedBy,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		return record(c, tx, audit.ActionSecretSet, scope, ownerID, name)
 	})
 	if err != nil {
 		return answer(err)
@@ -158,7 +163,8 @@ func (h *Handlers) list(c echo.Context, scope, ownerID string) error {
 }
 
 // remove deletes the secret of (scope, owner) named in the path in one
-// transaction, after check when it is not nil; no such secret answers 404.
+// transaction, after check when it is not nil, and audits it in the same
+// transaction; no such secret answers 404.
 func (h *Handlers) remove(c echo.Context, scope, ownerID string, check func(*sql.Tx) error) error {
 	ctx := c.Request().Context()
 	err := h.DB.WithTx(ctx, func(tx *sql.Tx) error {
@@ -178,12 +184,29 @@ func (h *Handlers) remove(c echo.Context, scope, ownerID string, check func(*sql
 		} else if n == 0 {
 			return echo.NewHTTPError(http.StatusNotFound, MsgSecretNotFound)
 		}
-		return nil
+		return record(c, tx, audit.ActionSecretDelete, scope, ownerID, c.Param("name"))
 	})
 	if err != nil {
 		return answer(err)
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+// record writes the audit entry of a change to a secret: a personal
+// secret's subject is "<owner id>:<name>", a team secret's its name. The
+// entry never holds the value.
+func record(c echo.Context, tx *sql.Tx, action, scope, ownerID, name string) error {
+	e := audit.Entry{
+		Actor:       audit.ActorFrom(c),
+		Action:      action,
+		SubjectKind: audit.SubjectTeamSecret,
+		SubjectID:   name,
+	}
+	if scope == ScopeMember {
+		e.SubjectKind = audit.SubjectMemberSecret
+		e.SubjectID = ownerID + ":" + name
+	}
+	return audit.Record(c.Request().Context(), tx, e)
 }
 
 // callerID is the user id of the person calling a personal endpoint, which

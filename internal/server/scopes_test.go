@@ -123,6 +123,7 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 		{"revoke an invite", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/invites/" + newInvite(t) }, nil},
 		{"set a role", "team:admin", http.MethodPatch, func(t *testing.T) string { return "/api/v1/team/members/" + newMember(t) }, map[string]any{"role": "admin"}},
 		{"remove a member", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/members/" + newMember(t) }, nil},
+		{"read the audit log", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/audit" }, nil},
 	}
 	for _, e := range endpoints {
 		t.Run(e.name, func(t *testing.T) {
@@ -290,6 +291,7 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 		{http.MethodPut, "/api/v1/team/secrets/" + teamSecret, secretBody},
 		{http.MethodGet, "/api/v1/team/secrets", nil},
 		{http.MethodDelete, "/api/v1/team/secrets/" + teamSecret, nil},
+		{http.MethodGet, "/api/v1/team/audit", nil},
 	}
 	for _, c := range credentials {
 		for _, rt := range routes {

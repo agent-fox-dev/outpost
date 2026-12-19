@@ -7,6 +7,7 @@ package servertest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,9 +64,12 @@ type Server struct {
 }
 
 type config struct {
-	extraTOML string
-	recorder  bool
-	logLevel  string
+	extraTOML       string
+	recorder        bool
+	logLevel        string
+	configDir       string
+	dataDir         string
+	auditPruneEvery time.Duration
 }
 
 // Option configures New.
@@ -103,6 +107,21 @@ func ScopesBut(except string) []string {
 	return out
 }
 
+// WithDirs builds the server on the given configuration and data
+// directories instead of new temporary ones; config.toml is written into
+// the configuration directory. When the data directory's database is
+// already bootstrapped, no admin token is printed and AdminToken stays
+// empty.
+func WithDirs(configDir, dataDir string) Option {
+	return func(c *config) { c.configDir, c.dataDir = configDir, dataDir }
+}
+
+// WithAuditPruneEvery sets how often the running server removes audit
+// entries older than a year.
+func WithAuditPruneEvery(d time.Duration) Option {
+	return func(c *config) { c.auditPruneEvery = d }
+}
+
 // WithRecorder records every request and its answer in Server.Recorder.
 func WithRecorder() Option {
 	return func(c *config) { c.recorder = true }
@@ -119,7 +138,11 @@ func New(t testing.TB, opts ...Option) *Server {
 	}
 	s := &Server{t: t, OAuth: testutil.NewFakeOAuth(t)}
 
-	configDir, dataDir := t.TempDir(), t.TempDir()
+	configDir, dataDir := cfg.configDir, cfg.dataDir
+	if configDir == "" || dataDir == "" {
+		configDir, dataDir = t.TempDir(), t.TempDir()
+	}
+	bootstrapped := isBootstrapped(t, dataDir)
 	t.Setenv("XDG_CONFIG_HOME", configDir)
 	t.Setenv("XDG_DATA_HOME", dataDir)
 	toml := fmt.Sprintf(`[server]
@@ -149,17 +172,18 @@ userinfo_url = %q
 	}
 	var stdout bytes.Buffer
 	srv, err := server.New(context.Background(), server.Options{
-		AdminEmail: AdminEmail,
-		TeamName:   TeamName,
-		Stdout:     &stdout,
-		Pre:        pre,
+		AdminEmail:      AdminEmail,
+		TeamName:        TeamName,
+		Stdout:          &stdout,
+		Pre:             pre,
+		AuditPruneEvery: cfg.auditPruneEvery,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
 	s.srv = srv
 	s.AdminToken = adminTokenPattern.FindString(stdout.String())
-	if s.AdminToken == "" {
+	if s.AdminToken == "" && !bootstrapped {
 		t.Fatalf("the first start printed no admin token: %q", stdout.String())
 	}
 
@@ -187,8 +211,31 @@ userinfo_url = %q
 	return s
 }
 
+// isBootstrapped reports whether the data directory holds a database whose
+// bootstrap has run, so that a start on it prints no admin token.
+func isBootstrapped(t testing.TB, dataDir string) bool {
+	t.Helper()
+	path := filepath.Join(dataDir, "apikit.db")
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var done bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM admin_config WHERE key = 'admin_token_hash')`).Scan(&done); err != nil {
+		return false
+	}
+	return done
+}
+
 // TeamID is the id of the team's organization.
 func (s *Server) TeamID() string { return s.srv.TeamID() }
+
+// AuditPruneEvery is how often the server removes old audit entries.
+func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
 
 // DB is the database the server opened.
 func (s *Server) DB() *apikit.DB { return s.srv.DB() }
