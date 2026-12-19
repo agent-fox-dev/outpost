@@ -1,0 +1,10 @@
+.git
+.github
+.claude
+.specs
+test
+data
+*.db
+*.db-*
+Dockerfile
+compose.yaml

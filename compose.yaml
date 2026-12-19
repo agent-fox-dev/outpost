@@ -1,0 +1,17 @@
+# Outpost with its configuration and data on the named volume outpost-data.
+# The first start needs OUTPOST_ADMIN_EMAIL and prints the bootstrap admin
+# token once to the container log: docker compose logs outpost
+services:
+  outpost:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      OUTPOST_ADMIN_EMAIL: ${OUTPOST_ADMIN_EMAIL:-}
+      OUTPOST_TEAM_NAME: ${OUTPOST_TEAM_NAME:-team}
+    volumes:
+      - outpost-data:/data
+    restart: unless-stopped
+
+volumes:
+  outpost-data:

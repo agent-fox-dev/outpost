@@ -1,0 +1,407 @@
+diff --git a/api/openapi.go b/api/openapi.go
+new file mode 100644
+index 0000000..7affb2e
+--- /dev/null
++++ b/api/openapi.go
+@@ -0,0 +1,10 @@
++// Package api holds the OpenAPI document of Outpost's HTTP API.
++package api
++
++import _ "embed"
++
++// OpenAPI is the server's OpenAPI 3.1 document, served at
++// GET /api/v1/openapi.yaml.
++//
++//go:embed openapi.yaml
++var OpenAPI []byte
+diff --git a/api/openapi.yaml b/api/openapi.yaml
+new file mode 100644
+index 0000000..f8830dc
+--- /dev/null
++++ b/api/openapi.yaml
+@@ -0,0 +1 @@
++# The OpenAPI document of the Outpost API.
+diff --git a/go.mod b/go.mod
+index 5cb2d7c..eb2c05b 100644
+--- a/go.mod
++++ b/go.mod
+@@ -11,19 +11,26 @@ require (
+ 
+ require (
+ 	github.com/BurntSushi/toml v1.6.0 // indirect
++	github.com/bahlo/generic-list-go v0.2.0 // indirect
++	github.com/buger/jsonparser v1.1.2 // indirect
+ 	github.com/dustin/go-humanize v1.0.1 // indirect
+ 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+ 	github.com/labstack/gommon v0.5.0 // indirect
+ 	github.com/mattn/go-colorable v0.1.15 // indirect
+ 	github.com/mattn/go-isatty v0.0.22 // indirect
+ 	github.com/ncruces/go-strftime v1.0.0 // indirect
++	github.com/pb33f/jsonpath v0.8.2 // indirect
++	github.com/pb33f/libopenapi v0.38.7 // indirect
++	github.com/pb33f/ordered-map/v2 v2.3.1 // indirect
+ 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+ 	github.com/sirupsen/logrus v1.9.4 // indirect
+ 	github.com/spf13/pflag v1.0.9 // indirect
+ 	github.com/valyala/bytebufferpool v1.0.0 // indirect
+ 	github.com/valyala/fasttemplate v1.2.2 // indirect
++	go.yaml.in/yaml/v4 v4.0.0-rc.6 // indirect
+ 	golang.org/x/crypto v0.53.0 // indirect
+ 	golang.org/x/net v0.56.0 // indirect
++	golang.org/x/sync v0.22.0 // indirect
+ 	golang.org/x/sys v0.46.0 // indirect
+ 	golang.org/x/text v0.39.0 // indirect
+ 	golang.org/x/time v0.15.0 // indirect
+diff --git a/go.sum b/go.sum
+index 31e7562..6c1a2d9 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,5 +1,9 @@
+ github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
+ github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
++github.com/bahlo/generic-list-go v0.2.0 h1:5sz/EEAK+ls5wF+NeqDpk5+iNdMDXrh3z3nPnH1Wvgk=
++github.com/bahlo/generic-list-go v0.2.0/go.mod h1:2KvAjgMlE5NNynlg/5iLrrCCZ2+5xWbdbCW3pNTGyYg=
++github.com/buger/jsonparser v1.1.2 h1:frqHqw7otoVbk5M8LlE/L7HTnIq2v9RX6EJ48i9AxJk=
++github.com/buger/jsonparser v1.1.2/go.mod h1:6RYKKt7H4d4+iWqouImQ9R2FZql3VbhNgx27UK13J/0=
+ github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
+ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
+ github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+@@ -23,6 +27,12 @@ github.com/mattn/go-isatty v0.0.22 h1:j8l17JJ9i6VGPUFUYoTUKPSgKe/83EYU2zBC7YNKMw
+ github.com/mattn/go-isatty v0.0.22/go.mod h1:ZXfXG4SQHsB/w3ZeOYbR0PrPwLy+n6xiMrJlRFqopa4=
+ github.com/ncruces/go-strftime v1.0.0 h1:HMFp8mLCTPp341M/ZnA4qaf7ZlsbTc+miZjCLOFAw7w=
+ github.com/ncruces/go-strftime v1.0.0/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
++github.com/pb33f/jsonpath v0.8.2 h1:Ou4C7zjYClBm97dfZjDCjdZGusJoynv/vrtiEKNfj2Y=
++github.com/pb33f/jsonpath v0.8.2/go.mod h1:zBV5LJW4OQOPatmQE2QdKpGQJvhDTlE5IEj6ASaRNTo=
++github.com/pb33f/libopenapi v0.38.7 h1:Q2jfgRPdnU38WW8wQvrX2HEPGiqsxj01PX1BHmAEihc=
++github.com/pb33f/libopenapi v0.38.7/go.mod h1:naZ03Auhn7i+RJtMv8ck8l7Ag8E2/x2w66j9vsDFL38=
++github.com/pb33f/ordered-map/v2 v2.3.1 h1:5319HDO0aw4DA4gzi+zv4FXU9UlSs3xGZ40wcP1nBjY=
++github.com/pb33f/ordered-map/v2 v2.3.1/go.mod h1:qxFQgd0PkVUtOMCkTapqotNgzRhMPL7VvaHKbd1HnmQ=
+ github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
+ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
+@@ -43,6 +53,8 @@ github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyC
+ github.com/valyala/fasttemplate v1.2.2 h1:lxLXG0uE3Qnshl9QyaK6XJxMXlQZELvChBOCmQD0Loo=
+ github.com/valyala/fasttemplate v1.2.2/go.mod h1:KHLXt3tVN2HBp8eijSv/kGJopbvo7S+qRAEEKiv+SiQ=
+ go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
++go.yaml.in/yaml/v4 v4.0.0-rc.6 h1:1h7H1ohdUh93/FyE4YaDa1Zh64K6VVbjF4K6WUxMtH4=
++go.yaml.in/yaml/v4 v4.0.0-rc.6/go.mod h1:aZqd9kCMsGL7AuUv/m/PvWLdg5sjJsZ4oHDEnfPPfY0=
+ golang.org/x/crypto v0.53.0 h1:QZ4Muo8THX6CizN2vPPd5fBGHyogrdK9fG4wLPFUsto=
+ golang.org/x/crypto v0.53.0/go.mod h1:DNLU434OwVakk9PzuwV8w62mAJpRJL3vsgcfp4Qnsio=
+ golang.org/x/mod v0.37.0 h1:vF1DjpVEshcIqoEaauuHebaLk1O1forxjxBaVn884JQ=
+diff --git a/internal/server/openapi_test.go b/internal/server/openapi_test.go
+new file mode 100644
+index 0000000..7862484
+--- /dev/null
++++ b/internal/server/openapi_test.go
+@@ -0,0 +1,108 @@
++package server_test
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"net/http"
++	"os"
++	"path/filepath"
++	"regexp"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/labstack/echo/v4"
++	"github.com/pb33f/libopenapi"
++
++	"github.com/agent-fox-dev/outpost/api"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++func TestOpenAPI_ServedWithoutCredential(t *testing.T) {
++	s := servertest.New(t)
++	r := s.Do(t, http.MethodGet, "/api/v1/openapi.yaml", "", nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("status %d, want 200: %s", r.Status, r.Body)
++	}
++	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/yaml") {
++		t.Fatalf("Content-Type %q, want application/yaml", ct)
++	}
++	doc, err := libopenapi.NewDocument(r.Body)
++	if err != nil {
++		t.Fatalf("libopenapi cannot read the document: %v", err)
++	}
++	if v := doc.GetVersion(); !strings.HasPrefix(v, "3.1") {
++		t.Fatalf("openapi %q, want 3.1", v)
++	}
++	if !bytes.Equal(r.Body, api.OpenAPI) {
++		t.Fatal("the served document is not the embedded api/openapi.yaml")
++	}
++}
++
++var echoParam = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
++
++func TestOpenAPI_MatchesRoutes(t *testing.T) {
++	configDir, dataDir := t.TempDir(), t.TempDir()
++	t.Setenv("XDG_CONFIG_HOME", configDir)
++	t.Setenv("XDG_DATA_HOME", dataDir)
++	config := "[server]\nport = 0\nbind = \"127.0.0.1\"\n\n[logging]\nlevel = \"error\"\n"
++	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(config), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	s, err := server.New(context.Background(), server.Options{AdminEmail: "admin@example.com", TeamName: "team", Stdout: io.Discard})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { s.DB().Close() })
++
++	routes := map[string]bool{}
++	for _, r := range s.Echo().Routes() {
++		if r.Method == echo.RouteNotFound || !strings.HasPrefix(r.Path, server.MountPoint) {
++			continue
++		}
++		routes[r.Method+" "+echoParam.ReplaceAllString(r.Path, "{$1}")] = true
++	}
++
++	doc, err := libopenapi.NewDocument(api.OpenAPI)
++	if err != nil {
++		t.Fatalf("libopenapi cannot read the document: %v", err)
++	}
++	model, err := doc.BuildV3Model()
++	if err != nil {
++		t.Fatalf("building the OpenAPI model: %v", err)
++	}
++	ops := map[string]bool{}
++	if model.Model.Paths != nil {
++		for path, item := range model.Model.Paths.PathItems.FromOldest() {
++			for method := range item.GetOperations().FromOldest() {
++				ops[strings.ToUpper(method)+" "+server.MountPoint+path] = true
++			}
++		}
++	}
++	if len(model.Model.Servers) > 0 {
++		// The paths are written below the server URL, which is the mount point.
++		if u := model.Model.Servers[0].URL; u != server.MountPoint {
++			t.Fatalf("servers[0].url %q, want %s", u, server.MountPoint)
++		}
++	}
++
++	var missing, extra []string
++	for r := range routes {
++		if !ops[r] {
++			missing = append(missing, r)
++		}
++	}
++	for o := range ops {
++		if !routes[o] {
++			extra = append(extra, o)
++		}
++	}
++	slices.Sort(missing)
++	slices.Sort(extra)
++	if len(missing) > 0 || len(extra) > 0 {
++		t.Fatalf("routes the document does not describe:\n  %s\noperations the server does not serve:\n  %s",
++			strings.Join(missing, "\n  "), strings.Join(extra, "\n  "))
++	}
++}
+diff --git a/internal/server/scopes_test.go b/internal/server/scopes_test.go
+new file mode 100644
+index 0000000..0169256
+--- /dev/null
++++ b/internal/server/scopes_test.go
+@@ -0,0 +1,197 @@
++package server_test
++
++import (
++	"net/http"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++var outpostScopes = []string{
++	"tasks:read", "tasks:drive", "items:read", "items:write",
++	"decisions:answer", "workspaces:admin", "team:admin", "team:read",
++}
++
++func scopesBut(except string) []string {
++	var out []string
++	for _, s := range outpostScopes {
++		if s != except {
++			out = append(out, s)
++		}
++	}
++	return out
++}
++
++func countTokens(t *testing.T, s *servertest.Server, key string) int {
++	t.Helper()
++	r := s.Do(t, http.MethodGet, "/api/v1/user/tokens", key, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET /api/v1/user/tokens: status %d: %s", r.Status, r.Body)
++	}
++	var list []map[string]any
++	r.JSON(t, &list)
++	return len(list)
++}
++
++func TestScopes_RegisteredOnTokens(t *testing.T) {
++	s := servertest.New(t)
++	_, memberKey := s.MakeMember(t, "mem")
++	rows := [][]string{slices.Clone(outpostScopes)}
++	for _, sc := range outpostScopes {
++		rows = append(rows, []string{sc})
++	}
++	for _, row := range rows {
++		t.Run(strings.Join(row, ","), func(t *testing.T) {
++			r := s.Do(t, http.MethodPost, "/api/v1/user/tokens", memberKey, map[string]any{"name": "t", "permissions": row})
++			if r.Status != http.StatusCreated {
++				t.Fatalf("status %d, want 201: %s", r.Status, r.Body)
++			}
++			var tok struct {
++				Permissions []string `json:"permissions"`
++			}
++			r.JSON(t, &tok)
++			got, want := slices.Sorted(slices.Values(tok.Permissions)), slices.Sorted(slices.Values(row))
++			if !slices.Equal(got, want) {
++				t.Fatalf("permissions %v, want %v", got, want)
++			}
++		})
++	}
++}
++
++func TestScopes_UnknownScopeRefused(t *testing.T) {
++	s := servertest.New(t)
++	_, memberKey := s.MakeMember(t, "mem")
++	cases := []struct {
++		permissions []string
++		unknown     string
++	}{
++		{[]string{"tasks:write"}, "tasks:write"},
++		{[]string{"team:delete"}, "team:delete"},
++		{[]string{"items:read", "teams:admin"}, "teams:admin"},
++	}
++	for _, tc := range cases {
++		t.Run(strings.Join(tc.permissions, ","), func(t *testing.T) {
++			before := countTokens(t, s, memberKey)
++			r := s.Do(t, http.MethodPost, "/api/v1/user/tokens", memberKey, map[string]any{"name": "t", "permissions": tc.permissions})
++			if r.Status != http.StatusBadRequest || !strings.Contains(r.ErrorMessage(), "unknown permission: "+tc.unknown) {
++				t.Fatalf("got %d %q, want 400 unknown permission: %s", r.Status, r.ErrorMessage(), tc.unknown)
++			}
++			if after := countTokens(t, s, memberKey); after != before {
++				t.Fatalf("tokens went from %d to %d", before, after)
++			}
++		})
++	}
++}
++
++func TestScopes_EndpointNeedsItsScope(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	type endpoint struct {
++		name   string
++		scope  string
++		method string
++		path   func(t *testing.T) string
++		body   any
++	}
++	newInvite := func(t *testing.T) string { return s.CreateInvite(t, s.AdminToken, "member").ID }
++	var n int
++	newMember := func(t *testing.T) string {
++		n++
++		id, _ := s.MakeMember(t, "scoped-"+string(rune('a'+n)))
++		return id
++	}
++	endpoints := []endpoint{
++		{"list the team", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team" }, nil},
++		{"create an invite", "team:admin", http.MethodPost, func(*testing.T) string { return "/api/v1/team/invites" }, map[string]any{}},
++		{"list invites", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/invites" }, nil},
++		{"revoke an invite", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/invites/" + newInvite(t) }, nil},
++		{"set a role", "team:admin", http.MethodPatch, func(t *testing.T) string { return "/api/v1/team/members/" + newMember(t) }, map[string]any{"role": "admin"}},
++		{"remove a member", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/members/" + newMember(t) }, nil},
++	}
++	for _, e := range endpoints {
++		t.Run(e.name, func(t *testing.T) {
++			path := e.path(t)
++			without := s.CreatePAT(t, adminKey, scopesBut(e.scope)...)
++			invites, members := snapshot(t, s)
++			r := s.Do(t, e.method, path, without, e.body)
++			if r.Status != http.StatusForbidden || r.ErrorMessage() != "insufficient permissions" {
++				t.Fatalf("without %s: got %d %q, want 403 insufficient permissions", e.scope, r.Status, r.ErrorMessage())
++			}
++			if i, m := snapshot(t, s); i != invites || m != members {
++				t.Fatal("the refused call changed the invites or the members")
++			}
++			with := s.CreatePAT(t, adminKey, e.scope)
++			if r := s.Do(t, e.method, path, with, e.body); r.Status < 200 || r.Status >= 300 {
++				t.Fatalf("with %s: status %d: %s", e.scope, r.Status, r.Body)
++			}
++		})
++	}
++}
++
++func TestOutpostEndpoints_RequireCredential(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	targetID, _ := s.MakeMember(t, "target")
++	pending := s.CreateInvite(t, adminKey, "member")
++
++	// A revoked API key: signing in again revokes the earlier key.
++	_, revokedKey := s.SignIn(t, "rev", "rev@example.com")
++	s.SignIn(t, "rev", "rev@example.com")
++	// An API key whose expiry has passed.
++	expiring := s.SignInRequest(t, "exp", "exp@example.com")
++	var exp servertest.SignInAnswer
++	expiring.JSON(t, &exp)
++	past := time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05Z")
++	if _, err := s.DB().SqlDB.Exec(`UPDATE api_keys SET expires_at = ? WHERE key_id = ?`, past, exp.APIKey.KeyID); err != nil {
++		t.Fatal(err)
++	}
++	// A revoked PAT.
++	patOwnerID, patOwnerKey := s.SignIn(t, "pat", "pat@example.com")
++	revokedPAT := s.CreatePAT(t, patOwnerKey, outpostScopes...)
++	if _, err := s.DB().SqlDB.Exec(`UPDATE pats SET revoked_at = ? WHERE user_id = ?`, past, patOwnerID); err != nil {
++		t.Fatal(err)
++	}
++
++	credentials := []struct{ name, credential string }{
++		{"no Authorization header", ""},
++		{"a malformed token", "not-a-token"},
++		{"a revoked API key", revokedKey},
++		{"an expired API key", exp.APIKey.Key},
++		{"a revoked PAT", revokedPAT},
++	}
++	routes := []struct {
++		method, path string
++		body         any
++	}{
++		{http.MethodGet, "/api/v1/team", nil},
++		{http.MethodPost, "/api/v1/team/invites", map[string]any{}},
++		{http.MethodGet, "/api/v1/team/invites", nil},
++		{http.MethodDelete, "/api/v1/team/invites/" + pending.ID, nil},
++		{http.MethodPost, "/api/v1/invites/" + pending.Token + "/accept", nil},
++		{http.MethodPatch, "/api/v1/team/members/" + targetID, map[string]any{"role": "admin"}},
++		{http.MethodDelete, "/api/v1/team/members/" + targetID, nil},
++	}
++	for _, c := range credentials {
++		for _, rt := range routes {
++			t.Run(c.name+" "+rt.method+" "+rt.path, func(t *testing.T) {
++				invites, members := snapshot(t, s)
++				r := s.Do(t, rt.method, rt.path, c.credential, rt.body)
++				var env struct {
++					Error struct {
++						Code int `json:"code"`
++					} `json:"error"`
++				}
++				r.JSON(t, &env)
++				if r.Status != http.StatusUnauthorized || env.Error.Code != http.StatusUnauthorized {
++					t.Fatalf("got %d %s, want 401 in the error envelope", r.Status, r.Body)
++				}
++				if i, m := snapshot(t, s); i != invites || m != members {
++					t.Fatal("the refused call changed the invites or the members")
++				}
++			})
++		}
++	}
++}
