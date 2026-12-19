@@ -1,0 +1,165 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "12",
+  "spec_name": "implementation_gate_and_review",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "04",
+      "reason": "protected paths and hubs"
+    },
+    {
+      "spec": "05",
+      "reason": "the engine and the agent driver"
+    },
+    {
+      "spec": "08",
+      "reason": "the decisions it raises"
+    },
+    {
+      "spec": "11",
+      "reason": "items, item sessions and their package"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Start implementing when dependencies are finished",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/start_test.go and implement_test.go and confirm they fail",
+        "In a one-shot probe container on a volume of its own (removed at the end), clone with the hub's CloneEnv, read the package's dependencies from tasks.json at item-<n>'s head, and decide each in a worktree of origin/<default> at /outpost/base: finished when `speca <id>` reports sealed or no task pending or in_progress, or a directory .specs/archive/<id>_* exists; read speca's answer with items.ParseSpecState (result.status, result.tasks[].state), extend the fake speca's `<NN>` to print that envelope, and add internal/items/specstate_realspec_test.go; the check runs in a one-shot probe container, again only when the default branch's head, read with `git ls-remote <clone URL> refs/heads/<default>` under the hub's CloneEnv on every hub, changed since the item's last check (stored as deps_checked_at_sha), and synchronously for POST /implement",
+        "Extend items.Next in internal/items/state.go with the moves of REQ-1.2; add the implementing step to the item loop and POST /items/:n/implement for the owner or an Admin (refusing as REQ-1.3 says, in its order; answering 202 with the item view); items.Due gives ready items whose dependencies are finished the step implementer, and implementing or reviewing items with no running session and no open decision the value of 11's step_due column, which this package extends with implementer, gate, code_review and rework and writes at every step it starts (after a restart the loop starts that step again), holding a per-item flag so at most one implementer session runs",
+        "Create item-<n> from the default branch's head when the item has no branch, storing that sha as the item's base_sha (on Parley in a fork, as 11's planning does); start the implementer through items.Session with the prompt of REQ-1.2 followed by pending notes; set implementing and publish item.state",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/items/start.go",
+        "internal/items/implement.go",
+        "internal/items/start_test.go",
+        "internal/items/implement_test.go",
+        "internal/items/loop.go",
+        "api/openapi.yaml",
+        "internal/items/state.go",
+        "internal/agent/agenttest/fakespeca/main.go",
+        "internal/store/schema.go",
+        "internal/items/specstate.go",
+        "internal/items/specstate_realspec_test.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Count versions",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/versions_test.go and confirm they fail",
+        "Add the table outpost_item_versions (item_number, version, sha, hub_version, gate, gate_summary, review, review_summary, created_at) and GET /items/:n/versions",
+        "On a session's end fetch the branch and decide in this order: error_max_turns with no version gives session_limit; a head equal to the last version (or base_sha before the first) gives 'the implementer left no result' without a result file and 'no new version on item-<n>' with one; else run `speca <NN>` on a fresh worktree of the head at /outpost/count, a task pending or in_progress giving 'task <k> is not done' (k the first by id); record a new version, or create session_limit (the agent's result subtype error_max_turns) or session_failed with the reason, registering their answers with decisions.OnAnswer, keeping the handler it replaces and calling it for decisions whose item step (recorded on the item by 11) is planner, reviewer or activation, and handling the steps implementer, rework and code_review itself (retry reruns that step, a rework with its findings file); a rework ending nothing_changed is not a failure unless the gate failed; set reviewing after counting; a rework answering a blocked version that ends nothing_changed raises session_failed 'the rework changed nothing and the version is still blocked'",
+        "Add Hub.ChangeVersion(ctx, change int, sha string) (version *int, err error) for parley (GET .../changes/by-commit/{sha}, reading the answer {change, version, landed}; 404 change_not_found giving nil) and Hub.MarkReady(ctx, c Change) error for parley (PATCH state open) and github (GraphQL markPullRequestReadyForReview {pullRequestId: c.NodeID} posted to <API base>/graphql, or <host>/api/graphql when the hub URL ends in /api/v3), called only while the item's change has draft true, which it then sets false, a GraphQL answer with an errors array being a failure that leaves draft true and adds a notice; open the draft change through 11's OpenDraftChange at the first version when the item has none, a capability error (git) leaving the item without a change and without a notice; ChangeVersion answers nil on github and git and MarkReady does nothing on git; on parley a null hub_version is asked again before each report, the report waiting up to 3 ticks, then the notice 'change <n> has no version for <sha7>' and no report; extend fakeparley and fakegithub",
+        "Extend the fake agent with the implementer mode of $HOME/.fake-afimpl as the shared setup describes, including outcome max_turns; an entry's sleep waits before acting, and an empty queue waits up to 30 s"
+      ],
+      "touches": [
+        "internal/items/versions.go",
+        "internal/items/versions_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Gate every version",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/gate_test.go and confirm they fail",
+        "Add Hub.ReportCheck(ctx, Check{Change, HubVersion int; SHA, Name, Status, Summary string}) error: parley PUT .../changes/{n}/checks/{name} {status, version, summary}; github POST /repos/{o}/{r}/statuses/{sha} {state pending|success|failure, context, description cut to 140 characters}; git records nothing on the hub; fakeparley gains PUT .../changes/{n}/checks/{name} and fakegithub POST /repos/{o}/{r}/statuses/{sha} answering 422 to other fields",
+        "Compute a version's files with `git diff --name-only $(git merge-base origin/<default> <sha>) <sha>` and match them against the workspace's protected paths; a blocking match creates blocked to the item's owner and registers its answers (revise without a comment giving the text 'The owner asked for a revision without a comment.')",
+        "Run the gate: report pending, start a new container on the item's volume, `git worktree add --detach /outpost/gate <sha>` (removing an older one first), empty /outpost/gate-state, run `speca <package> --gate full --timeout <GateTimeout in whole minutes>m` there with XDG_STATE_HOME=/outpost/gate-state, read result.gate.verdict, and report the check with the summary 'gate passed', the tail of the first command that carries one (prefixed 'timed out: ' when it has no exit_code), 'gate did not run: ' and result.gate.reason, or 'gate did not run: speca: <first line of its error>' when speca gives no result, keeping the last 2000 characters; a blocked version records gate 'blocked' and review 'skipped'; add Options.GateTimeout (30 minutes)",
+        "Extend the fake speca with --gate full as the shared setup describes"
+      ],
+      "touches": [
+        "internal/items/gate.go",
+        "internal/items/gate_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/agent/agenttest/fakespeca/main.go",
+        "internal/server/server.go",
+        "internal/testutil/fakeparley/fakeparley.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Review, rework and disagreement",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/review_impl_test.go and confirm they fail",
+        "After the gate run the reviewer through items.Session with a fresh session and the reviewer model, parse its verdict with items.ParseVerdict (11), adding File and Line to items.Finding in internal/items/review.go (11's file), retrying once and else raising session_failed with step code_review, and report outpost-review with the findings' texts cut to their first 2000 characters",
+        "When either check fails write findings-<k>.json, valid against af-impl-findings.v1.json (vendored under internal/items/testdata; no task, file and line omitted when empty, line only with file), (k from the item's findings_count) with ids G<version>-<i> for a failed gate and R<version>-<i> for an objection, and run the rework prompt; on nothing_changed review the same version again with the replies in the prompt when the gate passed, else raise session_failed \"the rework changed nothing and the gate still fails\"; set implementing for a rework; pending notes become findings {id N<k>, source person} of the rework's file and are marked delivered; a nothing_changed rework moves the item reviewing with the event rereview",
+        "Count objections in the item's review_objections column, re-reviews included, reset by agree and by a person's answer; the third in a row creates review_disagreement to the item's owner with the findings in its body and registers its answers (side_with_reviewer, side_with_implementer, abandon, take_over); side_with_implementer accepts the review (event accepted to landing when the gate passed, else a rework with only the gate's findings)",
+        "When both checks of the latest version pass set landing and publish item.state"
+      ],
+      "touches": [
+        "internal/items/review_impl.go",
+        "internal/items/rework.go",
+        "internal/items/review_impl_test.go",
+        "internal/items/state.go",
+        "internal/store/schema.go",
+        "internal/items/review.go",
+        "internal/items/testdata/af-impl-findings.v1.json"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Take an item over and give it back",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/items/takeover_test.go and confirm they fail",
+        "Add POST /items/:n/takeover for the owner or an Admin, stopping the running session and answering {branch, remote} with remote the branch's clone URL without credentials (the fork's on Parley), and make take_over answers of every decision use it; extend 11's give-back for ready, implementing and reviewing items (11's own runs for planning items), clearing the hold through items.Move: a head moved past the last version (or base_sha) with no task open is counted as the next version (event counted); an unchanged head with every task done has its last version gated and reviewed again; otherwise the implementer starts",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/items/takeover.go",
+        "internal/items/takeover_test.go",
+        "internal/items/planning.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI commands",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/items_test.go and confirm they fail",
+        "Add outpost items implement, versions and takeover through the call helper of internal/cli/team.go; without --json implement prints 'item <n> implementing'"
+      ],
+      "touches": [
+        "internal/cli/items.go",
+        "internal/cli/items_test.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}

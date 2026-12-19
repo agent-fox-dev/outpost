@@ -1,0 +1,279 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "17",
+  "spec_name": "gitlab_hub",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Register a GitLab workspace",
+      "rationale": "An Admin adds a GitLab project as a workspace with the same checks as any hub.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends POST /api/v1/workspaces with hub gitlab",
+          "action": "run the checks reachable, default_branch, health and policy as for github, and store the workspace with items_allowed true only when accept_weak_policy is given and the project merges with merge commits, answering the guarantee \"people with admin rights can bypass it\", required_checks the three checks and policy_advice",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and servertest.WithClock(clock); fakegitlab (internal/testutil/fakegitlab) serving project 'grp/app' with default branch main holding README.md, git over HTTP accepting the token 'tok' through Basic oauth2:tok, and the API at <url>/api/v4 accepting PRIVATE-TOKEN tok, recording every request; an Admin key; members A (claude-code account) and B"
+            ],
+            "pseudocode": "in internal/workspaces/gitlab_test.go, TestRegister_GitLab: POST /api/v1/workspaces {name: gl, hub: gitlab, repo: 'grp/app', hub_url: <fake>/api/v4, default_branch: main, health_command: 'test -f README.md', image: 'alpine/git'} with credential tok -> 201 {hub: gitlab, state: green, guarantee: 'people with admin rights can bypass it', items_allowed: false, items_reason: \"branch protection does not require Outpost's checks\", required_checks: [outpost-gate, outpost-review, outpost-release], capabilities {issues, ci} available and forks unavailable with \"this hub has no forks; task branches are used\", policy_advice \"turn on 'Pipelines must succeed' in the project's merge request settings\"}; fakegitlab recorded GET /api/v4/projects/grp%2Fapp with PRIVATE-TOKEN tok and GET .../repository/branches/main; the clone container used http.extraHeader 'Authorization: Basic <base64 oauth2:tok>'; with accept_weak_policy -> items_allowed true, weak_policy true, items_reason 'an Admin accepted the weak policy' and an audit entry workspace.accept_weak_policy; hub.Open(Spec{Kind: gitlab}).Name() is https://gitlab.com/api/v4 when HubURL is empty, asserted in internal/hub/hub_test.go without a network call, and a registration without hub_url stores and answers that URL (asserted with servertest.WithOpenHub(fn), a new option replacing the workspaces package's OpenHub, whose fn records the Spec it got and opens the hub at the fake's URL); a project whose merge_method is not merge -> 201 with items_allowed false and items_reason 'GitLab project must use merge commits' (from hub.Policy's new ItemsReason), and with accept_weak_policy weak_policy true and its audit entry all the same; CloneURL() is the hub URL without its trailing /api/v4 plus /grp/app.git, with no network call, and a project whose http_url_to_repo differs from it -> 400 \"GitLab clone URL <http_url_to_repo> differs from <CloneURL>; set hub_url to the instance's /api/v4\"; every other hub's view has policy_advice ''; GET /api/v1/workspaces/gl/issues answers the fake's open issues"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "a check fails or a field breaks a rule for a gitlab registration",
+          "action": "refuse the registration, store nothing and answer the first failing check, as package 04 does",
+          "contract": "400 \"check <name> failed: <reason>\" or the field's message; nothing stored",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and servertest.WithClock(clock); fakegitlab (internal/testutil/fakegitlab) serving project 'grp/app' with default branch main holding README.md, git over HTTP accepting the token 'tok' through Basic oauth2:tok, and the API at <url>/api/v4 accepting PRIVATE-TOKEN tok, recording every request; an Admin key; members A (claude-code account) and B"
+            ],
+            "pseudocode": "in internal/workspaces/gitlab_test.go, TestRegister_GitLabFails, a table: {fakegitlab answers 401 {message: '401 Unauthorized'}} -> 400 \"check reachable failed: hub answered 401: 401 Unauthorized\"; {404 {message: '404 Project Not Found'}} -> \"check reachable failed: hub answered 404: 404 Project Not Found\"; {an OAuth error body {error: 'invalid_token', error_description: 'Token was revoked'}} -> \"... hub answered 401: Token was revoked\"; {error: 'invalid_token'} alone -> \"... hub answered 401: invalid_token\"; {branch main missing, 404} -> \"check default_branch failed: branch main not found\"; {no credential} -> 400 \"credential is required for gitlab\"; {adopt_policy true} -> 400 \"adopt_policy applies to parley\"; {credential_user} -> 400 \"credential_user applies to git\"; assert count(outpost_workspaces) == 0 each time and, after a reachable or default_branch failure, that the local engine recorded no run and fakegitlab no request of a later check; accept_weak_policy on a parley or git workspace -> 400 \"accept_weak_policy applies to github and gitlab\"; hub_url on git -> 400 \"hub_url applies to parley, github and gitlab\"; hub 'svn' -> 400 \"hub must be parley, github, gitlab or git\" (package 04's rows in register_test.go and policy_test.go updated to the new messages)"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "an Admin rechecks a gitlab workspace",
+          "action": "run the checks again, recompute items_allowed from the weak policy and the project's merge_method (weak_policy kept), the state red or green from reachable, default_branch and health",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and servertest.WithClock(clock); fakegitlab (internal/testutil/fakegitlab) serving project 'grp/app' with default branch main holding README.md, git over HTTP accepting the token 'tok' through Basic oauth2:tok, and the API at <url>/api/v4 accepting PRIVATE-TOKEN tok, recording every request; an Admin key; members A (claude-code account) and B"
+            ],
+            "pseudocode": "in internal/workspaces/gitlab_test.go, TestRecheck_GitLab: a registered gl with accept_weak_policy; POST .../recheck -> 200 green, items_allowed true; fakegitlab answering 401 -> red with 'check reachable failed: hub answered 401: 401 Unauthorized'; the fake answering again -> green; a gl2 registered without accept_weak_policy stays items_allowed false after a recheck; a recheck after the project's merge_method changed to ff sets items_allowed false with 'GitLab project must use merge commits', keeping weak_policy"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "an Admin runs outpost workspaces register with --hub gitlab",
+          "action": "send the registration with hub gitlab and the token read from stdin",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the recorder of internal/cli/team_test.go"
+            ],
+            "pseudocode": "in internal/cli/workspaces_test.go, extend TestWorkspaceCommands_CallTheirEndpoints with outpost workspaces register gl --hub gitlab --repo grp/app --hub-url <u> --default-branch main --health 'true' --image alpine/git --accept-weak-policy, stdin 'tok\\n' -> one POST /api/v1/workspaces with hub gitlab, accept_weak_policy true and credential tok; empty stdin -> exit 2 \"no credential on stdin\" and no request"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Read GitLab",
+      "rationale": "Tasks and items read issues, branches, refs and CI from GitLab.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "ubiquitous",
+          "action": "for any project path, address the project in every API call by its path URL-encoded as one segment (and every branch or ref segment likewise), and for any number of pages read a list by following X-Next-Page until it is empty",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_ProjectPathAndPages, with rapid: draw paths of 2 to 4 segments, each a letter followed by [a-z0-9._-]{0,10}, and page counts 0 to 5 of up to 100 issues each; call every method of the GitLab hub once (this check owned by the last hub task, when they all exist; Reachable, Policy, FollowsOrigin, Issues, Issue, HasBranch('outpost/1'), FollowsOrigin('release/1'), ResolveRef('', 'outpost/1'), CIStatus on a sha, OpenDraftChange, MarkReady, ReportCheck, Land, AbandonChange, CommentIssue, CloseIssue); assert every recorded request path starts with /api/v4/projects/ followed by url.PathEscape(path) (every '/' as %2F), branch and ref segments encoded too (outpost%2F1), and Issues(ctx) asks state=opened and returns exactly the open issues of every page, the fake also holding closed ones, in iid order, each {number: iid, title, url: web_url}"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "a later package calls Issue, HasBranch, ResolveRef or CIStatus on a gitlab hub",
+          "action": "answer the issue by its iid, the branch's existence, a ref's commit sha and the commit's statuses as a CI result",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_Reads, a table: Issue(ctx, 7) -> {Number 7, Title, Body (description), State opened, URL web_url}; Issue(ctx, 99) answered 404 -> hub.ErrIssueNotFound; HasBranch(ctx, 'outpost/1') true and false; ResolveRef(ctx, '', 'main') -> the head sha from GET .../repository/commits/main, an unknown ref (404) -> hub.ErrRefNotFound; CIStatus, one row per GitLab status: each of created, waiting_for_resource, preparing, pending, running, manual, scheduled, canceling and any status not named here beside a failed one -> pending; statuses over two X-Next-Page pages with a failed one on page 2 -> failed; else any failed or canceled -> failed; else all success or skipped with one success -> passed, and all skipped -> failed (GitHub's rule of package 07); none -> pending with no checks; each check {Name, Conclusion: the GitLab status}; statuses named outpost-gate, outpost-review and outpost-release are left out"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "unwanted",
+          "condition": "GitLab does not answer within 10 seconds or answers an error status",
+          "action": "return an error wrapping hub.ErrUnreachable, or \"hub answered <status>: <message>\" with the message from GitLab's body",
+          "contract": "hub.ErrUnreachable (503 at the API) or \"hub answered <status>: <message>\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_Errors, each row run through Reachable and through Land, every HTTP call under 10 s: the fake stopped -> errors.Is(err, hub.ErrUnreachable); the fake delaying its answer 10.3 s -> ErrUnreachable within 10.4 s, 9.8 s -> success; 500 {message: 'boom'} -> 'hub answered 500: boom'; 403 {message: {title: ['is too long', 'is invalid'], base: ['denied']}} (GitLab's object form) -> 'hub answered 403: base: denied; title: is too long, is invalid' (through Land also errors.Is ErrPolicyBlocked) (keys sorted, values joined by ', ', entries by '; '); message ['a', 'b'] -> 'a; b'; an HTML 502 body -> its first 200 bytes trimmed of space; an empty body -> the status text"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Changes, checks and landing",
+      "rationale": "Items reach main on GitLab through merge requests.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a later package opens, readies or abandons a change, or asks for forks, versions, reverts, sync or push on a gitlab hub",
+          "action": "open the change as a merge request titled \"Draft: <title>\" from the branch to the base, mark it ready by setting the title without the prefix, and close it on abandon",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_MergeRequests: OpenDraftChange(ctx, DraftChange{Branch: 'item-1', Base: 'main', Title: 'Add x', Body: 'b'}) -> fakegitlab got POST .../merge_requests {source_branch: item-1, target_branch: main, title: 'Draft: Add x', description: 'b'} and the answer Change{Number: the iid, URL: web_url, NodeID: ''}; MarkReady on a fresh hub value -> GET .../merge_requests/<iid> then PUT .../merge_requests/<iid> {title: 'Add x'} (the leading 'Draft: ' removed from the title it read); AbandonChange -> PUT .../merge_requests/<iid> {state_event: close}; ChangeVersion -> nil; CreateFork -> hub.ErrNoForks; Revert -> hub.ErrRevertHere; Sync -> up_to_date with main's head; PushDefault -> not needed"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "event_driven",
+          "condition": "a later package reports a check on a gitlab hub",
+          "action": "post a commit status named after the check on the version's sha with state pending, success or failed and the summary's last 140 characters as description",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_ReportCheck: ReportCheck(ctx, Check{SHA: s, Name: 'outpost-gate', Status: 'passed', Summary: 'gate passed'}) -> POST .../statuses/<s> {state: success, name: outpost-gate, description: 'gate passed'}; Status failed -> failed, pending -> pending; a summary of 140 characters is sent whole, of 141 and of 300 characters -> its last 140"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "package 13 lands a change on a gitlab hub",
+          "action": "merge the merge request at exactly the version's sha and answer the merge commit as the landed sha",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_Land, a table: {200 {merge_commit_sha: m}} -> Landed{SHA: m} and the request PUT .../merge_requests/<iid>/merge {sha: <version sha>, should_remove_source_branch: false}; {422 {message: 'Branch cannot be merged'}}, {406} and {409 {message: 'SHA does not match HEAD of source branch'}} -> hub.ErrConflict; {405} with detailed_merge_status conflict or need_rebase -> hub.ErrConflict; {405} while detailed_merge_status is ci_still_running or ci_must_pass -> Land reads the merge request again every LandPoll until it is mergeable and merges, else after LandWait the error 'pipeline still running' (a land failure for package 13), asserted with gl.SetLandWait(10ms, 100ms) on both sides (mergeable at 50 ms -> merged; never -> the error after 100 ms); {405} with any other status, {401} and {403} -> errors.Is(err, hub.ErrPolicyBlocked) with the text 'hub answered <status>: <message>'; a 200 whose merge_commit_sha is null -> an error 'GitLab did not merge with a merge commit'"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Issues told",
+      "rationale": "The issue an item came from follows it on GitLab.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "package 15 comments on or closes an issue on a gitlab hub",
+          "action": "post the comment as a note on the issue, and to close it post the note and then set the issue's state_event close",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "fakegitlab as above and hub.NewGitLab(Spec{Kind: gitlab, Repo: 'grp/app', HubURL: <fake>/api/v4, Credential: tok}) (*hub.GitLab), a fresh value per call where the check says so"
+            ],
+            "pseudocode": "in internal/hub/gitlab_test.go, TestGitLab_Issues: CommentIssue(ctx, 7, 'Outpost item 1 plans this: change 3') -> POST .../issues/7/notes {body}; CloseIssue(ctx, 7, 'Done in change 3, commit abc1234') -> the note, then PUT .../issues/7 {state_event: close}, in that order; CloseIssue(ctx, 7, '') -> the PUT alone, which package 15's close row sends after its comment row; the close answered 500 -> an error after the note was posted"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "The hub's hosts",
+      "rationale": "Agents reach GitLab through the egress proxy as they reach GitHub.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a session of a task on a gitlab workspace runs in auto mode",
+          "action": "allow the host of the clone URL and the host of the hub URL through the egress proxy of an auto-mode session",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the egress proxy of package 09 with a recorder"
+            ],
+            "pseudocode": "in internal/guard/proxy_test.go, add TestProxy_GitLabHosts: the guard's hub-host rule given a gitlab workspace row inserted directly (no registration) whose hub URL is https://gitlab.example.com:8443/api/v4 -> gitlab.example.com:8443, the host of its hub URL and of its derived clone URL, allowed and another host refused"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An Admin registers a GitLab project and a member runs a task on it",
+      "steps": [
+        {
+          "actor": "Admin",
+          "action": "registers the GitLab project with the weak policy accepted"
+        },
+        {
+          "actor": "member",
+          "action": "starts a task that commits and pushes its branch"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "clones and pushes with the token and reads the branch's CI"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve)",
+          "Outpost server",
+          "fakegitlab",
+          "the fake agent",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "fakegitlab on a free port"
+        ],
+        "end_state": [
+          "fakegitlab holds branch outpost/1",
+          "the task's CI wait on outpost/1 resolves passed"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_GitLabTask: serve; runCLI('workspaces register gl --hub gitlab --repo grp/app --hub-url <fake>/api/v4 --default-branch main --health true --image alpine/git --accept-weak-policy') with stdin tok; connect a claude-code account for the member as package 03's e2e test does; runCLI('tasks create --workspace gl --agent claude-code --prompt hi') with a fake agent script that commits and pushes; poll until fakegitlab has outpost/1; set a status success on its head; POST /api/v1/tasks/1/ci-waits {ref: 'outpost/1'} -> the wait resolves passed (package 07's result in the task's transcript)"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A member's GitLab issue becomes a landed change",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "imports issue 7 as an item"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "plans, implements, reports the three checks and merges the merge request"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "closes issue 7 with a note"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve)",
+          "Outpost server",
+          "fakegitlab",
+          "the fake agent and fake speca",
+          "the in-process engine"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "fakegitlab on a free port"
+        ],
+        "end_state": [
+          "fakegitlab's merge request is merged at the passed version",
+          "issue 7 is closed with the done note"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_GitLabItem: serve with OUTPOST_ITEM_TICK=50ms and OUTPOST_LOCAL_VOLUME_ROOT; a gl workspace (fakegitlab merge_method merge) registered with the weak policy accepted, --image alpine/git and health through a script the test writes; connect a claude-code account as package 03's e2e test does; runCLI('items import gl 7 --kind defect'); poll the inbox for the plan decision and runCLI('decide <id> approve'); the fake implementer, gate and reviewer scripts of packages 12 and 13's e2e tests (no script: the package's tasks done, gate pass, review agree) bring the item to done; assert fakegitlab recorded statuses outpost-gate, outpost-review and outpost-release success on the version's sha, PUT .../merge with that sha, and issue 7's notes and state closed"
+      }
+    }
+  ]
+}

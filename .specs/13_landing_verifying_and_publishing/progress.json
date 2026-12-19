@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "13",
+  "spec_name": "landing_verifying_and_publishing",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
+    "contract_hash": {
+      "requirements.json": "d1c5865bc958ebd02076ec2d23a98062f8f57aa45f106925e5377df4b1c8c951",
+      "tasks.json": "46c3a436a9669185332b49128944d152c9386a7f8b69d6fd1c168f4a8b628d2e"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}

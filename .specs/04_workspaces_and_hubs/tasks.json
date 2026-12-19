@@ -1,0 +1,208 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "04",
+  "spec_name": "workspaces_and_hubs",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "builds on the server, the team's membership and Admin checks, the scope workspaces:admin, the OpenAPI document, the CLI and the test servers"
+    },
+    {
+      "spec": "03",
+      "reason": "seals hub credentials with its vault, extends its team secrets, secrets.ForSession and session preview with workspace scopes, and records the weak-policy acceptance in its audit log"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Talk to the container engine and the hubs",
+      "criteria": [
+        "REQ-4.8"
+      ],
+      "steps": [
+        "Add the behaviours to internal/engine/socket_test.go (socket resolution), cmd/outpost/serve_test.go (the ping at start) and internal/engine/enginetest/local_test.go, and confirm they fail; the Podman tests of this package go in files with the build tag podman (internal/engine/podman_integration_test.go)",
+        "Create package internal/engine: type Engine interface { Ping(ctx) error; CreateVolume(ctx, name string) error; RemoveVolume(ctx, name string) error; Run(ctx, RunSpec) (Result, error) }, RunSpec {Image, Cmd []string, Env map[string]string, Volumes map[string]string (volume name to mount path), Workdir string, Timeout time.Duration, CPUs float64, MemoryMB int}, Result {ExitCode int, Output string (the last 200 lines of combined output), TimedOut bool}; Run pulls a missing image, runs the container to completion or Timeout, and removes it; an engine that does not answer returns an error wrapping engine.ErrUnreachable; Run checks the image with images/{name}/exists and pulls it only when missing; server.New with a nil Options.Engine uses engine.Unavailable, whose every call returns ErrUnreachable \"no container engine configured\"",
+        "Add engine.NewPodman(socket string) speaking Podman's libpod REST API v4 over the socket (unix:// or tcp://): _ping, images/pull, containers/create (rootless defaults, the given CPU and memory limits, no host socket), start, wait, logs, delete with force, volumes/create and delete",
+        "Add internal/engine/enginetest.Local, an Engine that gives each volume a temporary directory and runs Cmd with the host's sh, rewriting every occurrence of a mount path (such as /workspace) in Cmd's arguments, Workdir and Env values to that volume's directory; it honours Timeout by killing the process group, records every Run (image, env, volumes, cmd) for assertions, can be told that an image lacks git (the clone then exits 127), and can be set unreachable; a timed-out Run kills the process group at the timeout and records the kill",
+        "Add engine.ResolveSocket(flag string, getenv func(string) string) string (the flag, else OUTPOST_ENGINE_SOCKET, else CONTAINER_HOST, else unix:///run/podman/podman.sock) and `--engine-socket` to outpost serve; serve.go, in every build, builds engine.NewPodman(ResolveSocket(...)), pings it, logs \"container engine unreachable: <reason>\" when it does not answer and keeps serving, unless localEngine() returns an engine: cmd/outpost/engine_local.go (//go:build e2e_local) returns enginetest.Local when OUTPOST_ENGINE=local, and cmd/outpost/engine_podman.go (//go:build !e2e_local) returns none; pass the Engine to server.New through Options.Engine; add servertest.WithEngine(e), defaulting to a fresh enginetest.Local; cmd/outpost's TestMain builds its test binary with -tags e2e_local",
+        "Create package internal/hub: type Hub interface { Reachable(ctx) error; FollowsOrigin(ctx, branch string) error; CloneURL() string; CloneEnv() map[string]string; Policy(ctx) (Policy, error); AdoptPolicy(ctx) error; WriteRule(ctx, Rule) error; RemoveRule(ctx, name string) error; Issues(ctx) ([]Issue, error); Capabilities() map[string]Capability; Guarantee() string; Name() string }; hub.Open(Spec{Kind, Repo, HubURL string; Credential []byte; CredentialUser string}) (Hub, error), with HubURL defaulting to https://api.github.com for github; every call to a hub, HTTP or git, runs under a 10-second deadline, except Parley's sync, which runs under 150 seconds because Parley gives its own fetch two minutes, and a failure to connect or a deadline returns an error wrapping hub.ErrUnreachable; a hub that answers an error status returns \"hub answered <status>: <its error message>\"; Name() is the hub_url for parley and github (for github the API base URL, default https://api.github.com, stored on the workspace) and the repo URL for git",
+        "Implement it for parley (internal/hub/parley.go, Parley's routes in the PRD's Background, with the request and response shapes of Parley's API reference, docs/api.md in agent-fox-dev/parley: errors {error: {code, message, error_type}}, lists {items, next_cursor} read until next_cursor is null, sync answering branches [{name, result, local_sha, origin_sha}] where created, up_to_date, fast_forward and ahead follow origin, diverged is \"<b> diverged from origin\", name_conflict is \"<b> has a name conflict on the hub\" and a missing branch is \"branch <b> not found\"; issues with is_pr true are left out), github (internal/hub/github.go: GitHub's error body {message}; required_status_checks read from both contexts[] and checks[].context, a 404 for an unprotected branch meaning no required checks; issues from GET /repos/{o}/{r}/issues?state=open&per_page=100 following Link rel=\"next\", leaving out items with a pull_request key, url from html_url; CloneURL from the repo's clone_url) and git (internal/hub/gitrepo.go: git ls-remote under exec.CommandContext with the 10-second deadline for Reachable and FollowsOrigin, a deadline or a connection failure (stderr holding \"Could not resolve host\", \"Failed to connect\", \"Connection refused\" or \"timed out\") as ErrUnreachable and any other failure as \"git ls-remote exited <n>: <last stderr line>\", Outpost's own policy, no issues, no CI); CloneEnv(), which ls-remote also uses, sets GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=http.extraHeader and GIT_CONFIG_VALUE_0=\"Authorization: Basic <base64 of user:credential>\" with user x on parley, x-access-token on github and credential_user (default git) on git, and nothing for a git workspace without a credential",
+        "Add the stand-ins internal/testutil/fakeparley (Parley's routes for workspaces, sync, policy with revisions and If-Match, issues, git over smart HTTP through git http-backend with net/http/cgi, a request recorder, an answer delay, Stop, and Start, which listens again on the same address), internal/testutil/fakegithub (repos, branches, required_status_checks, issues with pages and pull requests, GitHub's error bodies, git over HTTP), and internal/testutil/gitrepo (a bare repository with a default branch main and a README, and ServeHTTP serving it over HTTP on a given address, returning a server with Addr and Close so a test can replace it on the same address with a recording or silent listener)",
+        "Mount the host's Podman socket into the outpost service in compose.yaml at /run/podman/podman.sock from ${OUTPOST_PODMAN_SOCKET:-/run/podman/podman.sock}, run that service as user \"0:0\" with security_opt label=disable (holding the engine socket is root on that engine whatever the uid; on rootless Podman uid 0 maps to the invoking user), install git in the Containerfile's runtime stage (apk add --no-cache git), extend test/compose/install_test.go's static check with the mount, the user, the label option and the git install, and extend the podman-tagged test/compose/compose_test.go to assert the server's log holds no \"container engine unreachable\""
+      ],
+      "touches": [
+        "internal/engine/engine.go",
+        "internal/engine/podman.go",
+        "internal/engine/enginetest/local.go",
+        "internal/engine/enginetest/local_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/hub/hub_test.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/testutil/gitrepo/gitrepo.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve.go",
+        "internal/servertest/servertest.go",
+        "compose.yaml",
+        "test/compose/install_test.go",
+        "go.mod",
+        "go.sum",
+        "Containerfile",
+        "cmd/outpost/serve_test.go",
+        "cmd/outpost/main.go",
+        "cmd/outpost/engine_local.go",
+        "cmd/outpost/engine_podman.go",
+        "internal/engine/socket_test.go",
+        "internal/engine/podman_integration_test.go",
+        "test/compose/compose_test.go"
+      ],
+      "done_when": [
+        "on a host with Podman, go test -tags podman ./internal/engine/... ./test/compose/... -count=1 passes"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Register workspaces through the four checks",
+      "criteria": [
+        "REQ-1",
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/workspaces/register_test.go and internal/workspaces/policy_test.go and confirm they fail",
+        "Add the table outpost_workspaces (id, name UNIQUE, hub, repo, hub_url, credential_user, default_branch, health_command, health_timeout_s, image, credential sealed BLOB, items_allowed, items_reason, weak_policy, state, state_reason, models JSON, paused, created_at, created_by) to internal/store/schema.go",
+        "Create package internal/workspaces with Handlers{DB, Vault, Engine, OpenHub, TeamID} and Register(api *echo.Group): POST and GET /workspaces and GET /workspaces/:ref, where :ref is resolved as a workspace id, else a name, on every workspace route; reads through team.RequireMember and team:read; writes through team.RequireMember, apikit.RequirePermission(c, \"workspaces\", \"admin\") and team.RequireAdminRole, a new function of internal/team/admin.go that checks the caller's team role is Admin without asking for the scope team:admin and, like RequireAdmin, admits the bootstrap admin token (created_by '' and audit actor admin_token)",
+        "Validate the registration's fields in the order of the contract, including each protected rule (prefixing its message with \"protected[<i>]: \") and the hub-specific flags (adopt_policy only on parley, accept_weak_policy only on github, credential_user only on git), then refuse a duplicate name with 409, all before calling a hub or the engine; hub-specific refusals answer \"adopt_policy applies to parley\", \"accept_weak_policy applies to github\", \"credential_user applies to git\" and \"hub_url applies to parley and github\"",
+        "Run the checks in order and stop at the first failure: reachable (Hub.Reachable), default_branch (Hub.FollowsOrigin), health (create a volume; run a clone container from the workspace image, which must hold git and sh, with the hub's CloneEnv and `git clone --depth 1 --branch <default> <url> /workspace`, failing as \"clone: exit code <n>\" and its last 20 lines, under a 10-minute timeout failing as \"clone: timed out after 600 s\"; run the health container with the volume at /workspace, workdir /workspace, `sh -c <health_command>` and the timeout, without the credential; remove the volume; exit code 0 passes; a timeout fails with \"timed out after <n> s\"; otherwise \"exit code <n>\", a newline and the last 20 lines of output), then policy",
+        "policy: parley passes when Policy() reports the default and every non-blocking rule requiring the three checks; with adopt_policy call AdoptPolicy first, which adds them (with fresh_checks) to the default and to every non-blocking rule under If-Match; github never fails, at registration or recheck, but sets items_allowed (the protection requires the three, or weak_policy is true), items_reason and required_checks and, with accept_weak_policy on a protection lacking them, weak_policy and an audit entry {action workspace.accept_weak_policy, subject {kind workspace, id}} in the insert's transaction; git passes",
+        "Seal the credential with the Vault and insert the workspace; answer 201 with the workspace view, computing guarantee and capabilities from the hub kind; turn hub.ErrUnreachable into 503 \"hub <name> unreachable: <reason>\" and engine.ErrUnreachable into 503 \"container engine unreachable: <reason>\"; a UNIQUE conflict at the insert answers 409 \"workspace <name> exists\"; protected rules are written after the insert in its transaction, and a hub write that fails rolls the workspace back and removes the Outpost rules already written (an adopted policy is kept: it only adds Outpost's checks); the view's required_checks is the three checks on parley and github and [] on git, items_reason '' when items allowed and \"an Admin accepted the weak policy\" when weak_policy",
+        "Add workspaces.AllowItems(ctx, db *sql.DB, id string) error returning an error whose message is the workspace's items_reason when items_allowed is false, for package 11",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/workspaces/workspaces.go",
+        "internal/workspaces/register.go",
+        "internal/workspaces/checks.go",
+        "internal/workspaces/register_test.go",
+        "internal/workspaces/policy_test.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/team/admin.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Protect and unprotect paths",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/workspaces/protect_test.go and confirm they fail",
+        "Add the table outpost_protected_paths (id, workspace_id, glob, approver_id NULL, block, created_at, created_by; UNIQUE (workspace_id, glob)) to internal/store/schema.go",
+        "Add POST /workspaces/:ref/protected and DELETE /workspaces/:ref/protected?glob= through the workspace write checks; validate exactly one of approver and block, the approver's membership with team.IsMember, an empty glob (\"glob is required\") and the glob with doublestar.ValidatePattern; refuse a glob that already has an Outpost rule with 409 \"glob <glob> is already protected\" before writing the hub",
+        "On parley, write the rule outpost-<rule id> first among the hub's rules with paths [glob] and require {checks: the three, fresh_checks: true, block: true for a blocked path and false for an approver's path}, and remove it on unprotect; store the rule in the same transaction only after the hub accepted it",
+        "Accept protected rules in the registration body, applied after the checks pass, and answer the warning line only when the workspace has none",
+        "List the workspace's protected_paths with origin outpost and, on parley, one entry per path of each hub rule not named outpost-*, as {id: \"hub:<rule name>\", glob: path, approver_id: null, block: the rule's require.block, origin: \"hub\", rule: name}; store that hub list on the workspace (hub_rules JSON) whenever registration, recheck, protect or unprotect reads the policy, and answer GET from the store",
+        "Answer an unprotect of a glob with no Outpost rule 404 \"no Outpost rule protects <glob>\" without writing the hub",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/workspaces/protect.go",
+        "internal/workspaces/protect_test.go",
+        "internal/workspaces/register.go",
+        "internal/workspaces/workspaces.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "go.mod",
+        "go.sum"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Recheck state, show capabilities and list issues",
+      "criteria": [
+        "REQ-4.1",
+        "REQ-4.2",
+        "REQ-4.3",
+        "REQ-4.4",
+        "REQ-4.5",
+        "REQ-4.6",
+        "REQ-4.7"
+      ],
+      "steps": [
+        "Add the behaviours to internal/workspaces/state_test.go and confirm they fail",
+        "Add POST /workspaces/:ref/recheck through the workspace write checks: run the four checks on the stored workspace with its decrypted credential, never adopting the policy; set state red with the message when reachable, default_branch or health fails, held when a parley policy check fails, else green; on github recompute items_allowed, items_reason and required_checks, keeping weak_policy, which keeps items allowed; a hub that is unreachable answers 503 and leaves the state as it was",
+        "Add workspaces.SetState(ctx, tx *sql.Tx, id, state, reason string) error for later packages, used by the recheck",
+        "Add GET /workspaces/:ref/issues: refuse with 409 \"capability issues unavailable: <reason>\" when the hub lacks issues, else answer Hub.Issues ordered by number",
+        "Make sure every handler that does not need a hub answers from the store only, so an absent hub costs only the calls that need it; an unreachable engine answers 503 \"container engine unreachable: <reason>\" from register and recheck and changes nothing",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/workspaces/state.go",
+        "internal/workspaces/state_test.go",
+        "internal/workspaces/workspaces.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Change workspace settings and scope team secrets to workspaces",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/workspaces/settings_test.go, internal/secrets/forsession_test.go, internal/secrets/secrets_test.go and internal/accounts/preview_test.go and confirm they fail",
+        "Add PATCH /workspaces/:ref through the Admin checks for models, health_command, health_timeout_s, image and paused, validating each field present and changing nothing when one fails; models merge role by role and a role set to null is removed",
+        "Add a workspaces column (JSON list of workspace ids, empty for every workspace) to team secrets, added to an existing database by a store.AddColumn(ctx, db, table, column, decl) step of store.Migrate that reads PRAGMA table_info first; accept workspaces (ids or names) in PUT /team/secrets/:name, refusing an unknown one with 400 \"unknown workspace <ref>\"; a PUT without workspaces keeps the stored list and one with [] clears it; list it; add a repeatable --workspace NAME to outpost team secrets set (internal/cli/team.go), sending the names as given",
+        "Change secrets.ForSession to ForSession(ctx, db, v, ownerID, workspaceID string), keeping team secrets whose list is empty or holds workspaceID, and update its callers",
+        "Accept workspace (id or name) in GET /me/session-preview, answering 404 \"workspace not found\" for an unknown one and passing its id to ForSession; without it pass \"\", for which ForSession keeps only team secrets whose list is empty; add --workspace to outpost session-preview in internal/cli/accounts.go",
+        "Add the field to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/workspaces/settings.go",
+        "internal/workspaces/settings_test.go",
+        "internal/secrets/secrets.go",
+        "internal/secrets/forsession.go",
+        "internal/secrets/secrets_test.go",
+        "internal/secrets/forsession_test.go",
+        "internal/accounts/preview.go",
+        "internal/accounts/preview_test.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "internal/cli/team.go",
+        "internal/cli/accounts_test.go",
+        "internal/store/store.go",
+        "internal/cli/accounts.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the workspaces CLI",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/workspaces_test.go and confirm they fail",
+        "Add outpost workspaces register NAME (--hub, --repo, --hub-url, --default-branch, --health, --health-timeout, --image, --adopt-policy, --accept-weak-policy, --protect-block GLOB, --protect GLOB=APPROVER, --credential-file), list, show NAME, set NAME (--model ROLE=MODEL[@PROVIDER], --health, --health-timeout, --image, --paused, --resumed), recheck NAME, protect NAME GLOB (--approver ID | --block), unprotect NAME GLOB, issues NAME",
+        "Send a workspace's name as the :ref path segment, which the server resolves, so every command sends one request",
+        "Read the credential from --credential-file or cmd.InOrStdin() and remove one trailing \"\\n\" or \"\\r\\n\"; for parley and github an empty credential returns apikit.NewCLIError(2, \"no credential on stdin\") before any request; there is no credential flag, so cobra refuses one with exit code 2; for a git hub without --credential-file, standard input is read only when it is not a terminal",
+        "Send register and recheck with a context whose deadline is the workspace's health timeout plus 120 seconds (default 600 s plus 120), so apikit's 30-second default request timeout does not apply",
+        "Send each request through the call helper of internal/cli/team.go and register the commands in internal/cli/root.go"
+      ],
+      "touches": [
+        "internal/cli/workspaces.go",
+        "internal/cli/workspaces_test.go",
+        "internal/cli/root.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}

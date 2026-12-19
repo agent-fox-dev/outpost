@@ -1,0 +1,467 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "08",
+  "spec_name": "requests_decisions_and_notifications",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Status",
+      "rationale": "People have to see at a glance whether a task needs them, someone else, or nobody.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "ubiquitous",
+          "action": "give every task view a status for the caller: Finished when archived, Failed when failed, Needs you when an open ask of the task is addressed to the caller, Waiting on <username> when the oldest open ask is addressed to someone else, Queued when queued, Working when starting or working, else Idle",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/status_test.go, TestStatus_Table, a table over {archived with an open decision (the ask row inserted open after the archive by the test, since archiving cancels open asks) -> Finished; failed -> Failed; idle with a request to A, seen by A -> 'Needs you'; idle with an approval decision to B, seen by A (the owner, the only member who sees the task) -> 'Waiting on b'; queued -> Queued; starting -> Working; working -> Working; asleep -> Idle; idle -> Idle}: GET /api/v1/tasks/1 and GET /api/v1/tasks as the viewer; assert the status field of each; and idle with an open request to B created at t and one to C at t+1m, seen by A -> 'Waiting on b'"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "ubiquitous",
+          "action": "for any task state and any set of open, answered and cancelled asks, compute the status by that order of precedence, the same in the task view and the task list",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/status_test.go, TestStatus_Rule, with rapid: draw a state among queued, starting, working, idle, asleep, failed, archived and 0-4 asks with random addressees among A, B and C, random creation order and random states open, answered, cancelled; assert asks.Status(state, asks, viewer) equals a reference written from the rule for viewers A and B, and that the task view and list, read by the owner A, carry A's status"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Requests",
+      "rationale": "An agent needs a person's answer without anyone watching its transcript, and without keeping its container awake.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "an agent calls request_human, or a caller with tasks:drive sends POST /api/v1/tasks/{n}/requests, with kind question, choice or confirm, a question and, for choice, options",
+          "action": "store an open request addressed to the given member or the task's owner, append the notice \"asked <username>: <question>\" and answer it at once",
+          "contract": "201 {id, task_number, kind, question, options, to: {id, username}, state: \"open\", created_at}; confirm's options are [\"yes\", \"no\"] and a question's []",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/requests_test.go, TestRequests_Ask, a table over {kind question with no options, kind choice with options [a, b], kind confirm}: POST /api/v1/tasks/1/requests with tok -> 201 {id, task_number: 1, kind, question, options (for confirm [yes, no], for question []), to: {id: A, username: a}, state: open, created_at}; the MCP tool request_human {number: 1, kind, question, options, to} with tok answers the same view; the transcript holds the notice; the agent's turn is not held (the tool call answers while the fake agent's turn goes on); and the owner's PAT with tasks:drive creating a request through POST -> 201 the same view"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "the kind is unknown, the question is not 1 to 2000 characters, a choice has fewer than 2 or more than 10 options or repeats one, options are given for another kind, or the task is archived",
+          "action": "refuse the request and store nothing",
+          "contract": "400 with the rule's message, or 409 \"task is archived\"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/requests_test.go, TestRequests_Rejects, a table: {kind 'poll'} -> 400 \"kind must be question, choice or confirm\"; {question ''} and {question of 2001 characters} -> 400 \"question must be 1 to 2000 characters\"; {question of 2000 characters} -> 201; {choice with 1 option} and {choice with 11 options} -> 400 \"choice needs 2 to 10 options\"; {choice with 2 options} and {choice with 10} -> 201; {choice with options [a, a]} -> 400 \"options must be distinct\"; {question with options} and {confirm with options} -> 400 \"options apply to choice\"; on an archived task -> 409 \"task is archived\"; assert count(outpost_asks) and the transcript grow only on the 201 rows"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "event_driven",
+          "condition": "a request names in to someone who is not a member, or a member who may not answer for the task (in this package anyone but its owner)",
+          "action": "address the request to the task's owner instead and append the notice \"request addressed to <owner username>: <to> cannot answer for this task\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/requests_test.go, TestRequests_Redirect, a table over to {B's username, B's id, 'nobody', a removed member}: POST .../requests {to} with tok -> 201 with to A; the transcript holds the notice naming the given to; and to A's own username -> to A with no notice"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "event_driven",
+          "condition": "the request's addressee sends POST /api/v1/requests/{id}/answer with an answer that fits its kind",
+          "action": "mark the request answered with the answer and the answerer, and send \"Answer to \\\"<question>\\\": <answer>\" to the task as a message by the answerer through tasks.Send, waking it when asleep",
+          "contract": "200 with the request view; the answer reaches the agent as its next turn",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/requests_test.go, TestRequests_Answer: a choice request [a, b]; let the task sleep; POST /api/v1/requests/{id}/answer {answer: 'b'} with A's API key -> 200 {state: answered, answer: 'b', answered_by: A, answered_at}; assert the task woke and the fake agent received 'Answer to \"<question>\": b' with --resume, the message's author A; an audit request.answer row by A; and on an awake idle task the answer is delivered at once as a turn"
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "unwanted",
+          "condition": "the caller is not the addressee, the request is answered or cancelled, the answer does not fit the kind, or the credential is not a person's",
+          "action": "refuse the answer and change nothing",
+          "contract": "403, 409, 400 or 404 with the message of the case; nothing changes",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/requests_test.go, TestRequests_AnswerRejects, a table: {B answers A's request} -> 403 \"this request is addressed to a\"; {answered twice} -> 409 \"request already answered\"; {after archive} -> 409 \"request cancelled\"; {choice answer 'c'} -> 400 \"answer must be one of: a, b\"; {confirm answer 'maybe'} -> 400 \"answer must be yes or no\"; {question answer ''} and one of 10001 characters -> 400 \"answer must be 1 to 10000 characters\"; {the session token} -> 403 \"this token is limited to task 1\"; {the admin token} -> 403 \"only a person can answer\"; {unknown id} -> 404 \"request not found\"; assert the request stays as it was, no message was sent, and the audit log is as it was; and an answer of 10000 characters to a question request -> 200"
+          }
+        },
+        {
+          "id": "REQ-2.6",
+          "pattern": "event_driven",
+          "condition": "a task is archived",
+          "action": "cancel the task's open requests and decisions, calling no handler",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/requests_test.go, TestRequests_CancelledOnArchive: two open requests; archive the task; assert both rows are cancelled and answering one answers 409 \"request cancelled\"; an open decision row of the task (inserted by the test) is cancelled too; and a request of the task answered before the archive stays answered"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Decisions",
+      "rationale": "Some choices may only be made by a person, once, and never by an agent or a timeout.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a package calls decisions.Create in its transaction",
+          "action": "store an open decision with the fixed options of its kind, addressed to the task's owner, or for approval to the member given",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestCreate_OptionsOfEachKind, a table over every kind {plan: [approve, revise, abandon], blocked: [revise, abandon, take_over], review_disagreement: [side_with_reviewer, side_with_implementer, abandon, take_over], approval: [approve, reject, abandon], conflict: [retry, abandon, take_over], policy: [adopt, recheck], main_red: [resume], origin: [retry], session_failed: [retry, abandon, take_over], session_limit: [retry, abandon, take_over]}: decisions.Create(ctx, tx, decisions.New{Kind, TaskNumber: 1, Title, Body, To (B for approval)}) -> a decision {id, kind, task_number, item_ref, title, body, options, to: {id, username}, state: open, created_at}; GET /api/v1/decisions/{id} as its addressee answers it"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "ubiquitous",
+          "action": "for any decisions.New, return the error of the first rule it breaks and store nothing, the rules in order: a known kind (\"unknown decision kind <kind>\"); exactly one of a task number and an item ref (\"a decision needs a task or an item\", \"give either a task or an item\"); a task that exists (\"task <n> not found\"); To only for approval or an item decision (\"to applies to approval\"); an approval's To (\"approval needs the member who approves\") and an item decision's To (\"an item decision needs its addressee\") present and a member (\"approver is not a member\", \"addressee is not a member\"); a title of 1 to 200 characters (\"title must be 1 to 200 characters\")",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestCreate_Rules, with rapid: draw a kind among the ten and 'vote', a task number among {none, 1, 9 (unknown)}, an item ref among {none, 'it-1'}, a To among {none, B, a non-member}, a title length among {0, 1, 200, 201}; call decisions.Create; assert it errs exactly when the reference rule list says so, with that rule's message, and count(outpost_asks) grows by one only when it does not; and the table rows {kind 'vote'}, {approval without To}, {approval To a non-member}, {plan To B} -> \"to applies to approval\", {no task and no item}, {task 9}, {title of 200 -> created, 201 -> the error}; {task 1 and item 'it-1'} -> \"give either a task or an item\"; {item 'it-1', kind plan, no To} -> \"an item decision needs its addressee\"; {item 'it-1', kind plan, To a non-member} -> \"addressee is not a member\""
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "the decision's addressee sends POST /api/v1/decisions/{id}/answer with one of its options and an optional comment of at most 2000 characters, with a person's credential",
+          "action": "mark the decision answered with the option, the comment and the answerer, record decision.answer in the audit log, and after commit call the handler registered for its kind once",
+          "contract": "200 with the decision view holding option, comment, answered_by {id, username} and answered_at; a handler's error is logged and the answer stands",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestAnswer_CallsHandlerOnce: decisions.OnAnswer(\"plan\", h) with h recording its calls; create a plan decision; POST /api/v1/decisions/{id}/answer {option: 'revise', comment: 'smaller'} with A's API key -> 200 {state: answered, option: revise, comment: smaller, answered_by: A, answered_at}; assert h was called once with the decision and that answer, after the row was committed; an audit decision.answer row by A with details {kind: plan, option: revise}; and the same with A's PAT holding decisions:answer -> 200; a kind with no handler is answered and stored; a comment of 2000 characters is accepted and one of 2001 refused as REQ-3.4 says; and a handler returning an error -> the answer still answers 200 and stays answered, and the log holds \"decision <id>: handler failed: <error>\""
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "the credential is a session token, the admin token or lacks decisions:answer, the caller is not the addressee, the option is not one of the decision's, the comment is longer than 2000 characters, or the decision is answered",
+          "action": "refuse the answer and change nothing",
+          "contract": "403, 400, 409 or 404 with the message of the case; nothing changes and no handler runs; the 409 names the answer given: \"decision already answered: <option> by <username>\"",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestAnswer_Rejects, a table: {the session token} -> 403 \"this token is limited to task 1\"; {an unlimited PAT of A without decisions:answer} -> 403 \"insufficient permissions\"; {the admin token} -> 403 \"only a person can answer\"; {B on A's decision} -> 403 \"this decision is addressed to a\"; {option 'maybe'} -> 400 \"option must be one of: approve, revise, abandon\"; {comment of 2001 characters} -> 400 \"comment must be at most 2000 characters\"; {comment of 2000} -> 200; {answered twice} -> 409 \"decision already answered: revise by a\"; {unknown id} -> 404 \"decision not found\"; assert the handler was called only for the 200 row; and after every refused row the decision's row (state, answer, comment, answered_by, answered_at) and the audit log are as they were; and a plan decision of a task archived after it was created -> 409 \"decision cancelled\" and no handler runs"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "ubiquitous",
+          "action": "for any number of concurrent answers to one decision, accept exactly one and call its handler exactly once",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestAnswer_ExactlyOnce, with rapid: draw 2-8 answers with random options from 1-4 goroutines on one decision; assert exactly one answered 200 and the others 409 with the prefix \"decision already answered: \", that the stored option is the 200's, and that the handler ran once"
+          }
+        },
+        {
+          "id": "REQ-3.6",
+          "pattern": "ubiquitous",
+          "action": "keep a decision open until a person answers it, whatever time passes",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestDecision_NoTimeout: create one; advance the clock by 365 days and let every loop of the server run (sleep, check-ins, CI); assert it is still open, no option is stored and no handler ran; and a scan of internal/decisions with go/parser finds no call of time.AfterFunc, time.NewTimer, time.After, time.Tick or time.NewTicker, so no wall-clock timer can answer a decision"
+          }
+        },
+        {
+          "id": "REQ-3.7",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/decisions/{id}",
+          "action": "answer the decision to its addressee and to the task's owner, and 404 \"decision not found\" to anyone else",
+          "contract": "200 with the decision view to the addressee and the task's owner; 404 \"decision not found\" to anyone else",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/decisions/decisions_test.go, TestDecision_Show: an approval to B on A's task -> GET /api/v1/decisions/{id} as B and as A -> 200; as a third member C -> 404 \"decision not found\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "The \"needs you\" list",
+      "rationale": "A member must see in one place everything that waits for them, and what they wait for.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/me/inbox",
+          "action": "answer needs_you, the open asks addressed to the caller oldest first, and waiting_on, the open asks of the caller's tasks addressed to others oldest first, each with its kind, id, task number, question or title, options, addressee and creation time",
+          "contract": "200 {needs_you: [ask], waiting_on: [ask]} with ask {type: request|decision, id, task_number, item_ref, kind, text, options, to: {id, username}, created_at}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/inbox_test.go, TestInbox_Lists: a request of task 1 at t, a plan decision of task 1 at t+1m, an approval of task 1 to B at t+2m; GET /api/v1/me/inbox as A -> needs_you [request, plan] and waiting_on [approval with to {id: B, username: b}]; as B -> needs_you [approval] and waiting_on []; answer the request -> it leaves A's list; and the requests and decisions of an archived task leave needs_you"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "ubiquitous",
+          "action": "for any open, answered and cancelled asks among members, list each open ask in its addressee's needs_you and, when the addressee is not the task's owner, in the owner's waiting_on, and nowhere else",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/inbox_test.go, TestInbox_Rule, with rapid: draw 2-3 members owning 1-3 tasks and 0-8 asks with random addressees and states; assert every member's inbox equals the reference built from the rule, both lists ordered by created_at then id"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "a package registers a section with asks.RegisterInboxSection(name, fn)",
+          "action": "add the section to every member's inbox under its name",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/asks/inbox_test.go, TestInbox_Sections: asks.RegisterInboxSection(\"mentions\", fn) where fn answers [{x: 1}] for A; GET /api/v1/me/inbox as A -> holds mentions [{x: 1}]; registering mentions again -> the error \"inbox section mentions exists\"; a section named needs_you -> \"inbox section needs_you exists\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Notifications",
+      "rationale": "A person who is needed has to learn it while away from Outpost, and slow receivers must not slow the work.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "an ask is addressed to a member, a request of a member's task is answered by someone else, a workspace turns red or held, or a check-in turn ends with an error",
+          "action": "create a notification of that type for each member concerned, publish it as a notification event visible to that member alone with browser true when the member enabled the type for the browser, and queue it for the member's webhook when it is set and the type enabled",
+          "contract": "one notification {id, type: request|decision|answer|workspace_red|workspace_held|checkin_failed, user_id, title, body, link, created_at} per member concerned; an event of type notification.<type>",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/notify/notify_test.go, TestNotify_Events, a table over {a request to A -> type request to A; a decision to B -> type decision to B; a request of A's task addressed to B through asks.CreateRequest (no redirect) answered by B -> type answer to A; A answering a request of A's own task -> no answer notification; a recheck turning a workspace red -> workspace_red to every member; held -> workspace_held to every member; a check-in turn ending with is_error -> checkin_failed to the task's owner}: assert outpost_notifications holds one row per member concerned; an events stream of each member receives a notification event {id, type, title, body, link, browser} only for that member; and A with browser disabled for decision receives the event with browser false; with A's webhook types [decision], a request notification queues no webhook delivery and none is POSTed; a second recheck keeping the workspace red creates no notification; and each notification's title, body and link are those of the table of step 4.3 (request: 'Task <n> asks you', the question, '/tasks/<n>'); a refused request (kind 'poll') creates no notification; with A's webhook types [request], a request queues and POSTs a webhook delivery; with browser enabled for request, the event has browser true; an ordinary turn started by A's message ending with is_error creates no checkin_failed; an answer refused by REQ-2.5 (B answering A's request) creates no answer notification"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "event_driven",
+          "condition": "a member sends GET or PATCH /api/v1/me/notifications",
+          "action": "store the member's notification settings and answer them; a new webhook URL answers its signing secret once",
+          "contract": "200 {browser: {<type>: bool}, webhook: {url, types} | null}; the PATCH that sets a new url adds secret to its answer only",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/notify/settings_test.go, TestSettings: GET /api/v1/me/notifications as A -> {browser: every type true, webhook: null}; PATCH {webhook: {url: 'https://h.example/x', types: [decision, workspace_red]}} -> 200 with webhook {url, types, secret: 64 hex characters}; GET again -> webhook without secret; PATCH {browser: {decision: false}} -> that type false and the others unchanged; PATCH {webhook: {url: 'ftp://x'}} -> 400 \"webhook url must be http or https\"; {webhook: {types: ['party']}} -> 400 \"unknown notification type party\" (types are checked before the url); {webhook: {types: [decision]}} with no stored url -> 400 \"webhook url is required\", and with a stored url it keeps the url and changes the types; a webhook set without types gets every type; PATCH {webhook: null} removes it; with a webhook stored, PATCH {webhook: {types: [request]}} and PATCH {webhook: {url: <the same url>}} answer no secret and leave the stored secret unchanged; with a webhook stored, PATCH {webhook: {url: 'https://other.example/y'}} answers a new secret, different from the first, and deliveries are signed with it"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "event_driven",
+          "condition": "a notification is queued for a member's webhook",
+          "action": "POST the notification as JSON to the URL with the header X-Outpost-Signature: sha256=<hex HMAC-SHA256 of the body under the member's secret>, a 2xx answer within 10 s counting as delivered",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/notify/webhook_test.go, TestWebhook_Delivers: A's webhook on an httptest server; create a decision to A; assert within 1 s one POST with Content-Type application/json, the body {id, type: decision, title, body, link, created_at} and the signature verifying as HMAC-SHA256 keyed with the bytes of the 64-character secret string the PATCH answered; assert the notification's state delivered; a receiver answering 200 after 9 s -> delivered; one answering after 11 s -> that attempt failed and retried; a receiver answering 204 -> delivered"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "unwanted",
+          "condition": "a webhook attempt answers other than 2xx, fails to connect, or takes longer than 10 s",
+          "action": "try it again 1, 3 and 6 minutes after the attempt before, and after the fourth failure log \"notification <id> to <url> failed: <reason>\" and mark it failed",
+          "contract": "attempts at the failure plus 1, plus 4 and plus 10 minutes; then state failed and one log line; the change that caused it never waits for a delivery",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/notify/webhook_test.go, TestWebhook_Retries: a receiver answering 500; create a decision to A at t; assert attempts at t, t+1m, t+4m and t+10m as the clock advances, none in between, then state failed and the log line; a receiver answering 500 then 200 -> delivered at t+1m with no more attempts; a receiver that never answers -> an attempt fails after 10 s; and the decision's creation answered before the first attempt (the request returns while the receiver blocks); a webhook URL on a closed port (connection refused) and a receiver answering 404 -> retried on the same schedule"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "event_driven",
+          "condition": "the notify command is configured and a workspace turns red or held or a decision is created",
+          "action": "run the server's notify command with the notification as JSON on standard input, retried like a webhook when it exits non-zero or runs longer than 30 s",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/notify/command_test.go, TestNotifyCommand: servertest.WithOptions NotifyCommand 'cat >> <tmp>/out'; a workspace turning red, then held, then a new decision -> out holds three lines, each one JSON object {event_id, type, title, body, link, created_at} ended by a newline, with types workspace_red, workspace_held and decision, each once whatever the number of members; a request produces no line; a command 'exit 3' -> attempts at t, t+1m, t+4m, t+10m and then the log line; a command 'sleep 60' -> killed at 30 s and retried on the same schedule; and in cmd/outpost/serve_test.go, serve's --notify-command and OUTPOST_NOTIFY_COMMAND set the option"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "CLI",
+      "rationale": "People answer from a terminal as quickly as from the web UI.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs outpost inbox, answer, decide, decisions show or notifications show|set",
+          "system": "outpost CLI",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/cli/inbox_test.go, TestInboxCommands_CallTheirEndpoints, using the recorder of internal/cli/team_test.go: a table over {inbox -> GET /api/v1/me/inbox; answer ID yes -> POST /api/v1/requests/ID/answer {answer: yes}; decide ID approve --comment ok -> POST /api/v1/decisions/ID/answer {option: approve, comment: ok}; decisions show ID -> GET /api/v1/decisions/ID; notifications show -> GET /api/v1/me/notifications; notifications set --webhook https://h --types decision,request -> PATCH {webhook: {url, types}}; notifications set --browser-off decision -> PATCH {browser: {decision: false}}; notifications set --browser-on decision -> PATCH {browser: {decision: true}}; notifications set --types request -> PATCH {webhook: {types: [request]}}; notifications set --no-webhook -> PATCH {webhook: null}}: run with --json; assert one request with that method, path and body and stdout the body; and without --json inbox prints one line per ask '<id> <type> task <n>: <text>' under the headings 'Needs you' and 'Waiting on', a waiting_on line ending ' (waiting on <username>)'"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1; the output holds the envelope's message",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent, servertest.WithClock(clock) and servertest.WithOptions setting NotifyTick 50ms (Options.NotifyTick and Options.Logger are added by task 1); members A (owner of task 1 on a git workspace) and B; A's session token tok of task 1"
+            ],
+            "pseudocode": "in internal/cli/inbox_test.go, TestInboxCommands_Errors: decide on an answered decision -> output holds \"decision already answered\", exit 1; answer with a choice not offered -> \"answer must be one of: a, b\", exit 1; decide with no option argument -> exit 2"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An agent asks the owner, sleeps, and resumes with the answer",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "records the agent's request_human question to the owner and lets the turn end"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "puts the task to sleep while nobody answers"
+        },
+        {
+          "actor": "member",
+          "action": "sees the question under Needs you and answers it from the CLI"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "wakes the task and gives the agent the answer as its next turn"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "the fake agent calling MCP",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "a git workspace and a claude-code account for the member"
+        ],
+        "end_state": [
+          "the request is answered",
+          "the transcript holds the user event 'Answer to \"Ship it?\": yes' by the owner after the notice \"woken by a message\"",
+          "the task's status is Idle again"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_AskAndAnswer: serve with the fast sleep settings of package 07; create a task whose prompt is 'mcp request_human {\"number\":1,\"kind\":\"confirm\",\"question\":\"Ship it?\"}'; poll the SQLite file until asleep; runCLI('inbox --json') -> needs_you holds the request; runCLI('answer <id> yes'); poll until the transcript holds the answer; assert the order; GET /api/v1/tasks/1 -> status Idle"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A decision is answered once, by a person, and reaches the webhook",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "creates a plan decision for a member's task and notifies the member's webhook"
+        },
+        {
+          "actor": "member",
+          "action": "answers it with the API key"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "refuses a second answer and the agent's session token"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Outpost server",
+          "apikit SQLite store",
+          "an HTTP receiver for the webhook"
+        ],
+        "setup": [
+          "a servertest server with a running task 1 of member A"
+        ],
+        "end_state": [
+          "the decision holds the member's option",
+          "the handler ran once",
+          "the receiver got one signed decision notification"
+        ],
+        "pseudocode": "in internal/decisions/e2e_test.go, TestDecisionFlow: a servertest server; A sets a webhook on an httptest receiver; decisions.Create a plan decision for A's task 1 with a handler registered; POST answer approve with A's key -> 200; again -> 409; with task 1's session token -> 403; assert the handler count 1 and the receiver's one signed body"
+      }
+    }
+  ]
+}

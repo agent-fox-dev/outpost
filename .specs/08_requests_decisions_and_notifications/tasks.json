@@ -1,0 +1,169 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "08",
+  "spec_name": "requests_decisions_and_notifications",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "builds on the server, scopes and CLI"
+    },
+    {
+      "spec": "03",
+      "reason": "seals webhook secrets in the vault and records answers in the audit log"
+    },
+    {
+      "spec": "04",
+      "reason": "notifies when a workspace turns red or held"
+    },
+    {
+      "spec": "05",
+      "reason": "sends answers to tasks as messages"
+    },
+    {
+      "spec": "06",
+      "reason": "publishes notification events, limits session tokens and registers request_human"
+    },
+    {
+      "spec": "07",
+      "reason": "wakes asleep tasks and notifies failed check-ins"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Ask a person through request_human",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/asks/requests_test.go and confirm they fail",
+        "Add the table outpost_asks (id TEXT UUID, type request|decision, task_number, item_ref, kind, text, body, options JSON, to_id, state open|answered|cancelled, answer, comment, answered_by, answered_at, source, created_at) to internal/store/schema.go; times of asks, notifications and deliveries come from internal/clock: clock.From(ctx) returns the Options.Now the server put in every request's and loop's context with clock.With, and time.Now for a context with none; add Options.NotifyTick (5 s) and Options.Logger (*slog.Logger, default slog.Default()) with servertest.WithLogger, which the later tasks use",
+        "Create package internal/asks with Ask{ID, Type, TaskNumber, ItemRef, Kind, Text, Options ([] for a question), ToID, ToUsername, State, Source, ...}, Source stored in outpost_asks.source (\"request\" for the route and request_human), CreateRequest(ctx, tx, RequestSpec{TaskNumber, Kind, Question, Options, To, Source}) (no redirect; used by the route and by later packages) and POST /tasks/:n/requests (scope tasks:drive, the task's owner or its session token), validating in the order of REQ-2.2 before any insert, resolving to by id or username and redirecting it to the owner with the notice when it is not the owner; append the notice \"asked <username>: <question>\"",
+        "Add tasks.Send(ctx, n, authorID, text, reason), the message logic of package 05 under the task's lock with any author, waking an asleep task with the reason, and storing the message's source in a new column outpost_messages.source, added to an existing database by a store.AddColumn step of store.Migrate (\"a check-in\" -> checkin, \"a CI result\" -> ci, otherwise message); tasks.SendSystem(ctx, n, text, reason) becomes Send with author outpost; to avoid an import cycle, internal/tasks offers tasks.OnArchive(func(ctx, tx, n) error) and tasks.SetStatus(func(ctx, q, n int64, state, viewerID string) string), which internal/asks registers from init; both hooks live in internal/tasks/hooks.go, and with no SetStatus hook the task view has no status field",
+        "Add POST /requests/:id/answer (scope tasks:drive): refuse the admin token with 403 \"only a person can answer\", then check the addressee, the state and the answer as REQ-2.5 says, mark it answered in a transaction with audit.Record request.answer, and after commit call tasks.Send with the answerer as author and the reason \"a message\"; when tasks.Send fails after the commit (the task archived meanwhile), the answer still answers 200 and the error is logged through Options.Logger as \"request <id>: message not delivered: <error>\"",
+        "Through tasks.OnArchive, cancel a task's open requests and decisions (no handler runs)",
+        "Register request_human {number integer, kind string, question string, options? array of strings, to? string} -> POST /tasks/{number}/requests with mcp.MustRegister and extend TestMCP_ToolsList; the options property is an array of strings, a type package 06's validator checks; make Registry.Register also refuse a path ending in /answer, after package 06's refusal of a decisions segment so that its message stands for /decisions/{id}/answer, with the error \"answers come from people, not through MCP\"",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/asks/requests.go",
+        "internal/asks/requests_test.go",
+        "internal/tasks/messages.go",
+        "internal/tasks/archive.go",
+        "internal/mcp/registry.go",
+        "internal/mcp/mcp_test.go",
+        "internal/mcp/register_test.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/tasks/wake.go",
+        "internal/clock/clock.go",
+        "internal/tasks/hooks.go",
+        "internal/tasks/tasks.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Create and answer decisions",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/decisions/decisions_test.go and confirm they fail",
+        "Create package internal/decisions with the kinds and their options as REQ-3.1 lists them, New{Kind, TaskNumber, ItemRef, Title, Body, To}, Create(ctx, tx *sql.Tx, n New) (Decision, error) checking the rules of REQ-3.2 in their order and storing a row of type decision in outpost_asks with created_at from clock.From(ctx), Answer{Option, Comment, By, At}, and OnAnswer(kind string, h func(ctx context.Context, d Decision, a Answer) error) (previous), which replaces the kind's handler and returns the one it replaced",
+        "Add GET /decisions/:id (scope tasks:read) for its addressee and the task's owner, and POST /decisions/:id/answer under the scope decisions:answer: refuse the admin token with 403 \"only a person can answer\" (session tokens are refused by package 06's limit), then check the addressee, the option and the comment, and mark it answered (the view's answered_by and to being {id, username}) with UPDATE ... WHERE state = 'open', answering 409 \"decision already answered: <option> by <username>\" or \"decision cancelled\" when no row changed, recording audit decision.answer in the same transaction",
+        "After commit, call the kind's handler once; log its error through Options.Logger as \"decision <id>: handler failed: <error>\"; the answer stands",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/decisions/decisions.go",
+        "internal/decisions/kinds.go",
+        "internal/decisions/decisions_test.go",
+        "internal/server/server.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Compute the status and the needs-you list",
+      "criteria": [
+        "REQ-1",
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/asks/status_test.go and inbox_test.go and confirm they fail",
+        "Add asks.Status(state string, all []Ask, viewerID string) string, which considers only open asks, with the precedence of REQ-1.1, and register it with tasks.SetStatus so the task view and the task list carry status",
+        "Add GET /me/inbox, mounted outside package 03's /me group with team.RequireMember, team.RequirePerson and the scope tasks:read, answering needs_you and waiting_on, each ordered by created_at then id, with to's username",
+        "Add asks.RegisterInboxSection(name string, fn func(ctx context.Context, userID string) (any, error)) (unregister func(), err error), refusing a taken name and the names needs_you and waiting_on; a section whose function errs answers the inbox 500 with the error logged",
+        "Add the route and the status field to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/asks/status.go",
+        "internal/asks/inbox.go",
+        "internal/asks/status_test.go",
+        "internal/asks/inbox_test.go",
+        "internal/tasks/tasks.go",
+        "internal/server/server.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Notify members",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/notify/notify_test.go, settings_test.go, webhook_test.go and command_test.go and confirm they fail",
+        "Add the tables outpost_notify_events (id, type, title, body, link, created_at), outpost_notifications (id, event_id, user_id, created_at), outpost_deliveries (id, notification_id or event_id, target webhook|command, state pending|delivered|failed, attempts, next_at, last_error) and outpost_notify_settings (user_id, browser JSON, webhook_url, webhook_types JSON, webhook_secret sealed with the vault); count the stored webhook secrets with the sealed values server.build counts before vault.Load, so a missing key with webhook secrets present exits 1",
+        "Create package internal/notify with Notify(ctx, tx, e Event, userIDs []string) creating the event row, a notification per member, an events.Publish of type notification.<type> per member with owner_id the member, visible to that member alone through events.RegisterVisibility(\"notification.\", …) (browser from the settings), a webhook delivery per member whose webhook is set and whose types hold the type, and, for workspace_red, workspace_held and decision, one command delivery for the event whether or not any member is notified; call it where requests and decisions are created, where a request is answered by someone other than the task's owner (answer to the owner), from workspaces.SetState when the state changes into red or held from another state, and from the runner when a turn whose message's source is checkin ends with is_error (checkin_failed to the owner); titles, bodies and links (paths relative to the server's URL): request 'Task <n> asks you', the question, '/tasks/<n>'; decision 'Decision: <title>', its body cut at 500 characters, '/decisions/<id>'; answer '<username> answered on task <n>', the answer, '/tasks/<n>'; workspace_red 'Workspace <name> is red' and workspace_held 'Workspace <name> is held', the health or recheck reason, '/workspaces/<name>'; checkin_failed 'Check-in failed on task <n>', the note, '/tasks/<n>'",
+        "Add GET and PATCH /me/notifications (scope me:manage): PATCH validates browser types, then webhook types, then the url (required unless one is stored; http or https); a webhook without types gets every type; webhook null removes it; a new url generates a secret of 32 random bytes as 64 hex characters, sealed, answered once; the HMAC key is that hex string's bytes",
+        "Add the delivery worker on Options.NotifyTick (5 s) using clock.From(ctx), exposed as s.Notify().RunOnce(ctx) for tests: webhook POSTs of the member's notification {id, type, title, body, link, created_at} with a 10 s timeout and the signature, any 2xx delivered; the command run as `sh -c <command>` with the event {event_id, type, title, body, link, created_at} as one JSON line ended by a newline on stdin, killed after 30 s; on failure next_at is the attempt time plus 1, 3 and 6 minutes, then failed with the log line \"notification <notification id> to <url> failed: <reason>\" for a webhook or \"event <event id> to command failed: <reason>\" for the command, through Options.Logger, the reason being \"status <code>\", the connection error, \"timed out after 10s\" (30s for the command) or \"exit status <n>\"",
+        "Add Options.NotifyCommand, --notify-command and OUTPOST_NOTIFY_COMMAND to outpost serve; extend the fake agent with the prompt command `fail`, ending its turn with a result whose is_error is true, read after stripping a leading \"Check-in: \" so that a check-in with the note fail fails",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/notify/notify.go",
+        "internal/notify/settings.go",
+        "internal/notify/worker.go",
+        "internal/notify/notify_test.go",
+        "internal/notify/settings_test.go",
+        "internal/notify/webhook_test.go",
+        "internal/notify/command_test.go",
+        "internal/asks/requests.go",
+        "internal/decisions/decisions.go",
+        "internal/workspaces/state.go",
+        "internal/tasks/runner.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve.go",
+        "api/openapi.yaml",
+        "cmd/outpost/serve_test.go",
+        "internal/servertest/servertest.go",
+        "internal/agent/agenttest/fakeagent/main.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Add the CLI commands",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/inbox_test.go and confirm they fail",
+        "Add outpost inbox, answer ID ANSWER, decide ID OPTION (--comment), decisions show ID and notifications show|set (--webhook, --types, --no-webhook, --browser-on, --browser-off), each through the call helper of internal/cli/team.go, and register them in internal/cli/root.go; notifications set --webhook URL [--types a,b] sends {webhook: {url, types?}}, --types alone {webhook: {types}}, --no-webhook {webhook: null}; plain output: answer 'answered <id>', decide 'decided <id>: <option>', decisions show '<title>' then '<state> options: <a, b>', notifications show and set one '<type> browser on|off' line per type and 'webhook <url> <types>' or 'webhook none'"
+      ],
+      "touches": [
+        "internal/cli/inbox.go",
+        "internal/cli/inbox_test.go",
+        "internal/cli/root.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}

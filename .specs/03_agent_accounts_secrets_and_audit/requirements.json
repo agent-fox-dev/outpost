@@ -1,0 +1,439 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "03",
+  "spec_name": "agent_accounts_secrets_and_audit",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Agent accounts",
+      "rationale": "A member's session needs an account of its own to run on, and the member must be sure nobody else runs on it.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a member sends POST /api/v1/me/accounts with an agent of claude-code or codex, a kind of subscription or api_key, a name of 1 to 64 characters and a credential of 1 to 16384 bytes",
+          "action": "store the account with its credential encrypted and answer the account without the credential",
+          "contract": "201 with body {id, agent, kind, name, created_at}; no field holds the credential",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/accounts_test.go, TestConnectAccount_StoresAndHidesCredential: for each (agent, kind) in {claude-code, codex} x {subscription, api_key}: r = s.Do(POST /api/v1/me/accounts, memberKey, {agent, kind, name, credential: 'cred-'+random}); assert r.status == 201; assert r.json has keys exactly {id, agent, kind, name, created_at}; assert r.body does not contain the credential; assert the outpost_agent_accounts row's stored value != the credential bytes"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "the request names an agent other than claude-code and codex, a kind other than subscription and api_key, a name that is empty or longer than 64 characters (counted as Unicode code points), a credential that is empty or longer than 16384 bytes, or is not a JSON object",
+          "action": "refuse the request and store nothing",
+          "contract": "400 with the error message naming the field: \"agent must be claude-code or codex\", \"kind must be subscription or api_key\", \"name must be 1 to 64 characters\", \"credential must be 1 to 16384 bytes\", or \"body must be a JSON object\"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/accounts/accounts_test.go, TestConnectAccount_RejectsBadFields, a table over the bodies {agent 'gpt', kind 'token', name '', a name of 65 ASCII characters, a name of 65 'é' characters, credential '', credential of 16385 bytes, a credential of 16384 'é' characters (32768 bytes), a body that is not JSON, the bodies null, [] and \"x\"}: r = s.Do(POST /api/v1/me/accounts, memberKey, body); assert r.status == 400; assert r.error equals the contract's exact message for that field; assert count(outpost_agent_accounts) == 0; and the passing rows, a name of 64 ASCII characters, a name of 64 'é' characters (128 bytes) a credential of 16384 bytes and a credential of 8192 'é' characters (16384 bytes), answer 201"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/me/accounts",
+          "action": "answer the caller's own accounts, oldest first, without credentials",
+          "contract": "200 with body {accounts: [{id, agent, kind, name, created_at}]} ordered by created_at ascending",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/accounts_test.go, TestListAccounts_OnlyTheCallersOwn: member A connects two accounts, member B one; r = s.Do(GET /api/v1/me/accounts, keyA); assert r.status == 200; assert ids(r.json.accounts) == [A's first, A's second]; assert no element has a credential field; assert B's account id is absent"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "a member sends DELETE /api/v1/me/accounts/{id} for an account they own",
+          "action": "delete the caller's account",
+          "contract": "204 with an empty body; the account no longer listed",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/accounts_test.go, TestRemoveAccount: A connects an account; r = s.Do(DELETE /api/v1/me/accounts/{id}, keyA); assert r.status == 204; assert GET /api/v1/me/accounts as A lists none; and B's DELETE of A's second account answers 404 \"account not found\" and leaves it listed for A"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "unwanted",
+          "condition": "a personal endpoint is called with the bootstrap admin token or with a PAT that lacks the scope me:manage, or a DELETE names an account or secret the caller does not own",
+          "action": "refuse the request and change nothing",
+          "contract": "403 \"the admin token has no personal accounts or secrets\" for the admin token; 403 \"insufficient permissions\" for the PAT; 404 \"account not found\" or \"secret not found\" for another member's id or name; nothing changed",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/accounts_test.go, TestPersonalEndpoints_RefuseOtherCallers, each row with its own fixture created just before it (a codex api_key account of the caller and a personal secret X of the caller): a table over the personal routes {POST and GET /api/v1/me/accounts, DELETE /api/v1/me/accounts/{id}, PUT /api/v1/me/secrets/X, GET /api/v1/me/secrets, DELETE /api/v1/me/secrets/X, GET /api/v1/me/session-preview?agent=codex} and the callers {the bootstrap admin token, the member's PAT with every Outpost scope but me:manage}: assert the status and message of the contract; then, as another member, DELETE /api/v1/me/accounts/{the caller's account id} -> 404 \"account not found\" and DELETE /api/v1/me/secrets/X (a name only the caller holds) -> 404 \"secret not found\"; assert counts of accounts and secrets unchanged; and the member's PAT with me:manage answers 2xx on each route; and with an Admin's team key present, DELETE /api/v1/me/accounts/{the team key's id} by the member answers 404 \"account not found\" and the key is still listed by GET /api/v1/team/keys"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Team API keys and the account a session runs on",
+      "rationale": "A member with no account of their own can still start work on a key the team pays for, and never on another member's subscription.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends POST /api/v1/team/keys with an agent of claude-code or codex, a name of 1 to 64 characters, a credential of 1 to 16384 bytes and kind api_key or no kind",
+          "action": "store the team key, kind api_key, with its credential encrypted, and answer it without the credential",
+          "contract": "201 with body {id, agent, kind: \"api_key\", name, created_at}; GET /api/v1/team/keys answers every member 200 {keys: [...]} oldest first, without credentials; DELETE /api/v1/team/keys/{id} by an Admin answers 204; DELETE of an id that is not a team key answers 404 \"team key not found\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/teamkeys_test.go, TestTeamKeys_AddListRemove: add team keys 'ci' then 'nightly' as the Admin; assert the first r.status == 201 and r.json == {id, agent: codex, kind: api_key, name: ci, created_at}; GET /api/v1/team/keys as a Member answers 200 with names [ci, nightly] in that order and no credential field; DELETE /api/v1/team/keys/{ci's id} as the Admin answers 204 and the list is [nightly]; DELETE /api/v1/team/keys/{a member's own account id} as the Admin answers 404 \"team key not found\" and the member's account remains; DELETE of an unknown id answers 404 \"team key not found\""
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "a request to add a team key names the kind subscription or breaks a field's rule, or a team key is added or removed by a caller that is not an Admin or whose PAT lacks team:admin",
+          "action": "refuse the request and store nothing",
+          "contract": "400 \"team keys are API keys; a subscription belongs to its owner\" for the kind subscription; 400 naming the field for a field's rule; 403 \"forbidden\" for a Member; 403 \"insufficient permissions\" for the PAT; nothing stored or removed",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/accounts/teamkeys_test.go, TestTeamKeys_RejectsSubscriptionsAndNonAdmins, a table: {Admin, body with kind subscription} -> 400 \"team keys are API keys; a subscription belongs to its owner\"; {Admin, agent 'gpt'} -> 400 \"agent must be claude-code or codex\"; {Admin, name ''} and {Admin, a name of 65 characters} -> 400 \"name must be 1 to 64 characters\"; {Admin, credential ''} -> 400 \"credential must be 1 to 16384 bytes\"; {Admin, credential of 16385 bytes} -> 400 \"credential must be 1 to 16384 bytes\"; {Member's key, valid body} -> 403 \"forbidden\"; {Admin's PAT without team:admin} -> 403 \"insufficient permissions\"; {Admin, kind 'token'} -> 400 \"kind must be subscription or api_key\"; {Member's DELETE of a key} -> 403 \"forbidden\"; {Admin's PAT without team:admin, DELETE of a key} -> 403 \"insufficient permissions\"; and a body without kind or with kind api_key answers 201; after each assert count(team keys) is as before"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "ubiquitous",
+          "action": "for any set of members' accounts and team keys, choose for a member and an agent the member's own account for that agent, a subscription before an API key and within a kind the one stored last, else the team's key for that agent stored first, else no account, and never another member's account",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/accounts/resolve_test.go, TestResolve_ChoosesOwnThenTeamNeverOthers, with rapid: generate 2-4 members and a random sequence of 0-12 inserts, each a member account of random agent and kind or a team key, inserted in that order; for each member m and agent a: got, err = accounts.Resolve(ctx, db, m, a); expected = the model's choice by the rule, 'stored last' and 'stored first' meaning by insertion order; assert got.ID == expected.ID (or errors.Is(err, accounts.ErrNoAccount) when the model gives none); assert got.OwnerID is m or got.Team is true"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/me/session-preview?agent=<agent> and an account exists for that member and agent by the rule of REQ-2.3",
+          "action": "answer which account a session for that agent would run on, without its credential",
+          "contract": "200 with body {account: {source: \"own\" | \"team\", id, agent, kind, name}, secrets: [names]}",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/preview_test.go, TestSessionPreview_Account: with a team key for codex and member A's own codex api_key: r = s.Do(GET /api/v1/me/session-preview?agent=codex, keyA); assert r.status == 200 and r.json.account == {source: own, id: A's account id, agent: codex, kind: api_key, name}; for member B with no account assert r.json.account == {source: team, id: the team key id, ...}; assert neither body holds a credential"
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "unwanted",
+          "condition": "a member's session preview names an agent for which the member has no account and the team has no key",
+          "action": "answer that the member must connect an account",
+          "contract": "409 \"connect an account for <agent>\"; an agent other than claude-code and codex answers 400 \"agent must be claude-code or codex\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/preview_test.go, TestSessionPreview_NoAccount: member A connects a claude-code subscription; member B (no account, no team key for claude-code) gets GET /api/v1/me/session-preview?agent=claude-code -> 409 \"connect an account for claude-code\"; and ?agent=gpt -> 400 \"agent must be claude-code or codex\"; A's preview for claude-code answers 200 with source own"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Personal and team secrets",
+      "rationale": "The work an agent does needs tokens and passwords that must reach the session and nobody else.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a member sends PUT /api/v1/me/secrets/{name}, or an Admin sends PUT /api/v1/team/secrets/{name}, with a name matching ^[A-Z_][A-Z0-9_]{0,63}$ and a body {value} of 1 to 65536 bytes",
+          "action": "store the secret's value encrypted, replacing an existing value of that name",
+          "contract": "204 with an empty body; GET /api/v1/me/secrets (or /team/secrets) answers 200 {secrets: [{name, updated_at}]} ordered by name, without values",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/secrets/secrets_test.go, TestSetSecret_PersonalAndTeam, a table over {member, /api/v1/me/secrets} and {Admin, /api/v1/team/secrets}, each row on its own servertest server: PUT {base}/ZETA value z; PUT {base}/ALPHA value v1; t1 = ALPHA's updated_at; wait 1.1 s; PUT {base}/ALPHA value v2; assert each answers 204; list = GET {base}; assert names(list.secrets) == [ALPHA, ZETA] with ALPHA appearing once and its updated_at later than t1; assert no value in the body; assert secrets.ForSession(ctx, db, s.Vault(), m) returns v2 for ALPHA, where m is the member in the first row and, in the second, a member holding no personal secret"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "a secret's name does not match ^[A-Z_][A-Z0-9_]{0,63}$, its value is empty or longer than 65536 bytes, or a team secret is set or deleted by a caller who is not an Admin",
+          "action": "refuse the request and store nothing",
+          "contract": "400 \"name must match ^[A-Z_][A-Z0-9_]{0,63}$\" or \"value must be 1 to 65536 bytes\"; 403 \"forbidden\" for a Member on team secrets; nothing stored",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/secrets/secrets_test.go, TestSetSecret_RejectsBadInput, a table over {name 'gh_token', name '1ABC', a name of 65 characters, value '', value of 65537 bytes, a Member on PUT /api/v1/team/secrets/X -> 403 forbidden, a Member on DELETE /api/v1/team/secrets/X -> 403 forbidden}: assert status and message; assert no secret row added or changed; and the passing sides, a name of 64 characters and a value of 65536 bytes, answer 204; and on PUT /api/v1/team/secrets/{name} as the Admin the rows {name 'gh_token', name '1ABC', a name of 65 characters} answer the same messages; a value of 32769 'é' characters (65538 bytes) answers 400 \"value must be 1 to 65536 bytes\" and a value of 32768 'é' characters (65536 bytes) answers 204, on both endpoints"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a member sends DELETE /api/v1/me/secrets/{name}, or an Admin DELETE /api/v1/team/secrets/{name}, for a secret that exists",
+          "action": "delete the secret",
+          "contract": "204 with an empty body; a name that does not exist answers 404 \"secret not found\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/secrets/secrets_test.go, TestDeleteSecret: set GH_TOKEN; DELETE /api/v1/me/secrets/GH_TOKEN -> 204 and the list is empty; DELETE again -> 404 \"secret not found\"; the same for /api/v1/team/secrets as the Admin"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "ubiquitous",
+          "action": "for any personal and team secrets of any members, give a member's session exactly that member's personal secrets and every team secret, the personal value winning over a team secret of the same name, and no other member's personal secret",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/secrets/forsession_test.go, TestForSession_OwnerAndTeamOnly, with rapid: generate 2-4 members each with 0-5 personal secrets and 0-5 team secrets, names drawn from a small set so they collide; for each member m: got = secrets.ForSession(ctx, db, vault, m); assert keys(got) == names(personal(m)) union names(team); for each name assert got[name] == personal(m)[name] if present else team[name]; assert no value of another member's personal secret appears unless it equals m's or a team value for that name"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/me/session-preview?agent=<agent> and an account exists for it",
+          "action": "list, in the session preview, the names of the secrets the member's session would receive",
+          "contract": "the body's secrets field is the sorted list of names secrets.ForSession gives for the member; no value appears",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/preview_test.go, TestSessionPreview_Secrets: Admin sets team NPM_TOKEN and GH_TOKEN; member A sets personal GH_TOKEN; B sets personal AWS_KEY; r = GET /api/v1/me/session-preview?agent=codex as A (with a team codex key); assert r.json.secrets == [GH_TOKEN, NPM_TOKEN]; assert r.body holds no secret value"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Encryption at rest",
+      "rationale": "A copy of the database must not hand over the team's credentials.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "outpost serve starts and the configuration directory holds no secret.key",
+          "action": "create the secret key file of 32 random bytes with mode 0600 in apikit's configuration directory, and reuse it on every later start",
+          "contract": "the file <apikit.ConfigDir()>/secret.key exists, is 32 bytes, has permission bits 0600; a later start leaves its bytes unchanged",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/outpost/serve_test.go, extending TestServe_FirstStartCreatesTeamAndPrintsTokenOnce and TestServe_RestartKeepsTeamAndPrintsNoToken: after the first start assert <config dir>/secret.key exists, has size 32 and mode 0600 and is not 32 zero bytes; record its bytes; after the restart assert the bytes are unchanged; and a first start in a second configuration directory writes a key different from the first"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "unwanted",
+          "condition": "outpost serve starts and the database holds an encrypted value while secret.key is missing, or secret.key exists and is not exactly 32 bytes",
+          "action": "exit with a non-zero code and serve nothing",
+          "contract": "exit code 1; stderr \"secret key missing: <path>\" or \"secret key <path> is not 32 bytes\"; no port opened",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/outpost/serve_test.go, TestServe_SecretKeyMissingOrBroken: a table over the seeds {a sealed row in outpost_secrets only, a sealed row in outpost_agent_accounts only} and the key states {secret.key deleted, secret.key truncated to 31 bytes, secret.key extended to 33 bytes}: start once on a free port p chosen by the test and written into the configuration, stop, insert the seed through the database file, change the key; run the built binary's serve; assert exit code 1; assert stderr holds the contract's message with the path; assert no connection to p succeeded at any time while it ran (a dialer retrying every 20 ms from before the start); assert the key file was not rewritten; and with no sealed row in either table, secret.key truncated to 31 bytes and extended to 33 bytes each exit 1 with \"secret key <path> is not 32 bytes\" and leave the file as it was"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "ubiquitous",
+          "action": "for any credential or secret value saved through any endpoint of this package, hold it in the database only encrypted and return it in no response body",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/secrets/atrest_test.go, TestValues_NeverStoredPlainOrReturned, with rapid: generate values of 8-512 characters drawn from [A-Za-z0-9], which JSON carries unchanged; save each through POST /api/v1/me/accounts, POST /api/v1/team/keys, PUT /api/v1/me/secrets/{name} and PUT /api/v1/team/secrets/{name}; then call every GET route of this package as the owner and as an Admin; assert no response body contains the value; read every column of outpost_agent_accounts and outpost_secrets as bytes and assert none contains the value; and assert each sealed column decrypts, with crypto/aes and crypto/cipher in the test and the key read from secret.key, the first 12 bytes as the nonce, to the value saved"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "ubiquitous",
+          "action": "store every sealed value as a random 12-byte nonce followed by the AES-256-GCM ciphertext of the value under the key in secret.key, so two seals of one value differ and a value sealed under another key does not open",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/vault/vault_test.go, TestSeal_IsAESGCMUnderTheKeyFile: v = vault.Load(dir, false); key = read dir/secret.key; s1 = v.Seal(p); s2 = v.Seal(p); assert s1 != s2; decrypt s1 in the test with aes.NewCipher(key), cipher.NewGCM, nonce s1[:12] and assert the plaintext == p; assert v.Open(s1) == p; a Vault loaded from another directory's key returns an error from Open(s1)"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Audit log",
+      "rationale": "Admins need to know who changed the team's access and secrets, and when.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "an invite is created, revoked or accepted, a member's role is changed, a member is removed, a team key is added or removed, or a personal or team secret is set or deleted",
+          "action": "record one audit entry in the same transaction as the change, with the time, the actor, the action, the subject and details that hold no secret value",
+          "contract": "exactly one new entry {id, at, actor: {kind: \"member\" | \"admin_token\", id}, action, subject: {kind, id}, details} with (action, subject) one of: invite.create, invite.revoke, invite.accept with subject {kind: invite, id: invite id}; member.role with subject {kind: member, id: user id} and details {from, to} in team roles admin or member; member.remove with subject {kind: member, id: user id}; team_key.add, team_key.remove with subject {kind: team_key, id: key id}; secret.set, secret.delete with subject {kind: member_secret, id: \"<owner id>:<name>\"} or {kind: team_secret, id: name}",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/audit/audit_test.go, TestAuditEntries_PerChange, a table over the changes {create invite, revoke invite, accept invite, PATCH a member's role from member to admin, DELETE a member, POST team key, DELETE team key, PUT personal secret, DELETE personal secret, PUT team secret, DELETE team secret}: n = count(outpost_audit); perform it; assert count(outpost_audit) == n + 1; e = newest entry of GET /api/v1/team/audit as the Admin; assert e.action and e.subject equal the contract's for that change (details {from: member, to: admin} for the role change); assert e.actor == {kind: member, id: caller's user id}, and {kind: admin_token, id: ''} for the invite created with the admin token; assert the entry's JSON does not contain any secret or credential value; and with the table outpost_audit renamed away through the database file (so Record fails), every change of the table answers 500 and leaves its change undone (the invite, role, membership, key and secret lists read back unchanged), showing each change and its entry commit together"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "a change this package audits is refused, or a role change leaves the role as it was",
+          "action": "write no audit entry",
+          "contract": "the refusal's status and message are unchanged and count(outpost_audit) is unchanged",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/audit/audit_test.go, TestAuditEntries_NoneForRefusedChanges, a table over refused changes {removing the last Admin (409), accepting a revoked invite (410), a Member adding a team key (403), a secret with a bad name (400), PATCH of an Admin's role to admin, which changes nothing (200)}: n = count(outpost_audit); perform it; assert the refusal's status; assert count(outpost_audit) == n; and the refusals {DELETE /api/v1/me/secrets/MISSING (404 \"secret not found\"), DELETE /api/v1/team/keys/{unknown id} (404 \"team key not found\"), revoking an invite that is no longer pending (409)} each leave count(outpost_audit) unchanged"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "event_driven",
+          "condition": "an Admin sends GET /api/v1/team/audit with optional action, actor, since, until (RFC 3339), before (an entry id) and limit (1 to 500, default 100)",
+          "action": "answer the matching entries newest first, at most the limit, with the id to page from",
+          "contract": "200 with body {entries: [entry], next_before: id | null}, entries newest first; next_before is the last entry's id when more remain, else null",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/audit/audit_test.go, TestReadAudit_FiltersAndPages: Record 7 entries with At set to known times t1..t7, of two actions and two actors; assert GET /api/v1/team/audit?limit=3 answers ids 7,6,5 and next_before == 5; ?before=5&limit=3 answers 4,3,2 and next_before == 2; ?before=2&limit=3 answers 1 and next_before == null; ?action=secret.set answers only that action; ?actor=<id> only that actor; ?since=t3&until=t5 the entries with t3 <= at <= t5; with 150 entries and no limit the page holds exactly 100 entries; with exactly 6 entries, ?before=4&limit=3 answers 3,2,1 and next_before == null; ?action=secret.set answers exactly the ids of the secret.set entries and ?actor=<id> exactly that actor's ids; limit=1 answers one entry"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "unwanted",
+          "condition": "the audit log is read by a caller who is not an Admin, or with a limit outside 1 to 500, or a since or until that is not an RFC 3339 time",
+          "action": "refuse the request",
+          "contract": "403 \"forbidden\" for a Member; 403 \"insufficient permissions\" for a PAT without team:admin; 400 \"limit must be 1 to 500\", \"since must be an RFC 3339 time\" or \"until must be an RFC 3339 time\", \"before must be an entry id\"",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/audit/audit_test.go, TestReadAudit_RejectsBadRequests, a table: {Member's key} -> 403 \"forbidden\"; {Admin's PAT without team:admin} -> 403 \"insufficient permissions\"; {limit=0} and {limit=501} -> 400 \"limit must be 1 to 500\"; {since=yesterday} -> 400 \"since must be an RFC 3339 time\"; {limit=ten} -> 400 \"limit must be 1 to 500\"; {before=x} -> 400 \"before must be an entry id\"; {until=tomorrow} -> 400 \"until must be an RFC 3339 time\"; and limit=500 answers 200"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "event_driven",
+          "condition": "the server starts, and every 24 hours while it runs",
+          "action": "remove every entry older than 365 days and keep the others",
+          "contract": "entries whose time is more than 365 days before now are deleted at start and then every audit.PruneEvery (24 hours); entries within 365 days are kept",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/audit/audit_test.go, TestPrune_KeepsOneYear: insert entries at now-366d, now-365d-1m, now-365d+1m and now-1d; call audit.Prune(ctx, db, now); assert only the last two remain; then stop := audit.StartPruner(ctx, db, 20ms, clock); insert an entry at now-400d; within 1 s assert it is gone; stop(); assert audit.PruneEvery == 24 * time.Hour; and in the server: s := servertest.New(t, servertest.WithDirs(cfg, data)) over directories whose database already holds an entry at now-400d, assert it is gone after New and s.AuditPruneEvery() == audit.PruneEvery; and s2 := servertest.New(t, servertest.WithAuditPruneEvery(50ms)); insert an entry at now-400d after New; within 1 s assert it is gone"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "The CLI for accounts, keys, secrets and the audit log",
+      "rationale": "Members and Admins manage their credentials from the shell without the values reaching their history.",
+      "system": "outpost CLI",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs one of outpost accounts add|list|remove, outpost team keys add|list|remove, outpost secrets set|list|delete, outpost team secrets set|list|delete, outpost session-preview or outpost audit",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's JSON body; the value in a set or add request is the bytes read from stdin or --from-file with one trailing \"\\n\" or \"\\r\\n\" removed",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/cli/accounts_test.go, TestAccountCommands_CallTheirEndpoints, extending the recorder pattern of internal/cli/team_test.go: a table over {accounts add --agent codex --kind api_key --name n (credential on stdin) -> POST /api/v1/me/accounts; accounts list -> GET /api/v1/me/accounts; accounts remove ID -> DELETE /api/v1/me/accounts/ID; team keys add|list|remove; secrets set NAME (stdin) -> PUT /api/v1/me/secrets/NAME; secrets list; secrets delete NAME; team secrets set|list|delete; session-preview --agent codex -> GET /api/v1/me/session-preview?agent=codex; audit --action secret.set --limit 5 -> GET /api/v1/team/audit?action=secret.set&limit=5}: run with --json; assert exactly one request with that method, path and body; assert stdout is the answer's body; for values given on stdin as 'v\\n', 'v\\r\\n' and 'tok \\n\\n', and through --from-file of a file holding 'f\\n', assert the request body's value is 'v', 'v', 'tok \\n' and 'f'; assert the recorded query string of session-preview and audit equals the one in the table; and without --json, stdout names what was touched"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "a command that saves a credential or secret reads a value that is empty after one trailing line break is removed, or is given the value as a command-line argument",
+          "action": "exit with code 2 before sending any request",
+          "contract": "exit code 2; the printed error message holds \"no value on stdin\" or \"<file>: empty file\" or cobra's argument-count message (\"accepts 1 arg(s)\" or \"accepts 0 arg(s)\"); no request sent",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/cli/accounts_test.go, TestAccountCommands_RefuseValuesOnTheCommandLine, a table over {accounts add with empty stdin, accounts add with stdin '\\n', secrets set NAME with empty stdin, team keys add --agent codex --name n with empty stdin, team secrets set NAME --from-file of an empty file, accounts add --agent codex --kind api_key --name n VALUE, team keys add --agent codex --name n VALUE, secrets set NAME VALUE, team secrets set NAME VALUE}: run in-process; assert exit code 2; assert the returned error's message holds the contract's text; assert the recorder saw no request"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1; the output holds the error envelope's message",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/cli/accounts_test.go, TestAccountCommands_ReportAPIErrors, a table: {session-preview --agent claude-code with no account} -> stdout holds \"connect an account for claude-code\"; {team keys add as a Member} -> \"forbidden\"; {secrets delete MISSING} -> \"secret not found\": assert exit code 1"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An Admin adds a team key and secret, and a member's session preview runs on them",
+      "steps": [
+        {
+          "actor": "Admin",
+          "action": "runs outpost team keys add --agent codex --name ci with the key on stdin"
+        },
+        {
+          "actor": "Admin",
+          "action": "runs outpost team secrets set NPM_TOKEN with the value on stdin"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost secrets set GH_TOKEN with the value on stdin"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost session-preview --agent codex"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "chooses the team key and the secrets GH_TOKEN and NPM_TOKEN and answers them without values"
+        },
+        {
+          "actor": "Admin",
+          "action": "runs outpost audit and reads the entries for the team key and both secrets"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "secret.key file"
+        ],
+        "setup": [
+          "the built binary serving on a free port with a fake GitHub OAuth provider, as cmd/outpost/e2e_test.go's startAndJoin does",
+          "an Admin and a member signed in"
+        ],
+        "end_state": [
+          "the preview names source team, the team key's id and the secrets [GH_TOKEN, NPM_TOKEN]",
+          "the audit log holds team_key.add and two secret.set entries naming their actors",
+          "no output and no database column holds the key or a secret value"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_TeamKeyAndSecretsReachPreview: startAndJoin; runCLI(admin, 'team keys add ...') with stdin; runCLI(admin, 'team secrets set NPM_TOKEN'); runCLI(member, 'secrets set GH_TOKEN'); p = runCLI(member, 'session-preview --agent codex --json'); assert p.account.source == team, p.account.id == the id the team keys add printed, and p.secrets == [GH_TOKEN, NPM_TOKEN]; a = runCLI(admin, 'audit --json'); assert it holds team_key.add with actor the Admin's user id and two secret.set entries with actors the Admin and the member; assert no CLI output of the run contains the key or a secret value; stop serve; read every file of the data directory (the database, its -wal and -shm files) and assert none contains the key or a secret value"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A member's subscription is theirs alone",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "runs outpost accounts add --agent claude-code --kind subscription with the credential on stdin"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "stores the subscription encrypted for that member"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost session-preview --agent claude-code and is answered the subscription as source own"
+        },
+        {
+          "actor": "member",
+          "action": "a second member with no account runs outpost session-preview --agent claude-code"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "answers 409 connect an account for claude-code"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "secret.key file"
+        ],
+        "setup": [
+          "the built binary serving with a fake GitHub OAuth provider",
+          "two members signed in, no team key"
+        ],
+        "end_state": [
+          "the owner's preview names their subscription with source own",
+          "the other member's preview exits 1 printing connect an account for claude-code",
+          "after a restart of the binary the owner's preview still names the subscription"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_SubscriptionStaysWithItsOwner: startAndJoin two members; runCLI(a, 'accounts add --agent claude-code --kind subscription --name mine') with stdin; assert runCLI(a, 'session-preview --agent claude-code --json').account.source == own; r = runCLI(b, 'session-preview --agent claude-code'); assert r.code == 1 and 'connect an account for claude-code' in r.out; restart serve on the same dirs; assert a's preview still names the account"
+      }
+    }
+  ]
+}

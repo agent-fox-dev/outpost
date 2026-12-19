@@ -1,0 +1,187 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "15",
+  "spec_name": "rules_brief_and_issues",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "04",
+      "reason": "hubs"
+    },
+    {
+      "spec": "08",
+      "reason": "answers, decisions and notifications"
+    },
+    {
+      "spec": "10",
+      "reason": "the account a turn ran on"
+    },
+    {
+      "spec": "11",
+      "reason": "items from issues and the plan decision"
+    },
+    {
+      "spec": "12",
+      "reason": "ReportCheck and MarkReady"
+    },
+    {
+      "spec": "13",
+      "reason": "landing, reverting and item tokens"
+    },
+    {
+      "spec": "14",
+      "reason": "items.OnState"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Write a recorded answer as a rule",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/rules/rules_test.go and slug_test.go and confirm they fail",
+        "Create package internal/rules with Slug (returning 'rule' for a title with no letters or digits), NextADR, the template of the three forms exactly as REQ-1.1 and REQ-2.2 give it (dates YYYY-MM-DD in UTC) and the table outpost_rules (id, workspace_id, task_number, item_ref, form, path, branch, change JSON, text, state proposed|approved|landed|discarded, reason, commit, head_sha, hub_version, author_id, decision_id, created_at), the rule decision's handler finding its rule by decision_id",
+        "Accept record {form} on 08's answer routes for requests and decisions, validating it before the answer; refusing record on a rule decision's answer; after the answer's commit write the rule, one at a time per workspace, in a one-shot container on a fresh clone on a volume outpost-rules-<workspace> (clone, branch rule-<n> from the default branch, commit as outpost, push with the hub's CloneEnv: on Parley to the fork <slug>--r<n> made through Hub.CreateFork, which is the change's SourceWorkspace, on GitHub and plain Git to origin), open the change with 11's OpenDraftChange and 12's MarkReady where the hub has them, and ask the rule decision through decisions.New with To the answerer (Create accepting To for kind rule); a failure at clone, fork, write, push or change opening records the notice 'rule not written: <step> failed: <reason>' (steps clone, fork, write, push, change opening) in the task's transcript or outpost_item_notices, and the answer's rule is null; add fakeparley.FailForks(bool) and fakegithub.FailPulls(status int); asks.CancelForItem and the archive cancel skip the kind rule, so a rule decision outlives its task or item; titles, bodies and the commit message as REQ-1.1 gives them",
+        "Add the kind rule (approve, revise, discard) to internal/decisions' kinds, and decisions.OnValidate(kind, fn(answer) error), run before an answer is stored (a refusal answering 400 with its message), and GET /rules/:id",
+        "Add the routes and fields to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/rules/rules.go",
+        "internal/rules/template.go",
+        "internal/rules/rules_test.go",
+        "internal/rules/slug_test.go",
+        "internal/asks/requests.go",
+        "internal/decisions/decisions.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/decisions/kinds.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Approve, revise or discard a rule",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/rules/approve_test.go and confirm they fail",
+        "Register with decisions.OnAnswer(\"rule\", …), answers accepted from the rule's author only (10's Driver rule not applying to kind rule): after each push record head_sha and, on Parley, hub_version from Hub.ChangeVersion; approve reports the three checks passed through Hub.ReportCheck (12) and lands through Hub.Land (13) directly, without 13's ordering, health check or landing_item (refusing while landing_item is set), then on Parley pushes the default branch to origin with Hub.PushDefault, or on plain Git merges rule-<n> with `git merge --no-ff` in a one-shot container and pushes the default branch; revise (refused by decisions.OnValidate(\"rule\", …) without a comment) commits the comment as the new text, replacing only the rule's line for steering; discard abandons the change (Hub.AbandonChange(ctx, change int) error: git answering nil; parley POST .../changes/{n}/abandon, github PATCH .../pulls/{n} {state: closed})",
+        "On a failed land keep approved with the reason; a failed PushDefault after a landing marks the rule landed with the reason 'landed; push to origin failed: <err>', and POST land then retries the push only (409 \"rule is landed\" when nothing is pending); notify rule_failed with the title, body and link REQ-2.3 gives; 'land failed: <err>' (13's Hub.Land wrapping its sentinel with the hub's message), notify rule_failed (added to internal/notify's types), and add POST /rules/:id/land for the author; make fakeparley's landed answer merge the change's head into the default branch of its backing repository"
+      ],
+      "touches": [
+        "internal/rules/approve.go",
+        "internal/rules/approve_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/notify/notify.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Send the daily brief",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/brief/brief_test.go and schedule_test.go and confirm they fail",
+        "Record the usage of every task turn's result (input_tokens, output_tokens) with the account the turn ran on in outpost_turn_usage (task_number, turn, user_id, account_id, input_tokens, output_tokens, created_at), the fake agent's result carrying usage from $HOME/.fake-usage as 13 made it; create outpost_item_moves (item_number, from_state, to_state, event, at) and subscribe to items.OnState (11) to record every move, writing from a goroutine whose own transaction waits for the move's to commit (the callback gets no transaction), as package 14 does; user_id is the owner of the account the turn ran on, null for a team key",
+        "Create package internal/brief with the settings (outpost_brief_settings: user_id, time, tz, last_sent_at), brief.Due (the brief instant from time.Date in the zone, as REQ-3.2 says), brief.Build (the window [now − 24 h, now], finished from outpost_turn_usage and outpost_item_moves, waiting from 08's needs_you, spent from outpost_turn_usage and outpost_item_sessions, and the text and wording REQ-3.3 gives) and brief.RunOnce, run by a loop every Options.BriefTick (1 minute) started from server.build, which also runs it once at start; notify type brief (added to internal/notify's types)",
+        "Add PATCH /me/brief (time checked before tz; tz kept when absent, UTC when never set), GET /me/brief/settings and GET /me/brief"
+      ],
+      "touches": [
+        "internal/brief/brief.go",
+        "internal/brief/schedule.go",
+        "internal/brief/brief_test.go",
+        "internal/brief/schedule_test.go",
+        "internal/tasks/runner.go",
+        "internal/notify/notify.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/brief/moves.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Answer the team's stats",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/brief/stats_test.go and confirm they fail",
+        "Add GET /stats for members counting from outpost_tasks (archived_at), outpost_item_moves, outpost_item_lands (result landed), outpost_turn_usage and outpost_item_sessions over the window [now − days × 24 h, now], by_member as REQ-4.1 orders it"
+      ],
+      "touches": [
+        "internal/brief/stats.go",
+        "internal/brief/stats_test.go",
+        "api/openapi.yaml",
+        "internal/store/schema.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Keep issues told",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/rules/issues_test.go and confirm they fail",
+        "Add Hub.CommentIssue(ctx, number int, body string) error and Hub.CloseIssue(ctx, number int, comment string) error (parley POST .../issues/{n}/comments and .../close; github POST .../issues/{n}/comments then PATCH .../issues/{n} {state: closed}; git the capability error); CloseIssue with an empty comment sending only the close; add fakeparley.FailIssues(bool) and fakegithub.FailIssueClose(bool)",
+        "Subscribe to items.OnState (11), queueing issue updates from a goroutine after the move commits ('plans this' on planning -approved-> ready only); add the column abandoned_by to outpost_items, set by a new items.Abandon(ctx, tx, n, actorID) that every abandon path calls (11's route and its session_failed and plan answers, 12's and 13's decision answers); queue in outpost_issue_updates (item_number, kind comment|close, body, attempts, next_at, state) one row per call, GitHub's done giving a comment row and a close row queued once the comment is sent; rules.RunIssueUpdates(ctx) sends due rows (a close row calling CloseIssue with an empty comment), run every Options.IssueTick (30 seconds) by a loop started from server.build, retrying after 2, 5 and 10 minutes, then the notice on the item"
+      ],
+      "touches": [
+        "internal/rules/issues.go",
+        "internal/rules/issues_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/store/schema.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/items/items.go",
+        "internal/server/server.go",
+        "internal/items/planning.go",
+        "internal/items/decide.go",
+        "internal/items/versions.go",
+        "internal/items/land.go",
+        "internal/items/gate.go",
+        "internal/items/review_impl.go",
+        "internal/items/rework.go",
+        "internal/items/repair.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI commands",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/brief_test.go and confirm they fail",
+        "Add --record to outpost decide and outpost answer, outpost brief and brief set, outpost stats and outpost rules land through the call helper of internal/cli/team.go; brief without --json prints the answer's text; plain output as REQ-6.1 gives it"
+      ],
+      "touches": [
+        "internal/cli/brief.go",
+        "internal/cli/brief_test.go",
+        "internal/cli/inbox.go",
+        "internal/cli/root.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}

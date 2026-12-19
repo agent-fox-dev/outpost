@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "04",
+  "spec_name": "workspaces_and_hubs",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "780966f849bce64a43742b044012572119796ad078456165c29e392a9250fe3b",
+    "contract_hash": {
+      "requirements.json": "62360e693adc849f84c2be05db7ccc4adcb11c82b9e465f0f9a19c0b50b2a8cb",
+      "tasks.json": "6524d7b8215699399effcb1696922310ecafbcbf387add51ee002e13c962f66f"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}

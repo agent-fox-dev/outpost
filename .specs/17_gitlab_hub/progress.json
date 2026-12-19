@@ -1,0 +1,41 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "17",
+  "spec_name": "gitlab_hub",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
+    "contract_hash": {
+      "requirements.json": "c8f4f0d2a9423a3d73a664497c3dd50a62849baa46609762c1f4459c73318b5a",
+      "tasks.json": "95efc53a184de24b859abb9d8015876fff7dd3947e79788570720fc25b236b55"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    }
+  ]
+}

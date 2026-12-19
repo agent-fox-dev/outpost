@@ -1,0 +1,477 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "06",
+  "spec_name": "event_stream_and_mcp",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Recording events",
+      "rationale": "Every change has to be recorded once, in order and with its change, or a client that replays the stream sees a history that never happened.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a task is created, changes state, gains a transcript event, has a message queued, delivered, withdrawn or cancelled, or is archived, or a workspace changes state",
+          "action": "record one event in the same transaction as the change, with the next id, the time, the type, the task number or workspace id and the change's data",
+          "contract": "one row of outpost_events {id INTEGER growing, at, type: task.created | task.state | task.transcript | task.message | task.archived | workspace.state, task_number or workspace_id, data JSON} per change, committed with the change; at is RFC 3339 UTC with milliseconds; archiving publishes task.message cancelled for each queued message and task.archived {number, from}, not task.state",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/events/publish_test.go, TestPublish_OneEventPerChange, a table over the changes {create a task -> the first event after n is task.created {number, title, workspace: {id, name}}, and the events after it up to the task.state to idle are task.state of the runner's changes and task.transcript of the start (scripts, the prompt's user event, the agent's events), and no other type, the task reaching idle -> task.state {from, to}, a transcript event -> task.transcript {seq, kind, author, data}, a queued message -> task.message {id, state: queued}, withdrawing it -> task.message {id, state: withdrawn}, a queued message delivered when the turn ends -> task.message {id, state: delivered}, archiving a task with one queued message -> task.message {id, state: cancelled} then task.archived {number, from}, with no task.state, a recheck turning a workspace red -> workspace.state {workspace_id, from: green, to: red, reason}}: n = max(id); perform it; assert the events after n are exactly those of the change, in order, each with that type and data; and with the table outpost_events renamed away through the database file, POST /api/v1/tasks/{n}/messages answers 500 and no message is stored, showing the change and its event commit together; and every event's at is RFC 3339 UTC with milliseconds (2006-01-02T15:04:05.000Z); and with outpost_events renamed away, POST .../archive and a workspace recheck also answer 500 and leave the task's and the workspace's state unchanged; and with outpost_events renamed away, POST /api/v1/tasks answers 500 with no task stored, and tasks.AppendTranscript(ctx, n, ev) returns an error with no transcript row added"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "ubiquitous",
+          "action": "for any interleaving of changes from concurrent requests, give events ids that grow in the order their changes committed, with no change recorded twice or left out",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/events/publish_test.go, TestPublish_OrderUnderConcurrency, with rapid: generate 2-4 tasks and 5-30 operations (send a message, withdraw it, archive, recheck a workspace) run from 1-4 goroutines; after all finish, assert the events' ids are strictly increasing in commit order (task.transcript seqs of one task increase with the ids), that each message has exactly one task.message event per state it passed through, in lifecycle order (queued first), the last one equal to its state in outpost_messages, and that each task's task.state events chain (each from equals the previous to) and end in the task's current state, or for an archived task in the from of its task.archived event"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "ubiquitous",
+          "action": "for any members and tasks, make a task's events visible to the task's owner only and a workspace's events visible to every member, through visibility functions registered per type prefix",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/events/visibility_test.go, TestVisibility_OwnerAndTeam, with rapid: generate 2-3 members, 1-4 tasks with random owners and 0-3 workspace rechecks; for each member m: got = events.Visible(ctx, s.DB(), m, 0, 10000); assert got holds exactly the events of m's own tasks and every workspace.state event; and prev := events.RegisterVisibility(\"task.\", fn) replacing the rule with one that shows every task to every member makes got hold all events, after which events.RegisterVisibility(\"task.\", prev) restores it; an event of a type matching no registered prefix is visible to nobody"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "the server starts, and every events.PruneEvery (1 hour) while it runs",
+          "action": "delete every event more than 7 days old and remember the highest id deleted",
+          "contract": "events whose time is more than 7 days before now are deleted; outpost_events_state.pruned_through holds the highest id deleted",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/events/prune_test.go, TestPrune_KeepsSevenDays: insert events at now-7d-1m (id 1), now-7d+1m (id 2) and now-1h (id 3); events.Prune(ctx, db, now); assert only ids 2 and 3 remain and events.PrunedThrough(ctx, db) == 1; Prune again at now -> PrunedThrough still 1; Prune at now+7d -> ids 2 and 3 deleted and PrunedThrough 3; assert events.PruneEvery == time.Hour and s.Server().EventsPruneEvery() == events.PruneEvery for a server built without the option; a server built with servertest.WithOptions EventsPruneEvery 50ms deletes an event dated now-8d inserted after it started within 1 s; a server built with servertest.WithDirs over a database holding such an event deletes it during New; and a new database has pruned_through 0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "The stream",
+      "rationale": "Clients must see changes as they happen and must never silently miss one after a disconnect.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/events with a Last-Event-ID header or an after parameter, or neither",
+          "action": "answer text/event-stream, send every event the caller may see after the given id in order, then each new one within 1 s of its commit, each as `id: <id>`, `event: <type>` and `data: <json>` lines and a blank line",
+          "contract": "200 text/event-stream; the header wins over after; with neither the stream starts after the newest event; each event is `id: <id>\\nevent: <type>\\ndata: <one-line JSON>\\n\\n` with data {id, at, type, task_number | workspace_id, data}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account",
+              "the test SSE client internal/events/eventstest.Client, which opens GET /api/v1/events with a credential, an optional Last-Event-ID and query, parses each event's id, event name and data, and records comment lines"
+            ],
+            "pseudocode": "in internal/events/stream_test.go, TestStream_ReplaysThenFollows: A creates a task and 4 more events happen (ids e1..e5); c = eventstest.Client(A, Last-Event-ID e2); assert the Content-Type is text/event-stream and the first events are e3, e4, e5 with their types and data; then A sends a message; assert its task.message event arrives within 1 s with the next id; a second client with ?after=e2 and no header receives the same; one with both the header e4 and ?after=e1 starts after e4; one with neither receives only events stored after it connected"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "the given id is below the highest id pruned, above the newest id issued (the greater of the highest stored id and the highest pruned id), or not a whole number",
+          "action": "refuse the stream without sending any event",
+          "contract": "410 \"event <id> is older than 7 days; reload\", 400 \"unknown event id <id>\" or 400 \"after must be an event id\"",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account",
+              "the test SSE client internal/events/eventstest.Client, which opens GET /api/v1/events with a credential, an optional Last-Event-ID and query, parses each event's id, event name and data, and records comment lines"
+            ],
+            "pseudocode": "in internal/events/stream_test.go, TestStream_RejectsBadIds, a table: events 1..3 pruned (pruned_through 3) and 4..6 kept: {after=2} -> 410 \"event 2 is older than 7 days; reload\"; {after=0} -> 410 with \"event 0\"; {after=3} -> 200 from event 4; {after=4} -> 200; {after=7} -> 400 \"unknown event id 7\"; {after=6} -> 200; {after=x} -> 400 \"after must be an event id\"; {Last-Event-ID: 2} -> 410; and on a new server with events 1..3 and nothing pruned {after=0} -> 200 replaying 1..3; and with every event pruned (pruned_through 6, the table empty): {after=6} -> 200, {after=7} -> 400 \"unknown event id 7\", and a stream with no id starts after 6"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "state_driven",
+          "condition": "a stream is open",
+          "action": "send the comment line `: keepalive` each time the keepalive interval passes without an event",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account",
+              "the test SSE client internal/events/eventstest.Client, which opens GET /api/v1/events with a credential, an optional Last-Event-ID and query, parses each event's id, event name and data, and records comment lines"
+            ],
+            "pseudocode": "in internal/events/stream_test.go, TestStream_Keepalive: a server with servertest.WithOptions EventKeepalive 50ms; open a stream and let nothing happen for 180 ms; assert at least 3 comment lines ': keepalive' and no event; assert events.KeepaliveEvery == 15 * time.Second and a server without the option reports s.Server().EventKeepalive() == events.KeepaliveEvery"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "unwanted",
+          "condition": "the newest event the client may see is more than 1000 events ahead of the last event written to its stream",
+          "action": "close that stream, so the client reconnects with its last id and receives the rest",
+          "contract": "the stream ends; a reconnect with the last id received replays every later event",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account",
+              "the test SSE client internal/events/eventstest.Client, which opens GET /api/v1/events with a credential, an optional Last-Event-ID and query, parses each event's id, event name and data, and records comment lines"
+            ],
+            "pseudocode": "in internal/events/stream_test.go, TestStream_DropsASlowClient: open a stream for A with ?task=<n> and stop reading after the first event e0; store task.transcript events of 4 KiB data each for task n until exactly 1000 events visible to the stream follow of the last event the server wrote to the stream (read through events.CursorsOf(A), which answers the last id written of each of A's open streams); assert the stream is still open after 1 s; store one more, making it 1001; assert the server closes the stream within 2 s; reconnect with the last id the client had parsed; assert the client then receives every later event, with no id missing and none repeated"
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "unwanted",
+          "condition": "the stream's caller lacks the scope team:read, lacks tasks:read, filters by a task it does not own, or may not see an event",
+          "action": "leave those events out of the stream or refuse it, and send nothing else",
+          "contract": "403 \"insufficient permissions\" without team:read; without tasks:read no task event is sent; ?task of a task that is not the caller's answers 404 \"task not found\"; an event the caller may not see is never sent",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account",
+              "the test SSE client internal/events/eventstest.Client, which opens GET /api/v1/events with a credential, an optional Last-Event-ID and query, parses each event's id, event name and data, and records comment lines"
+            ],
+            "pseudocode": "in internal/events/stream_test.go, TestStream_ScopesAndFilter, a table: {A's PAT without team:read} -> 403 \"insufficient permissions\"; {A's PAT with team:read and without tasks:read} -> 200; after it connects, A sends a message to its task and a recheck turns a workspace red; the stream delivers the workspace.state event and no task event; {A with ?task=<B's task>} -> 404 \"task not found\"; {A with ?task=<A's task>} -> only that task's events; {B, no filter} -> after it connects, A's task gains a message and B's own task gains one; B's stream delivers B's task.message and none of A's events, both through the live path; {no credential} -> 401; {A's PAT with team:read and without tasks:read, ?task=<A's task>} -> 403 \"insufficient permissions\""
+          }
+        },
+        {
+          "id": "REQ-2.6",
+          "pattern": "state_driven",
+          "condition": "10 clients follow one task's stream",
+          "action": "deliver every event of that task to each of those clients within 1 s of its commit",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account",
+              "the test SSE client internal/events/eventstest.Client, which opens GET /api/v1/events with a credential, an optional Last-Event-ID and query, parses each event's id, event name and data, and records comment lines"
+            ],
+            "pseudocode": "in internal/events/stream_test.go, TestStream_TenViewers: open 10 streams for A with ?task=<n>; send 20 messages to the task over 2 s; assert each of the 10 clients received the same 20 task.message events and the transcript events in the same order, each within 1 s of the row's commit time"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "The MCP endpoint",
+      "rationale": "Agents speak MCP; the endpoint has to answer the protocol exactly, or no agent can use Outpost's tools.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a caller sends POST /api/v1/mcp with a JSON-RPC 2.0 request for initialize, ping or a notification",
+          "action": "answer the JSON-RPC result of that method with the request's id",
+          "contract": "200 application/json {jsonrpc: \"2.0\", id, result}; initialize answers protocolVersion \"2025-06-18\", capabilities {tools: {listChanged: false}} and serverInfo {name: \"outpost\", version}; a notification answers 202 with no body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/mcp/mcp_test.go, TestMCP_Handshake, posting as A: {initialize with protocolVersion '2025-06-18'} -> result {protocolVersion: '2025-06-18', capabilities: {tools: {listChanged: false}}, serverInfo: {name: 'outpost', version}}; {initialize with protocolVersion '2024-11-05'} -> the same protocolVersion '2025-06-18'; {ping} -> result {}; {notifications/initialized without an id} -> 202 with an empty body; each answer has Content-Type application/json and the request's id; GET /api/v1/mcp and DELETE /api/v1/mcp -> 405 with Allow: POST"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "event_driven",
+          "condition": "a caller sends tools/list",
+          "action": "answer every registered tool with its name, description and input schema, ordered by name",
+          "contract": "result {tools: [{name, description, inputSchema}]} ordered by name",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/mcp/mcp_test.go, TestMCP_ToolsList: tools/list as A -> result.tools names == [archive_task, create_task, get_task, get_workspace, list_tasks, list_workspaces, read_transcript, send_message, withdraw_message]; each has a description and an inputSchema of type object whose required list matches the tool table of REQ-4.1; and with reg := mcp.NewRegistry() holding tools registered as zeta then alpha, the handler built over reg answers tools/list [alpha, zeta]"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a caller sends tools/call with a registered tool's name and arguments matching its schema",
+          "action": "run the tool's REST request through the server's router with the caller's Authorization header and answer its body as the result, or an error result with the API's message",
+          "contract": "result {content: [{type: \"text\", text: <the REST body's JSON>}], structuredContent: <the REST body>, isError: false} for a 2xx answer; otherwise {content: [{type: \"text\", text: <the API's message>}], isError: true}; a 2xx answer with an empty body (204) is the result {content: [{type: \"text\", text: \"{}\"}], structuredContent: {}, isError: false}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/mcp/mcp_test.go, TestMCP_ToolsCall: tools/call get_task {number: n} as A -> result {content: [{type: text, text: the task view's JSON}], structuredContent: the task view, isError: false}; get_task {number: n} as B -> isError true and content text \"task not found\"; send_message {number: n, text: 'hi'} with A's PAT holding tasks:read only -> isError true and \"insufficient permissions\", and no message stored; withdraw_message of a queued message -> result {content: [{type: text, text: '{}'}], structuredContent: {}, isError: false}"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "a request is not JSON, not JSON-RPC 2.0, names an unknown method or tool, or has arguments that do not match the tool's schema",
+          "action": "answer a JSON-RPC error with the request's id and run nothing",
+          "contract": "200 {jsonrpc: \"2.0\", id, error: {code, message}} with -32700 \"parse error\", -32600 \"invalid request\", -32601 \"method not found\" or -32602 \"unknown tool <name>\" / \"missing argument <name>\" / \"argument <name> must be <type>\" (an integer, a string, a boolean or an array of strings); a request without a credential answers HTTP 401",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/mcp/mcp_test.go, TestMCP_Errors, a table: {body 'not json'} -> 200 with error {code: -32700, message: \"parse error\"} and id null; {method 'resources/list'} -> -32601 \"method not found\"; {tools/call name 'answer_decision'} -> -32602 \"unknown tool answer_decision\"; {tools/call get_task without number} -> -32602 \"missing argument number\"; {tools/call get_task number 'x'} -> -32602 \"argument number must be an integer\"; {jsonrpc '1.0'} -> -32600 \"invalid request\"; and no credential -> HTTP 401; assert no REST request was dispatched; {tools/call send_message number 1, text 5} -> -32602 \"argument text must be a string\"; and on a registry holding a test tool with a boolean and an array-of-strings property, a string for the boolean -> \"argument <name> must be a boolean\" and [1] for the array -> \"argument <name> must be an array of strings\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "The tools",
+      "rationale": "Agents must be able to do through MCP what people do through the API, and never what only people may do.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "ubiquitous",
+          "action": "offer exactly these tools, each running one REST operation: list_workspaces GET /workspaces; get_workspace {ref} GET /workspaces/{ref}; create_task {workspace, agent, model, prompt, base_branch?, title?} POST /tasks; list_tasks GET /tasks; get_task {number} GET /tasks/{number}; read_transcript {number, after?, limit?} GET /tasks/{number}/transcript; send_message {number, text, mode?} POST /tasks/{number}/messages; withdraw_message {number, id} DELETE /tasks/{number}/messages/{id}; archive_task {number} POST /tasks/{number}/archive; the arguments number, after and limit are JSON integers, id has the JSON type of the id in package 05's message view, and every other argument is a JSON string",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/mcp/tools_test.go, TestTools_MatchTheirRoutes, a table over the nine tools with arguments that succeed for A: call the tool through MCP and, on a second identical fixture, the REST route with A's key; assert the tool's structuredContent equals the REST body (ids and times aside) and the stored state after each is the same; and with the recorder, assert the MCP call dispatched exactly one request with that method and path; and each inputSchema gives number, after and limit type integer, id the type of the message view's id, and every other property type string"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "ubiquitous",
+          "action": "for any tool and any PAT scopes, succeed with a tool call exactly when the same REST request with that credential succeeds, with the same message when it fails",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/mcp/tools_test.go, TestTools_SameAuthorizationAsREST, with rapid: draw a tool, valid arguments, a caller among A, B and a non-member, and a PAT with a random subset of the Outpost scopes; perform the REST request and the tool call on twin fixtures; assert isError is false exactly when the REST status is 2xx, and that the error text equals the REST error message"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "unwanted",
+          "condition": "a tool is registered whose route has a path segment decisions, or whose name is already registered",
+          "action": "refuse the registration and keep the server from starting",
+          "contract": "Registry.Register returns the error \"decisions are answered by people, not through MCP\" or \"tool <name> exists\"; mcp.MustRegister, which packages call from init to register into mcp.Default, panics with it, so the binary does not start",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/mcp/register_test.go, TestRegister_RefusesDecisionRoutes, a table over tools whose route is {POST /decisions/{id}/answer, POST /api/v1/items/{n}/decisions/{id}, PUT /decisions} on reg := mcp.NewRegistry() -> reg.Register returns an error whose message is \"decisions are answered by people, not through MCP\" and tools/list does not hold it; a tool named like an existing one -> \"tool <name> exists\"; and mcp.MustRegister on a refused tool panics with that message (recovered in the test); and mcp.Default holds this package's nine tools once, however many servers a test builds"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Session tokens",
+      "rationale": "An agent's MCP calls must be as narrow and as short-lived as its session, or a leaked token outlives the work.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a task's session starts",
+          "action": "issue a personal access token of the task's owner named session task <number> with the scopes team:read, tasks:read and tasks:drive and an expiry 1 day ahead, record it with the task, write it to /outpost/home/.outpost/token with mode 0600 and configure the agent's Outpost MCP server with the session URL",
+          "contract": "a pats row {name: \"session task <number>\", permissions [\"team:read\", \"tasks:read\", \"tasks:drive\"], expires_days 1, expires_at now+24h} of the owner that apikit.ValidateCredential accepts; outpost_session_tokens {token_id, task_number, issued_at, expires_at, revoked_at}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/sessions/tokens_test.go, TestSessionToken_Issued: A creates a task; wait idle; tok = the content of VolumeDir/home/.outpost/token (mode 0600); info = apikit.ValidateCredential(ctx, s.DB(), tok); assert info.CredentialType == pat, info.UserID == A, sorted(info.Permissions) == [tasks:drive, tasks:read, team:read]; assert the pats row's name == 'session task <n>', expires_days 1 and expires_at within 1 minute of now+24h; assert outpost_session_tokens holds {token_id, task number}; assert the fake agent's record holds --mcp-config whose outpost server has type http, url <session URL>/api/v1/mcp and a headersHelper that prints {\"Authorization\": \"Bearer \" + tok} when run; for a codex task assert $HOME/.codex/config.toml holds [mcp_servers.outpost] with that url and bearer_token_env_var OUTPOST_TOKEN and the turn's environment holds OUTPOST_TOKEN == tok; assert VolumeDir/home/.outpost/headers.sh has mode 0700, reads \"$HOME/.outpost/token\" and, run as an executable, prints {\"Authorization\": \"Bearer <tok>\"}; and, with Options.SessionURL set to http://outpost.test:1 on both servers, a task resumed with --resume after a server restart is launched with the same --mcp-config; and in internal/sessions/realagent_test.go, run by go test ./... and skipped when ANTHROPIC_API_KEY is unset or claude is not on PATH, TestRealClaude_ReachesMCP runs the installed claude with the --mcp-config Outpost builds (headers.sh reading a token file in a temporary HOME) and the prompt 'call the outpost tool list_tasks', against a servertest server, and asserts the server received an MCP initialize and a tools/call with that Bearer token"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "a session token calls a route other than its own task's routes, GET /workspaces or /workspaces/<ref>, GET /events?task=<its task> or POST /mcp",
+          "action": "refuse the request and change nothing",
+          "contract": "403 \"this token is limited to task <number>\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/sessions/limit_test.go, TestSessionToken_LimitedToItsTask, with tok the token of A's task 1 and A's task 2 existing: a table {GET /api/v1/tasks/1 -> 200; GET /api/v1/tasks/2 -> 403 \"this token is limited to task 1\"; POST /api/v1/tasks/2/messages -> 403 the same; POST /api/v1/tasks -> 403; GET /api/v1/tasks -> 403; GET /api/v1/workspaces -> 200; GET /api/v1/events?task=1 -> 200; GET /api/v1/events -> 403; GET /api/v1/events?task=2 -> 403; GET /api/v1/me/accounts -> 403; POST /api/v1/mcp tools/call get_task {number: 2} -> isError true with \"this token is limited to task 1\"}: assert status and message and that nothing changed; and apikit's own routes are limited too: POST /api/v1/user/tokens and GET /api/v1/user with tok -> 403 \"this token is limited to task 1\", and no PAT was created; GET /api/v1/workspaces/{id} -> 200 and GET /api/v1/workspaces/{id}/issues -> 403; and tok sent as 'Authorization: Bearer Bearer <tok>' on GET /api/v1/tasks/2 -> 403 \"this token is limited to task 1\""
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "event_driven",
+          "condition": "a task's session ends because the task is archived, fails or is retried",
+          "action": "revoke every token of that session, renewed ones included, so each answers 401",
+          "contract": "every outpost_session_tokens row of the session and its pats row have revoked_at set; a call with any of them answers 401",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/sessions/tokens_test.go, TestSessionToken_RevokedWhenTheSessionEnds, a table over the endings {archive the task, the engine failing a restart so the task fails, POST .../retry, which ends the failed session's token and issues a new one}: tok = the session's token; end it; assert the pats row's revoked_at is set; assert GET /api/v1/tasks/{n} with tok answers 401; after the retry assert the new token answers 200 and differs from tok; and a session whose token was renewed (t1 then t1') revokes both on archive: both answer 401"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "event_driven",
+          "condition": "a running session's token has less than 2 hours left, checked every sessions.RenewEvery (10 minutes)",
+          "action": "issue a new session token, write it to the token file, add it to the session's tokens, and leave the old one valid, still limited to its task, until it expires",
+          "contract": "a new token with expiry now+24h is in the token file and a new outpost_session_tokens row of the task; the old row stays, so the old token answers, limited to its task, until its own expiry",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/sessions/renew_test.go, TestSessionToken_Renewed: two running tasks with tokens t1 and t2; set t1's expires_at to now+2h-1m and t2's to now+2h+1m in both tables; run sessions.Renew(ctx, s.DB(), local, now) once, local being the test's enginetest.Local; assert task 1's token file and record hold a new token t1' that apikit accepts with expiry now+24h, that t1 still answers 200 on GET /api/v1/tasks/1 and 403 \"this token is limited to task 1\" on GET /api/v1/tasks, and t2 is unchanged; assert sessions.RenewEvery == 10 * time.Minute and s.Server().SessionRenewEvery() == sessions.RenewEvery for a server built without the option; a server built with servertest.WithOptions SessionRenewEvery 50ms renews such a token within 1 s"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "ubiquitous",
+          "action": "give sessions the URL from --session-url, else OUTPOST_SESSION_URL, else http://host.containers.internal:<the port the server's listener bound>",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/sessions/url_test.go, TestSessionURL: a table {flag http://a:1 and env http://b:2 -> http://a:1; env only -> http://b:2; neither, listening on 8443 -> http://host.containers.internal:8443}: assert sessions.URL(flag, getenv, port) == expected, with the port the one the listener bound (a servertest server on port 0 reports s.Server().SessionURL() == http://host.containers.internal:<its bound port>); and in cmd/outpost/serve_test.go, TestServe_SessionURL: the built binary (OUTPOST_ENGINE=local) serving with --session-url http://127.0.0.1:<a recording listener's port>, a task whose fake agent prompt is 'mcp get_task {\"number\":1}' -> the recording listener receives one POST /api/v1/mcp with a Bearer token; and the binary served with OUTPOST_SESSION_URL set to the recording listener and no flag sends the call there too"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "The events CLI",
+      "rationale": "People and scripts follow the stream from the shell.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs outpost events with optional --after and --task",
+          "system": "outpost CLI",
+          "action": "print each event as one JSON line {id, at, type, task_number | workspace_id, data} until interrupted; reconnecting with Last-Event-ID of the last printed event 1 s after the server ends the stream",
+          "contract": "one JSON object per line on stdout; exit code 0 when interrupted",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/cli/events_test.go, TestEventsCommand_Prints: outpost events --after e2 --task n against a servertest server with events e1..e5 for task n; read 3 lines; assert they are the JSON of e3, e4, e5; send a message; assert the next line is its task.message event m1; call events.CloseStreams() (ending every open stream); assert the command reconnects with Last-Event-ID m1 within 2 s; send another message; assert its event is printed once and none of e3..e5 or m1 again; cancel the command's context; assert exit code 0; and in cmd/outpost/e2e_test.go, the built binary's outpost events sent SIGINT exits 0"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the stream is refused",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1; the output holds the envelope's message",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local and the fake agent of internal/agent/agenttest, a git workspace, and two members A and B each holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/cli/events_test.go, TestEventsCommand_Errors: --after of a pruned id -> output holds \"is older than 7 days; reload\", exit 1; --task of another member's task -> \"task not found\", exit 1"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A member follows a task, disconnects and catches up",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "runs outpost events --task 1 and creates task 1"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "records task.created, task.state and task.transcript events and streams them"
+        },
+        {
+          "actor": "member",
+          "action": "stops following after the first task.state event"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "stores the agent's answer and the task reaching idle while nobody follows"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost events --task 1 --after <the last id it printed>"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "the fake agent",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local) with a fake GitHub OAuth provider",
+          "a git workspace and a member with an account"
+        ],
+        "end_state": [
+          "the second run prints exactly the events stored after the last id of the first run, in order, ending with task.state to idle",
+          "no event appears in both runs"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_FollowAndCatchUp: startAndJoin with OUTPOST_ENGINE=local; create the task with prompt 'sleep 2'; start startCLI('events --task 1 --after 0') (a helper running the binary in the background and giving its lines); read lines until a task.state event; stop the command; wait until tasks show 1 is idle; out = startCLI('events --task 1 --after <last id>') read until the task.state to idle, then Stop; all = startCLI('events --task 1 --after 0') read until the same last id, then Stop; assert ids continue without a gap and the union of the two runs equals all"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "An agent uses Outpost through MCP with its session token",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "creates task 1 and task 2"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "starts task 1's session with a session token and the agent's MCP configuration"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "answers the agent's tools/call get_task {number: 1} and send_message {number: 1, text}"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "refuses the agent's get_task {number: 2} with \"this token is limited to task 1\""
+        },
+        {
+          "actor": "member",
+          "action": "archives task 1"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "revokes the token, and the agent's next call answers 401"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve)",
+          "Outpost server",
+          "apikit SQLite store",
+          "apikit's PAT validation",
+          "the fake agent calling MCP over HTTP"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local) served on a free port the test picked, with --session-url http://127.0.0.1:<that port>",
+          "the fake agent extended with an mcp command that calls the configured MCP server"
+        ],
+        "end_state": [
+          "the transcript of task 1 holds the message the agent sent through MCP, authored by the owner",
+          "the call for task 2 was refused",
+          "after archiving, the token is revoked and answers 401"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_AgentUsesMCP: the fake agent, given a prompt 'mcp get_task {\"number\":1} ; mcp send_message {\"number\":1,\"text\":\"hello\"} ; mcp get_task {\"number\":2}', runs its headersHelper and POSTs JSON-RPC to the configured url, recording each answer in $HOME/fakeagent.json, which the test reads under OUTPOST_LOCAL_VOLUME_ROOT/outpost-task-1/home (the volume root the test gives the e2e binary); assert the answers; archive task 1; run the token read from OUTPOST_LOCAL_VOLUME_ROOT/outpost-task-1/home/.outpost/token against GET /api/v1/tasks/1; assert 401"
+      }
+    }
+  ]
+}

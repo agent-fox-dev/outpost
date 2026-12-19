@@ -1,0 +1,168 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "03",
+  "spec_name": "agent_accounts_secrets_and_audit",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "builds on the server, the team, the membership and Admin checks, the scopes, the OpenAPI document, the CLI and the test servers it delivered"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Encrypt values at rest under the server's secret key",
+      "criteria": [
+        "REQ-4.1",
+        "REQ-4.2",
+        "REQ-4.4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/vault/vault_test.go (sealing is AES-256-GCM under the key file) and confirm they fail; the serve tests seed a sealed row by inserting it into outpost_secrets through the database file, since no endpoint writes one yet",
+        "Add the start behaviours to cmd/outpost/serve_test.go (the key file created with 32 bytes and mode 0600 and kept across a restart; a missing, 31-byte or 33-byte key with encrypted values present exits 1 with the message and opens no port, whichever table holds the encrypted values) and confirm they fail",
+        "Create package internal/vault: a Vault holding the 32-byte key, with Seal(plaintext []byte) ([]byte, error) returning a random 12-byte nonce followed by the AES-256-GCM ciphertext, and Open(sealed []byte) ([]byte, error) reversing it; Open of a value sealed under another key returns an error",
+        "Add vault.Load(dir string, haveSealed bool) (*Vault, error): with no dir/secret.key and haveSealed false, write 32 bytes from crypto/rand with mode 0600 and use them; with no file and haveSealed true, return the error \"secret key missing: <path>\"; with a file that is not 32 bytes, return \"secret key <path> is not 32 bytes\"; otherwise use the file's bytes; a secret.key that exists and is not 32 bytes is refused with \"secret key <path> is not 32 bytes\" whether or not sealed values exist, and the file is never rewritten",
+        "Add the tables outpost_agent_accounts (id, owner_id, '' for a team key, agent, kind, name, sealed BLOB, created_at, created_by) and outpost_secrets (id, scope 'member' or 'team', owner_id, '' for a team secret, name, sealed BLOB, updated_at, updated_by; UNIQUE (scope, owner_id, name)) to internal/store/schema.go; owner_id is never NULL, so the unique key also holds for team rows; every ordering by time in this package breaks ties by rowid, so \"oldest\" and \"newest\" mean the order rows were inserted; ids are UUID v4 TEXT and created_at and updated_at are RFC 3339 UTC with milliseconds",
+        "In internal/server/server.go build, after store.Migrate and before the listener is opened: count the rows of outpost_agent_accounts plus outpost_secrets, call vault.Load(apikit.ConfigDir(), count > 0), turn its error into a StartError so cmd/outpost exits 1 with the message alone, keep the Vault on the Server with an accessor Vault() *vault.Vault, and give servertest.Server the same accessor"
+      ],
+      "touches": [
+        "internal/vault/vault.go",
+        "internal/vault/vault_test.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve_test.go",
+        "internal/servertest/servertest.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Connect agent accounts, add team keys and preview a session's account",
+      "criteria": [
+        "REQ-1.1",
+        "REQ-1.2",
+        "REQ-1.3",
+        "REQ-1.4",
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/accounts/accounts_test.go, teamkeys_test.go, resolve_test.go and preview_test.go and confirm they fail",
+        "Register the PAT scope me:manage in internal/server/scopes.go and in servertest.OutpostScopes, and extend the scope tables of internal/server/scopes_test.go with the new routes",
+        "Add team.RequirePerson, middleware that answers the bootstrap admin token 403 \"the admin token has no personal accounts or secrets\", and mount a /api/v1/me group in server.go with team.RequireMember, team.RequirePerson and a check of the scope me:manage, in that order",
+        "Create package internal/accounts with Handlers{DB, Vault, TeamID} and Register(me, teamGroup *echo.Group): POST, GET and DELETE /me/accounts and /me/accounts/:id, and POST, GET and DELETE /team/keys and /team/keys/:id; team key writes go through team.RequireAdmin and the scope team:admin, the team key list through team:read",
+        "Mount team key writes, add and remove alike, through team.RequireAdmin and the scope team:admin",
+        "Validate a body in this order and answer the first failing field with the messages of the contract: body is a JSON object, agent, kind (team keys refuse subscription with \"team keys are API keys; a subscription belongs to its owner\"), name, credential; seal the credential with the Vault before the insert; team keys accept kind api_key or no kind and answer any other kind but subscription \"kind must be subscription or api_key\"; a body that decodes to anything but a JSON object (null, an array, a string) answers \"body must be a JSON object\"",
+        "Answer accounts and keys as {id, agent, kind, name, created_at} with no credential field, lists ordered by rowid ascending (insertion order); a DELETE /me/accounts/:id of an id that is not the caller's own account, a team key's id included, answers 404 \"account not found\"; DELETE /team/keys/:id deletes only a team row (owner_id '') and answers any other id 404 \"team key not found\"",
+        "Run every insert and delete of accounts and team keys inside DB.WithTx, so later audit entries join the same transaction",
+        "Add accounts.Resolve(ctx, db *sql.DB, memberID, agent string) (Account, error): the member's own accounts for the agent, subscriptions before api_keys, the one inserted last (highest rowid) first; else the team's key for the agent inserted first (lowest rowid); else ErrNoAccount, whose message is \"connect an account for <agent>\"; ErrNoAccount is a sentinel error and Resolve returns a NoAccountError{Agent} whose Is(ErrNoAccount) is true and whose Error() is that message",
+        "Add GET /me/session-preview?agent=: 400 for an unknown agent, 409 with ErrNoAccount's message when Resolve finds none, else 200 {account: {source: own|team, id, agent, kind, name}, secrets: []}",
+        "Add every new route to api/openapi.yaml with its request and response schemas, so TestOpenAPI_MatchesRoutes passes"
+      ],
+      "touches": [
+        "internal/accounts/accounts.go",
+        "internal/accounts/resolve.go",
+        "internal/accounts/preview.go",
+        "internal/accounts/accounts_test.go",
+        "internal/accounts/teamkeys_test.go",
+        "internal/accounts/resolve_test.go",
+        "internal/accounts/preview_test.go",
+        "internal/team/personal.go",
+        "internal/server/server.go",
+        "internal/server/scopes.go",
+        "internal/server/scopes_test.go",
+        "internal/servertest/servertest.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Keep personal and team secrets and give a session its secrets",
+      "criteria": [
+        "REQ-1.5",
+        "REQ-3",
+        "REQ-4.3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/secrets/secrets_test.go, forsession_test.go and atrest_test.go, the secrets case to internal/accounts/preview_test.go and the personal-endpoint refusals to internal/accounts/accounts_test.go, and confirm they fail",
+        "Create package internal/secrets with Handlers{DB, Vault, TeamID} and Register(me, teamGroup *echo.Group): PUT, GET and DELETE /me/secrets[/:name] for the caller's personal secrets, and the same under /team/secrets for team secrets through team.RequireAdmin and the scope team:admin (the team list included)",
+        "Validate the name against ^[A-Z_][A-Z0-9_]{0,63}$ before the body, then the value's length 1 to 65536 bytes; seal the value; inside DB.WithTx insert or replace on (scope, owner_id, name), owner_id '' for a team secret, and set updated_at; answer 204",
+        "Answer lists as {secrets: [{name, updated_at}]} ordered by name; DELETE of a name that does not exist for the caller answers 404 \"secret not found\"",
+        "Add secrets.ForSession(ctx, db *sql.DB, v *vault.Vault, ownerID string) (map[string]string, error): every team secret, then the owner's personal secrets over them by name",
+        "Fill the session preview's secrets with the sorted names ForSession gives",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/secrets/secrets.go",
+        "internal/secrets/forsession.go",
+        "internal/secrets/secrets_test.go",
+        "internal/secrets/forsession_test.go",
+        "internal/secrets/atrest_test.go",
+        "internal/accounts/preview.go",
+        "internal/accounts/preview_test.go",
+        "internal/accounts/accounts_test.go",
+        "internal/server/server.go",
+        "api/openapi.yaml"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Record and read the audit log",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/audit/audit_test.go and confirm they fail",
+        "Add the table outpost_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT RFC 3339 UTC, actor_kind, actor_id, action, subject_kind, subject_id, details JSON) and an index on at to internal/store/schema.go",
+        "Create package internal/audit with Actor {Kind, ID string}, Entry {At time.Time (zero means now), Actor Actor, Action, SubjectKind, SubjectID string, Details map[string]any} and Record(ctx, tx *sql.Tx, e Entry) error, which stamps time.Now().UTC() when At is zero and stores At as RFC 3339 UTC with milliseconds; ActorFrom(c echo.Context) Actor gives {admin_token, ''} for the admin token and {member, user id} otherwise",
+        "Call audit.Record once inside the existing transaction of each audited change with the subjects of the contract: invite create, revoke and accept (subject invite) in internal/team/invites.go; role change (subject member, details {from, to} as team roles admin or member) and removal in internal/team/members.go; team key add and remove (subject team_key) in internal/accounts; secret set and delete (member_secret \"<owner id>:<name>\" or team_secret name) in internal/secrets; a change whose transaction rolls back leaves no entry; a role change that leaves the role as it was writes no entry; a handler decides every refusal (404, 409) before recording, and rolls the transaction back when the change touched no row",
+        "Add GET /team/audit through team.RequireAdmin and the scope team:admin: validate limit (1 to 500, default 100), since and until (RFC 3339), filter by action, actor, since, until and before (id lower than it), order by id descending, and answer {entries, next_before}; a limit that is not an integer answers \"limit must be 1 to 500\" and a before that is not an integer \"before must be an entry id\"",
+        "Add audit.Prune(ctx, db, now time.Time) deleting entries with at before now minus 365 days, audit.PruneEvery = 24 * time.Hour, and audit.StartPruner(ctx, db, every time.Duration, now func() time.Time) (stop func()); in server.build call Prune and StartPruner with Options.AuditPruneEvery (audit.PruneEvery when zero), stopped by Shutdown, and expose it as Server.AuditPruneEvery()",
+        "Add servertest.WithDirs(configDir, dataDir string), building the test server on given directories; when that database is already bootstrapped, New does not require an admin token on stdout and leaves AdminToken empty; and servertest.WithAuditPruneEvery(d time.Duration) and Server.AuditPruneEvery()",
+        "Extend internal/secrets/atrest_test.go's sweep of GET routes with GET /team/audit",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/audit/audit.go",
+        "internal/audit/audit_test.go",
+        "internal/store/schema.go",
+        "internal/team/invites.go",
+        "internal/team/members.go",
+        "internal/accounts/accounts.go",
+        "internal/secrets/secrets.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/servertest/servertest.go",
+        "internal/secrets/atrest_test.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Add the CLI commands for accounts, keys, secrets, the preview and the audit log",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/accounts_test.go as TestAccountCommands_* (TestCommands_* already exist in internal/cli/team_test.go), using the in-process runner of internal/cli/team_test.go extended to set the command's standard input with SetIn, and the servertest recorder extended to record each request's query string (Exchange.Query), and confirm they fail",
+        "Add outpost accounts add (--agent, --kind, --name, --from-file), list and remove ID; outpost team keys add (--agent, --name, --from-file), list and remove ID; outpost secrets set NAME (--from-file), list and delete NAME; outpost team secrets set, list and delete; outpost session-preview --agent; outpost audit (--action, --actor, --since, --until, --before, --limit)",
+        "Read a credential or secret value from --from-file when given, else from cmd.InOrStdin(), and remove one trailing \"\\n\" or \"\\r\\n\"; an empty value returns apikit.NewCLIError(2, \"no value on stdin\") or apikit.NewCLIError(2, \"<file>: empty file\") before any request; every command that saves a value declares cobra.ExactArgs(1) for set and cobra.ExactArgs(0) for add, not cobra.NoArgs, whose message differs, so a value given as an argument fails with exit code 2",
+        "Send each command's request through the call helper of internal/cli/team.go so --json prints the body and errors print the envelope's message with exit code 1; without --json print one line per account, key, secret or entry",
+        "Add keys (add, list, remove) and secrets (set, list, delete) as subcommands of the existing team command built by newTeamCmd in internal/cli/team.go, and register accounts, secrets, session-preview and audit in internal/cli/root.go; extend runCLI of cmd/outpost/e2e_test.go with a variant taking standard input"
+      ],
+      "touches": [
+        "internal/cli/accounts.go",
+        "internal/cli/secrets.go",
+        "internal/cli/audit.go",
+        "internal/cli/root.go",
+        "internal/cli/accounts_test.go",
+        "cmd/outpost/e2e_test.go",
+        "internal/cli/team.go",
+        "internal/cli/team_test.go",
+        "internal/servertest/servertest.go"
+      ]
+    }
+  ]
+}

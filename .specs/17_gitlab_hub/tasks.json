@@ -1,0 +1,146 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "17",
+  "spec_name": "gitlab_hub",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet -tags gitlab_live ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "04",
+      "reason": "the hub interface and registration"
+    },
+    {
+      "spec": "05",
+      "reason": "tasks clone and push"
+    },
+    {
+      "spec": "07",
+      "reason": "refs and CI"
+    },
+    {
+      "spec": "09",
+      "reason": "egress hosts"
+    },
+    {
+      "spec": "11",
+      "reason": "items and draft changes"
+    },
+    {
+      "spec": "12",
+      "reason": "checks and ready changes"
+    },
+    {
+      "spec": "13",
+      "reason": "landing"
+    },
+    {
+      "spec": "15",
+      "reason": "issue comments and close"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "The GitLab client and its reads",
+      "criteria": [
+        "REQ-2.2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/hub/gitlab_test.go and confirm they fail",
+        "Create internal/testutil/fakegitlab: projects addressed by encoded path (with merge_method), branches and refs by encoded name, commits, statuses, issues, open and closed, filtered by the state query, with notes and X-Next-Page pages, merge requests with GET, PUT and merge (a merge running `git merge --no-ff` of the source into the target branch in its backing bare repository, answering that commit as merge_commit_sha), GitLab's error bodies, git over HTTP through git http-backend checking Basic oauth2:<token>, a request recorder, settable answers and delays, Stop and Start",
+        "Create internal/hub/gitlab.go with hub.NewGitLab(Spec) *GitLab (HubURL default https://gitlab.com/api/v4): PRIVATE-TOKEN on every API call through package 04's 10-second deadline, project, branch and ref segments encoded with url.PathEscape, errors read from message (a string, an array joined by '; ', or an object flattened with keys sorted, values joined by ', ' and entries by '; '), else error_description, else error, else the body's first 200 bytes trimmed, else the status text; Reachable (GET /projects/:id), CloneURL derived from the hub URL (without its trailing /api/v4) plus /<repo>.git, so every caller of hub.Open gets it without a stored column, FollowsOrigin (GET .../repository/branches/:b, 404 'branch <b> not found'), CloneEnv (Basic oauth2:<token>), Policy reporting no required checks and, reading the project, ItemsReason 'GitLab project must use merge commits' when merge_method is not merge (hub.Policy gaining ItemsReason, empty for other hubs), AdoptPolicy refused, WriteRule and RemoveRule doing nothing, Capabilities {issues, ci} available and forks unavailable with \"this hub has no forks; task branches are used\", Guarantee 'people with admin rights can bypass it', Name the hub URL",
+        "Implement Issues (GET /projects/:id/issues?state=opened&per_page=100 following X-Next-Page, number iid, url web_url), Issue (404 -> hub.ErrIssueNotFound), HasBranch, ResolveRef (404 -> hub.ErrRefNotFound) and CIStatus with REQ-2.2's mapping, leaving out Outpost's own three statuses"
+      ],
+      "touches": [
+        "internal/hub/gitlab.go",
+        "internal/hub/gitlab_test.go",
+        "internal/testutil/fakegitlab/fakegitlab.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Merge requests, checks and landing",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/hub/gitlab_test.go and confirm they fail",
+        "Implement OpenDraftChange, MarkReady (reading the merge request, then setting its title without the leading 'Draft: '), AbandonChange, ReportCheck (POST /projects/:id/statuses/:sha {state, name, description}), Land (PUT .../merge_requests/:iid/merge {sha, should_remove_source_branch: false}, Landed.SHA the merge_commit_sha, null being an error; 422, 406 and 409, and 405 with detailed_merge_status conflict or need_rebase -> ErrConflict; 405 with ci_still_running or ci_must_pass polled every 5 s for up to 60 s (SetLandWait(every, max) changing both, for tests); 401, 403 and other 405 -> an error wrapping ErrPolicyBlocked whose text is 'hub answered <status>: <message>'; each HTTP call keeping package 04's 10-second timeout), ChangeVersion nil, CreateFork ErrNoForks, Revert ErrRevertHere, Sync up_to_date and PushDefault not needed"
+      ],
+      "touches": [
+        "internal/hub/gitlab.go",
+        "internal/hub/gitlab_test.go",
+        "internal/testutil/fakegitlab/fakegitlab.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Issue notes and close, and every method",
+      "criteria": [
+        "REQ-4",
+        "REQ-2.1",
+        "REQ-2.3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/hub/gitlab_test.go and confirm they fail",
+        "Implement CommentIssue (POST .../issues/:iid/notes {body}) and CloseIssue (the note when the comment is not empty, then PUT .../issues/:iid {state_event: close}), and let package 15's issue updates queue GitLab's done as a comment row then a close row calling CloseIssue with an empty comment, as GitHub's; add internal/hub/gitlab_live_test.go (build tag gitlab_live), run when OUTPOST_GITLAB_TEST_PROJECT and OUTPOST_GITLAB_TEST_TOKEN are set, exercising the reads, a draft merge request, ready, statuses, a conflicting merge and an issue close against a real project, so the stand-in's codes are held to GitLab's"
+      ],
+      "touches": [
+        "internal/hub/gitlab.go",
+        "internal/hub/gitlab_test.go",
+        "internal/hub/gitlab_live_test.go",
+        "internal/rules/issues.go",
+        "internal/testutil/fakegitlab/fakegitlab.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Register GitLab workspaces",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/workspaces/gitlab_test.go, internal/hub/hub_test.go and internal/cli/workspaces_test.go and confirm they fail; update package 04's rows in register_test.go and policy_test.go to the new messages and delete its row expecting hub 'gitlab' to be refused",
+        "Make hub.Open return the GitLab hub for Kind gitlab, refuse a project whose http_url_to_repo differs from CloneURL() as REQ-1.1 says, store the default hub URL when none is given, and accept hub gitlab in package 04's registration and in workspaces.Recheck (13) with the github policy path (items allowed only with accept_weak_policy and no Policy.ItemsReason, recomputed at recheck), the messages of REQ-1.2, required_checks the three and the view field policy_advice (empty for other hubs); accept --hub gitlab in outpost workspaces register; let package 13's landing treat gitlab as github (weak policy accepted allows landing when Policy, read before each landing, gives no ItemsReason, else the item held with that reason and Land not called, the policy decision offers recheck only, reverts open a change), and package 15's rules push gitlab rules to origin and open their change as on github; add servertest.WithOpenHub(fn) replacing the OpenHub the workspaces handlers get, for tests"
+      ],
+      "touches": [
+        "internal/hub/hub.go",
+        "internal/hub/hub_test.go",
+        "internal/workspaces/register.go",
+        "internal/workspaces/checks.go",
+        "internal/workspaces/workspaces.go",
+        "internal/workspaces/gitlab_test.go",
+        "internal/workspaces/register_test.go",
+        "internal/workspaces/policy_test.go",
+        "internal/workspaces/state.go",
+        "internal/items/land.go",
+        "internal/items/repair.go",
+        "internal/rules/rules.go",
+        "internal/rules/approve.go",
+        "internal/cli/workspaces.go",
+        "internal/cli/workspaces_test.go",
+        "api/openapi.yaml",
+        "internal/servertest/servertest.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Egress hosts and the end-to-end runs",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/guard/proxy_test.go and confirm they fail",
+        "Allow a gitlab workspace's hub URL host, which is also its derived clone URL's, in package 09's hub-host rule in internal/guard/guard.go, and add the paths' e2e tests"
+      ],
+      "touches": [
+        "internal/guard/guard.go",
+        "internal/guard/proxy_test.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "05",
+  "spec_name": "task_sessions",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
+    "contract_hash": {
+      "requirements.json": "ca0ed977e913f16a2a3aefa10c12a780c62e93be2aa9d9de31668da477815caa",
+      "tasks.json": "33f0b73cdca35ae02d0a60e7a279bca68c429cdf5fe129fd5237cae27481f499"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}

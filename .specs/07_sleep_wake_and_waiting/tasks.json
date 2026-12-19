@@ -1,0 +1,227 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "07",
+  "spec_name": "sleep_wake_and_waiting",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "builds on the server, scopes and CLI"
+    },
+    {
+      "spec": "04",
+      "reason": "asks the hubs for refs and CI and runs containers through the engine"
+    },
+    {
+      "spec": "05",
+      "reason": "sleeps and wakes tasks through the runner, the awake limit and queued messages"
+    },
+    {
+      "spec": "06",
+      "reason": "publishes events, revokes and issues session tokens, and registers MCP tools"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Sleep idle tasks and wake them",
+      "criteria": [
+        "REQ-1",
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/sleep_test.go and wake_test.go and confirm they fail",
+        "Add idle_timeout_m (default 5), last_turn_end_at and last_client_at to outpost_tasks, the state asleep, and PATCH /tasks/:n for idle_timeout_m by the owner; add Options.Now (default time.Now), IdleScale (default 1), SleepCheckEvery (1 minute), CheckinTick (30 s) and CIPollEvery (60 s) to server.Options, passed to internal/tasks through tasks.Options, servertest.Clock (Now, Advance) and servertest.WithClock; every time this package stamps or compares (last_turn_end_at, last_client_at, check-ins, waits, tickets) is read from Options.Now; last_turn_end_at is set when a turn's result arrives and when a started or woken task reaches idle; a new task's last_client_at is its creation time; Options.Now serves only this package's rules, while session tokens and apikit keep the real time; servertest.Clock starts at the real time when created",
+        "Record a client action on every request to a task's routes made with a person's credential (not a session token); add Runner.Hold(n) (release func()), counting open holds per task in memory and setting last_client_at to the release time; add events.OnTaskStream(fn func(ctx, userID string, task int64, session bool) (release func())), called by 06's stream for a ?task stream, which internal/tasks registers to Hold the task for a stream opened with a person's credential (session false), so internal/events does not import internal/tasks; count the script execs the runner has running per task (Runner.ScriptsRunning(n))",
+        "Add the sleep check on Options.SleepCheckEvery (1 minute) using Options.Now: exposed as s.Tasks().RunSleepCheck(ctx) for tests: for each idle task meeting the rule (last turn end at least idle_timeout_m*IdleScale minutes ago, last client action at least 15*IdleScale minutes ago, no open stream, terminal or preview request, no script running), mark the agent's stop expected, stop and remove its container, revoke its session token through internal/sessions, set asleep, append the notice and publish the event; leave asleep tasks out of Admit's count and Admit the lowest queued task",
+        "Add tasks.Wake(ctx, n, reason) error: refuse archived and failed tasks, do nothing for an awake one, else set queued, Admit, and when it starts let the runner's Start run resume and the services, append \"woken by <reason>\" and deliver queued messages; issue a new session token on every start; add tasks.SendSystem(ctx, n, text, reason) error, sending a message authored by outpost through 05's message logic under the task's lock: delivered at once as a turn to an idle task with no turn running, queued behind a running turn or a start, stored queued with Wake(ctx, n, reason) for an asleep task, dropped for an archived one, and stored queued for a failed one, delivered after its retry; Wake, SendSystem and Hold are methods of *tasks.Runner, and the package functions tasks.Wake(ctx, …), tasks.SendSystem(ctx, …) and tasks.Hold(ctx, n) call the Runner that tasks.WithRunner put in ctx, which the server does for every request's and loop's context, so two servers in one test keep their own",
+        "Make a message to an asleep task store it queued and call Wake(ctx, n, \"a message\"); for an asleep task POST /tasks/:n/setup answers 409 \"task is asleep; send it a message to wake it\", and archive removes no container when there is none; sessions.Renew skips asleep tasks",
+        "Add testOptions(*server.Options) to cmd/outpost/engine_local.go, reading the e2e_local-only OUTPOST_IDLE_SCALE, OUTPOST_SLEEP_CHECK_EVERY, OUTPOST_CHECKIN_TICK and OUTPOST_CI_POLL_EVERY, a no-op testOptions in cmd/outpost/engine_podman.go, and call it in serve.go before server.New",
+        "Add the field to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/sleep.go",
+        "internal/tasks/wake.go",
+        "internal/tasks/sleep_test.go",
+        "internal/tasks/wake_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/messages.go",
+        "internal/tasks/tasks.go",
+        "internal/tasks/limits.go",
+        "internal/sessions/tokens.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "cmd/outpost/engine_local.go",
+        "api/openapi.yaml",
+        "internal/events/stream.go",
+        "internal/sessions/renew.go",
+        "cmd/outpost/engine_podman.go",
+        "cmd/outpost/serve.go",
+        "internal/tasks/archive.go",
+        "internal/tasks/scripts.go",
+        "internal/events/hooks.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Schedule, deliver and cancel check-ins",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/checkins_test.go and confirm they fail",
+        "Add the table outpost_checkins (id INTEGER PRIMARY KEY AUTOINCREMENT, task_number, next_at, every_minutes, until, note, state scheduled|done|cancelled, created_at, created_by) to internal/store/schema.go",
+        "Add POST, GET and DELETE /tasks/:n/checkins[/:id] for the owner, the id matching only a check-in of that task (else 404 \"check-in not found\"), validating the shape first (exactly one of at and in_minutes, in_minutes at least 1, until only with every_minutes, the note) and then the times, all before any insert; GET lists scheduled check-ins (?all=true every state) by next_at then id",
+        "Add the check-in loop on Options.CheckinTick, exposed as s.Tasks().RunCheckins(ctx): for each scheduled check-in with next_at <= now, send \"Check-in: <note>\" through tasks.SendSystem with the reason \"a check-in\", then set next_at to the first time after now on the repeat, or mark it done when that time would be after until (a time equal to until is still delivered); RunCheckins also runs once in server.build when the server starts, delivering each check-in that fell due while it was down once",
+        "Cancel a task's scheduled check-ins when it is archived",
+        "Register with mcp.MustRegister from init: schedule_checkin {number integer, at? string, in_minutes? integer, every_minutes? integer, until? string, note string} -> POST /tasks/{number}/checkins, list_checkins {number} -> GET /tasks/{number}/checkins and cancel_checkin {number, id} -> DELETE /tasks/{number}/checkins/{id}; extend TestMCP_ToolsList in internal/mcp/mcp_test.go with the three names",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/checkins.go",
+        "internal/tasks/checkins_test.go",
+        "internal/tasks/archive.go",
+        "internal/mcp/tools.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/mcp/mcp_test.go"
+      ],
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Wait for CI on the hub",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/ciwait_test.go and confirm they fail",
+        "Add hub.ErrRefNotFound, Hub.ResolveRef(ctx, source, ref string) (sha string, err error), source being the Parley workspace to read (empty for the hub's own) and Hub.CIStatus(ctx, CIRef{SourceWorkspace, Ref, SHA string}) (CIResult{State pending|passed|failed, Checks [{Name, Conclusion}]}, error) to internal/hub: github through GET /repos/{o}/{r}/commits/{ref} (404 or 422 -> ErrRefNotFound) and GET /repos/{o}/{r}/commits/{sha}/check-runs?per_page=100, whose body is {total_count, check_runs: [{name, status, conclusion}]}, following Link rel=\"next\"; a connection failure wraps hub.ErrUnreachable (no runs or one not completed: pending; all completed: passed when each conclusion is success, neutral or skipped and one is success, else failed), each check's conclusion as GitHub gives it; parley, per Parley's API reference, through GET /api/v1/workspaces/{source}/scm/refs/{name} (404 ref_not_found -> ErrRefNotFound) and, for CI, GET /api/v1/workspaces/{slug}/changes?source_workspace={source}&state=draft&state=open&state=landed, the change whose source branch is the ref and head_sha the sha, then GET .../changes/{number}/checks?version={version} (all passed -> passed, one failed -> failed, else or no change -> pending), each check's conclusion its status; git returns the capability error; the source is the task's fork <slug>--t<n> when it has one; extend fakegithub and fakeparley with settable ref heads, check-runs, changes and change checks, fakegithub answering an unknown ref 422 {message: 'No commit found for SHA: <ref>'}",
+        "Add the table outpost_ci_waits (id INTEGER PRIMARY KEY AUTOINCREMENT, task_number, ref, sha, state waiting|passed|failed|timed_out|replaced, started_at, finished_at) and POST /tasks/:n/ci-waits for the owner, checking in this order the body (ref required, 400), the capability (409), the hub (503) and the ref (400), all before any insert, ErrRefNotFound answering 400 \"ref <ref> not found\"",
+        "Add the CI loop on Options.CIPollEvery, exposed as s.Tasks().RunCIPoll(ctx): for each waiting wait resolve its ref; on a moved head replace it with a new wait started at the poll's time and the notice; else read CIStatus and on passed or failed, or after 60 minutes, mark the wait and send the message through tasks.SendSystem with the reason \"a CI result\"; the message's check lines are ordered by name",
+        "Register wait_for_ci {number, ref} -> POST /tasks/{number}/ci-waits with mcp.MustRegister from init, and extend TestMCP_ToolsList with it",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/ciwait.go",
+        "internal/tasks/ciwait_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/github.go",
+        "internal/hub/parley.go",
+        "internal/hub/gitrepo.go",
+        "internal/testutil/fakegithub/fakegithub.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/mcp/tools.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/mcp/mcp_test.go"
+      ],
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Run services and serve previews",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/services_test.go and preview_test.go and confirm they fail",
+        "Read /outpost/repo/.agents/services.yaml after resume on every start (a missing file is no services, silently), validate it as REQ-5.2 says, and start each service with a background exec (`sh -c '<command>' > /outpost/home/.outpost/services/<name>.log 2>&1`) as uid 1000 with resume's environment (the session's secrets and Outpost's variables, never the agent's credential variable); store the declared services in outpost_tasks.services (JSON) at each start; add GET /tasks/:n/services answering the stored list, running true when the task is awake and the service's process is alive; extend the fake agent to record, for each message, whether each port of .agents/services.yaml accepted a TCP connection",
+        "Add Engine.Address(ctx, containerID string, port int) (string, error): Podman reads the container's address on the task network (ContainerSpec.Network from --task-network, OUTPOST_TASK_NETWORK, default outpost, created when missing); Local answers 127.0.0.1:<port>; declare the network outpost (name: outpost) in compose.yaml and join the outpost service to it; add a podman-tagged TestPodman_AddressOnTaskNetwork to internal/engine/podman_integration_test.go asserting Address equals podman inspect's address of the container on the task network; extend test/compose/install_test.go to assert the outpost service is attached to the network outpost",
+        "Add the table outpost_tickets (ticket_hash, kind preview|terminal, task_number, user_id, port, expires_at, used_at) and POST /tasks/:n/previews for the owner: 32 random bytes, base64url, stored as its SHA-256; the port is checked against the stored services, so an asleep task answers without waking",
+        "Serve /p/:ticket/* outside /api/v1 with httputil.ReverseProxy to Engine.Address: validate the ticket (404 \"preview not found\"), take tasks.Hold(ctx, n) for the request, honour the ticket only while its user may still open the task (else 404 \"preview not found\"), Wake(ctx, n, \"a preview\") an asleep task and wait up to 30 s for the port, answer 502 \"preview unreachable: <reason>\" when it does not answer",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/services.go",
+        "internal/tasks/preview.go",
+        "internal/tasks/tickets.go",
+        "internal/tasks/services_test.go",
+        "internal/tasks/preview_test.go",
+        "internal/tasks/runner.go",
+        "internal/engine/engine.go",
+        "internal/engine/podman.go",
+        "internal/engine/enginetest/local.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve.go",
+        "compose.yaml",
+        "test/compose/install_test.go",
+        "api/openapi.yaml",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "internal/engine/podman_integration_test.go"
+      ],
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Open a terminal in the task's container",
+      "criteria": [
+        "REQ-6.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/terminal_test.go and confirm they fail",
+        "Extend ExecSpec with TTY (Local records it in ExecRecord) and Proc with Resize(cols, rows int) error: Podman through exec create with Tty and /libpod/exec/{id}/resize, Local through a pseudo-terminal (github.com/creack/pty); add the podman-tagged TestPodman_ExecTTYResize",
+        "Add POST /tasks/:n/terminal for the owner, minting a terminal ticket valid 5 minutes and, for an asleep task, calling Wake(ctx, n, \"the terminal\") before answering",
+        "Serve /t/:ticket outside /api/v1 with github.com/coder/websocket: answer 404 \"terminal not found\" for an unknown, used, expired or non-terminal ticket, else mark it used, wait up to 60 s for the task's container to run (502 \"terminal unavailable: <reason>\" after), take tasks.Hold(ctx, n), exec `sh -lc 'exec ${SHELL:-sh} -l'` as uid 1000 in /outpost/repo with a TTY and Env TERM=xterm-256color, HOME=/outpost/home and the session's secrets (never the agent's credential variable), copy binary frames both ways, apply resize frames, keep the task awake while connected, and end the exec when the socket closes",
+        "Add the route to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/terminal.go",
+        "internal/tasks/terminal_test.go",
+        "internal/tasks/tickets.go",
+        "internal/engine/engine.go",
+        "internal/engine/podman.go",
+        "internal/engine/enginetest/local.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "go.mod",
+        "go.sum",
+        "internal/engine/podman_integration_test.go"
+      ],
+      "depends_on": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI commands",
+      "criteria": [
+        "REQ-6.2",
+        "REQ-6.3",
+        "REQ-6.4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/tasks_wait_test.go and confirm they fail",
+        "Add outpost tasks set N --idle-timeout, checkins N, checkin N (--in | --at, --every, --until, --note), uncheckin N ID, wait-ci N REF, services N and preview N PORT, each through the call helper of internal/cli/team.go; without --json each prints the plain line REQ-6.2 gives",
+        "Add outpost tasks terminal N: POST the terminal, dial the WebSocket with github.com/coder/websocket, put the local terminal in raw mode with golang.org/x/term, send its size at start and on SIGWINCH, copy input and output, restore the terminal and exit 0 when the shell ends"
+      ],
+      "touches": [
+        "internal/cli/tasks.go",
+        "internal/cli/tasks_wait.go",
+        "internal/cli/tasks_wait_test.go",
+        "cmd/outpost/e2e_test.go",
+        "go.mod",
+        "go.sum"
+      ],
+      "depends_on": [
+        4,
+        5
+      ]
+    }
+  ]
+}

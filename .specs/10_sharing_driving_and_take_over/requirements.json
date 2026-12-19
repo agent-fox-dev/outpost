@@ -1,0 +1,431 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "10",
+  "spec_name": "sharing_driving_and_take_over",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Access",
+      "rationale": "A task must be visible exactly to the people its owner chose.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "the owner sends PUT /api/v1/tasks/{n}/access with general, or PUT or DELETE /api/v1/tasks/{n}/grants/{user}",
+          "action": "store the general access or the grant and answer the task's access {general, grants: [{user: {id, username}, role}]}",
+          "contract": "200 with the access view, 204 for DELETE; 400 for an unknown general or role; 404 \"member not found\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/access_test.go, TestAccess_Set: PUT /api/v1/tasks/1/access {general: team_watch} as A -> 200 {general: team_watch, grants: []}; PUT /api/v1/tasks/1/grants/{B} {role: driver} -> 200 with B's grant; DELETE /api/v1/tasks/1/grants/{B} -> 204; {general: 'public'} -> 400 \"general must be private, team_watch or team_drive\"; {role: 'admin'} -> 400 \"role must be watcher or driver\"; a grant to a non-member -> 404 \"member not found\"; GET /api/v1/tasks/1/access as a Watcher -> 200, PUT as a Watcher or Driver -> 403 \"only the owner can change this\""
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "ubiquitous",
+          "action": "for any general access and grants, give each member the role owner for the owner, else the higher of their grant and the general access, else none",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/access_test.go, TestRole_Rule, with rapid: draw general among private, team_watch, team_drive and for B and C a grant among none, watcher, driver; assert tasks.Role(ctx, srv.DB().SqlDB, 1, m) equals the reference for A, B, C and D, driver above watcher"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "ubiquitous",
+          "action": "for any role and task route, admit the caller exactly when the route's level is at or below their role, answering 404 \"task not found\" with no role and 403 \"only the owner can change this\" to a Watcher or Driver on an owner route",
+          "contract": "no role: 404 \"task not found\"; a Watcher on a driver route: 403 \"only a driver can do this\"; a Watcher or Driver on an owner route: 403 \"only the owner can change this\"; a session token on a route this package adds, other than GET: 403 \"a session cannot do this\"",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/access_test.go, TestRoutes_ByRole, with rapid: draw a role for B among none, watcher, driver and a route among the table {watcher: GET /tasks/1, /transcript, /messages, /diff, /thread, /services, /access, POST /previews, GET /events?task=1; driver: POST /messages, DELETE /messages/{id} of their own message, POST /notes, /comments, /stop, /terminal, /setup, /takeover, /resume, POST and DELETE /checkins, POST /ci-waits; owner: PUT /access, PUT and DELETE /grants/{u}, PATCH /tasks/1 with mode or idle_timeout_m, POST /archive, /retry, DELETE /messages/{id} of another member's message, POST /requests}; GET /checkins is a watcher route; call it as B; assert the status class: admitted (not 403/404), 403 \"only the owner can change this\" for a Watcher or Driver below the level when the route is the owner's, 403 \"only a driver can do this\" for a Watcher on a driver route, 404 \"task not found\" for none; and A (the owner) deleting B's queued message -> 204; and with the task's session token PUT /access, PUT /grants/{u}, POST /stop, /takeover, /resume, /notes and /comments -> 403 \"a session cannot do this\""
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/tasks?shared=true",
+          "action": "list the tasks on which the caller has a role but is not the owner, with the caller's role",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/access_test.go, TestTasks_Shared: A's tasks 1 (team_watch) and 2 (private, B driver) and 3 (private); GET /api/v1/tasks?shared=true as B -> [2 with role driver, 1 with role watcher] newest first; as C -> [1]; as A -> []"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "ubiquitous",
+          "action": "stream a task's events to every member with a role on it",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/access_test.go, TestEvents_Watchers: B granted watcher; B's stream with ?task=1 and B's unfiltered stream receive task 1's events; C's stream receives none; after DELETE of B's grant, B's next connection with ?task=1 answers 404; B's stream with ?task=1 is admitted while B has a role; and the owner's or a Driver's open ?task stream keeps the task awake while a Watcher's does not; B's unfiltered stream opened before the DELETE receives none of task 1's events published after it; GET /api/v1/tasks/1/transcript polled by B as a Watcher does not count as a client action, while C's, once C is granted driver, does"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Driving",
+      "rationale": "Someone has to move a task forward while its owner is away, on their own account.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a turn starts with a message sent by a Driver",
+          "action": "run the turn on the Driver's own agent account for the task's agent, else a team key, keep the owner's secrets and Git credential, and append a turn event {by, account: {id, kind, team}}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/drive_test.go, TestDrive_TurnOnDriversAccount: B driver; B sends 'hi' -> 201; assert the turn's agent exec Env holds B's credential, not A's, and A's personal secrets; the transcript holds turn {by: {id: B, username: b}, account: {id: B's account, kind: the account's kind, team: false}} before B's user event; the prompt turn and an outpost turn (a check-in) append turn {by: null, account: A's}; the agent was restarted with --resume between A's turn and B's; then A sends 'again' -> the next turn runs on A's account with turn {by: A}; and with D as driver and a team key -> D's turn runs on the team key with team true; and an answer by B to A's request, a note by B and a check-in all run on A's account, while a comment by B runs on B's; a comment by D with no account -> 409 \"connect an account for claude-code\""
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "a Driver with no account for the task's agent and no team key sends a message",
+          "action": "refuse the message with 409 \"connect an account for <agent>\" and queue nothing",
+          "contract": "409 \"connect an account for <agent>\", the message of accounts.ErrNoAccount; nothing stored",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/drive_test.go, TestDrive_NoAccount: D driver with no account and no team key -> POST /api/v1/tasks/1/messages as D -> 409 \"connect an account for claude-code\"; count(outpost_messages) and count(outpost_task_comments) are unchanged; a comment by D -> the same 409 and nothing stored"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "event_driven",
+          "condition": "a member loses drive access to a task, by a grant removed or lowered or by the general access lowered",
+          "action": "cancel that member's queued messages of the task and let a running turn finish",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/drive_test.go, TestDrive_RevokeCancelsQueue: B driver; A's prompt 'sleep 2'; B queues 'b1' and 'b2', A queues 'a1'; DELETE B's grant while the turn runs; assert the running turn finishes, b1 and b2 are cancelled and a1 is delivered next; the same for PUT B's grant {role: watcher}, and for general team_drive lowered to team_watch; and with C holding a driver grant, lowering the general access from team_drive to team_watch keeps C's queued messages"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "event_driven",
+          "condition": "the owner or a Driver sends POST /api/v1/tasks/{n}/stop while a turn runs",
+          "action": "end the running turn as an expected stop, append the notice \"stopped by <username>\", leave queued messages queued, and deliver them in order before the next message sent",
+          "contract": "200 with the task view once the turn has ended, within 10 s; 409 \"no turn is running\" on a task with no turn running",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/drive_test.go, TestDrive_Stop: prompt 'sleep 30'; B queues 'q1'; POST /api/v1/tasks/1/stop as B -> 200 within 10 s, answered after the turn ended; assert the task is idle, the notice is appended and no notice \"the agent exited without a result\" is, q1 is still queued 5 s later; A sends 'go' -> q1 then go are delivered as two turns; stop on an idle task -> 409 \"no turn is running\""
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "event_driven",
+          "condition": "a Driver answers a request or decision of a task",
+          "action": "accept an answer from a Driver to a request or decision addressed to the task's owner, except an approval, recording the Driver as the answerer",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/drive_test.go, TestDrive_Answers: B driver; a request of task 1 to A answered by B -> 200 with answered_by B; a plan decision answered by B -> 200 with answered_by B; an approval decision addressed to A answered by B -> 403 \"only the addressee can answer an approval\"; an approval decision to C answered by B -> 403 \"this decision is addressed to c\"; a Watcher C answering a request -> 403 \"this request is addressed to a\"; and a request of task 1 addressed to B (now a member who may answer) stays addressed to B; GET /api/v1/decisions/{id} of a decision addressed to A answers B as a Driver of the task"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Notes, diff and comments",
+      "rationale": "People must be able to steer the next session and review the changes line by line.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "the owner or a Driver sends POST /api/v1/tasks/{n}/notes with a text of 1 to 10000 characters",
+          "action": "store the note as pending and deliver it at the next session's start, never during a running session",
+          "contract": "201 {id, subject: {kind: \"task\", ref: n}, author: {id, username}, text, state: \"pending\", created_at}; at the next session's start, one message by outpost listing every pending note oldest first, then the notes are delivered",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/notes_test.go, TestNotes_NextSession: B driver; while A's turn 'sleep 2' runs, POST /api/v1/tasks/1/notes {text: 'use tabs'} as B and then {text: 'no emoji'} as A -> 201 each {id, author: B, text, state: pending}; assert the agent receives nothing until the session ends; let the task sleep; send 'go' while asleep (it wakes the task); assert the first turn of the new session is the message by outpost 'Notes for this session; follow them:\\n- b: use tabs\\n- a: no emoji', one message delivered before 'go' although 'go' was queued first, and the note's state is delivered; a note sent to an idle awake task also waits for the next session; a note to an asleep task wakes it with the notice \"woken by a note\" and its first turn is the notes message; and notes pending when a failed task is retried are delivered as the first turn of that session; after a server restart with the task idle, the next message relaunches the agent and the notes are delivered as the turn before it; relaunching the agent between turns for another member's account delivers none; notes whose message would pass 100000 bytes are delivered as several messages, each under the limit, split between notes, each with the header"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "a note's text is empty or longer than 10000 characters, or its task is archived",
+          "action": "refuse the note",
+          "contract": "400 \"note must be 1 to 10000 characters\" or 409 \"task is archived\"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/notes_test.go, TestNotes_Rejects: text '' and 10001 characters -> 400 \"note must be 1 to 10000 characters\"; 10000 characters -> 201; 10000 'é' (20000 bytes) -> 201 and 10001 'é' -> 400, characters counting Unicode code points; on an archived task -> 409 \"task is archived\"; as a Watcher -> 403 \"only a driver can do this\""
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a member with a role sends GET /api/v1/tasks/{n}/diff",
+          "action": "answer the branch's changes against the merge base with the base branch, committed and not, untracked files included, live while the task is awake and from the snapshot taken when it last stopped otherwise",
+          "contract": "200 {base, merge_base, files: [{path, status: added|modified|deleted|renamed, additions, deletions}], patch, truncated, snapshot_at}; 409 \"no diff yet\" for a task with no container and no snapshot",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/diff_test.go, TestDiff: the agent commits a.go (3 lines), deletes d.go, renames e.go to f.go unchanged, and leaves b.go modified (1 line added, 1 removed) and c.go untracked; GET /api/v1/tasks/1/diff as a Watcher -> 200 {base: main, merge_base, files: [{path: a.go, status: added, additions: 3, deletions: 0}, {path: b.go, status: modified, additions: 1, deletions: 1}, {path: c.go, status: added}, {path: d.go, status: deleted}, {path: f.go, status: renamed}], patch holding all three, truncated: false, snapshot_at: null}; let the task sleep -> the same files with snapshot_at the sleep time, and no container started; a patch of exactly 1 MiB -> whole with truncated false; one of 1 MiB + 1 byte -> cut at 1 MiB with truncated true; an archived task answers the snapshot taken at the archive; a queued task that never started -> 409 \"no diff yet\"; after a wake GET answers live again with snapshot_at null; with main advanced by one commit in the bare repository after the branch was made (the live diff fetches origin's base first), merge_base is the branch point, not main's tip, and main's new file is not in the diff"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "event_driven",
+          "condition": "the owner or a Driver sends POST /api/v1/tasks/{n}/comments with a path, a line of at least 1 and a text of 1 to 10000 characters",
+          "action": "store the comment and send \"Review comment on <path>:<line>: <text>\" to the agent as a message by its author",
+          "contract": "201 with the comment; the message goes through tasks.Send with the comment's author",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/comments_test.go, TestComments: POST /api/v1/tasks/1/comments {path: 'a.go', line: 3, text: 'rename x'} as B (driver) -> 201 {id, path, line, text, author}; assert the agent received 'Review comment on a.go:3: rename x' with author B, queued behind a running turn; {line: 0} -> 400 \"line must be at least 1\"; {path ''} -> 400 \"path is required\"; text '' and 10001 characters -> 400 \"comment must be 1 to 10000 characters\", 10000 -> 201; as a Watcher -> 403; 10000 'é' -> 201 and 10001 'é' -> 400, counting Unicode code points"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "event_driven",
+          "condition": "a member with a role sends GET /api/v1/tasks/{n}/thread",
+          "action": "list the task's notes, comments and mentions, oldest first",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/notes_test.go, TestThread: a comment, a note, a second comment and a mention in that order -> GET /api/v1/tasks/1/thread as a Watcher -> {entries} with types comment, note, comment, mention in that order, each {type, id, author: {id, username}, text, created_at} plus path and line for a comment, state for a note and mentioned {id, username} for a mention; after the mentioned member dismisses it from their inbox, the thread still holds it"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Take over and resume",
+      "rationale": "A person must be able to take the branch, finish by hand, and give the task back.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "the owner or a Driver sends POST /api/v1/tasks/{n}/takeover while no turn runs",
+          "action": "commit uncommitted changes as \"wip: taken over by <username>\" with the caller as author, push the branch to the task's remote, stop the session as sleep does, set the task held by the caller and answer {branch, remote, head}",
+          "contract": "200 {branch, remote, head}; state held with held_by; a clean tree makes no commit",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/takeover_test.go, TestTakeover: the agent leaves b.go modified and creates the untracked c.go; POST /api/v1/tasks/1/takeover as B (driver) -> 200 {branch: 'outpost/1', remote: the repository's clone URL, head: sha}; assert the bare repository's outpost/1 is at head, whose message is 'wip: taken over by b', whose author is b with b's email, and which holds b.go's change and c.go; the task's state is held with held_by B; no container runs; the session token answers 401; A's status reads 'Waiting on b' and B's 'Needs you'; a message sent meanwhile is queued and not delivered; a clean tree with an agent commit not yet pushed -> head is that commit, no commit is made and the bare repository's outpost/1 is at it; the push is plain: with outpost/1 in the bare repository moved to a commit the volume lacks -> 502 \"push failed: <git's message>\" and nothing changed; the push runs with --no-verify, so 09's pre-push guard is not asked even when the session token is revoked; an asleep task is taken over through a short-lived container of its image on its volume, removed afterwards; while held, a check-in falling due and a preview request do not wake it, and the check-in's message stays queued"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "the holder, the owner or a Driver sends POST /api/v1/tasks/{n}/resume for a held task",
+          "action": "fetch the branch, reset the repository to its head, append the notice \"resumed by <username> at <sha7>\" and start the next session",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/takeover_test.go, TestResume: after the takeover, push a commit h2 to outpost/1 of the bare repository; POST /api/v1/tasks/1/resume as A -> 202; assert git -C VolumeDir/repo rev-parse HEAD == h2, `git status --porcelain` is empty and h2's new file is in the working tree, the notice names h2's first 7 characters, the queued message is delivered as the first turn after pending notes, and the task is idle afterwards; the answer is 202 with the task view"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "unwanted",
+          "condition": "a turn is running, the task is archived, already held or has no repository yet, a resume targets a task that is not held, or the push fails",
+          "action": "refuse and change nothing",
+          "contract": "409 \"a turn is running; stop it first\", \"task is archived\", \"task is held by <username>\", \"task has no repository yet\" or \"task is not held\"; 502 \"push failed: <reason>\"; the task, its working tree and its branch unchanged",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/tasks/takeover_test.go, TestTakeover_Rejects: takeover of an archived task -> 409 \"task is archived\"; resume of a task that is not held -> 409 \"task is not held\"; takeover of a held task -> 409 \"task is held by b\"; with b.go modified, a push the remote refuses (repo.RefusePushes(true)) -> 502 with the prefix \"push failed: \", and the task's state, its container, git status (b.go still modified, nothing staged) and HEAD are as they were; a takeover while a turn runs -> 409 \"a turn is running; stop it first\" and the turn goes on; a task that never cloned -> 409 \"task has no repository yet\"; a Watcher -> 403 \"only a driver can do this\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Mentions",
+      "rationale": "Bringing someone into a task should take one @.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a message, note or comment of a task names @<username> of a member who has a role on the task",
+          "action": "add an entry to the member's mentions inbox section and notify them with type mention",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/mentions/mentions_test.go, TestMentions: B watcher; A sends 'please look @b and @nobody'; assert GET /api/v1/me/inbox as B holds mentions [{id, task_number: 1, by: {id: A, username: a}, kind: message, excerpt: the text cut to 200 characters around the mention, created_at}], B received a notification of type mention {title: 'a mentioned you on task 1', body: the excerpt, link: '/tasks/1'}, and @nobody did nothing; DELETE /api/v1/me/mentions/{id} as B removes it; a comment by A 'see @b' adds one mention for B (not two, though the comment also becomes a message); mentions are found by the pattern (^|[^A-Za-z0-9_.@])@([a-z0-9][a-z0-9_-]*) naming a member, so 'x@b.com' mentions nobody; the excerpt is the text from 100 code points before the '@' to 100 after the mention's end, with '…' where it was cut (a text of 500 characters asserts both cuts); two mentions of b in one text give one entry, excerpted at the first"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "event_driven",
+          "condition": "the mentioned member has no role on the task",
+          "action": "ask the owner \"Grant <username> watch access to task <n>?\" and on yes grant watcher and deliver the mention",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/mentions/mentions_test.go, TestMentions_NeedsAccess: C has no role; A's note names @c; assert A's inbox holds the request with the question 'Grant c watch access to task 1?'; A answers yes -> C is granted watcher, C's mentions hold the entry and C received the mention notification; answered no -> C gets nothing; the answer sends no message to the agent; the thread of task 1 lists the mention only once delivered, not while pending_grant or after refused"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "CLI",
+      "rationale": "People share, drive and take over from the terminal too.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs outpost tasks share, grant, ungrant, note, diff, comment, thread, stop, takeover, resume or list --shared",
+          "system": "outpost CLI",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/cli/share_test.go, TestShareCommands, using the recorder of internal/cli/team_test.go: {tasks share 3 --general team_watch -> PUT /api/v1/tasks/3/access; tasks grant 3 b --role driver -> PUT /api/v1/tasks/3/grants/b; tasks ungrant 3 b -> DELETE; tasks note 3 text -> POST .../notes; tasks diff 3 -> GET .../diff; tasks comment 3 a.go:3 text -> POST .../comments {path: a.go, line: 3, text}; tasks thread 3; tasks stop 3; tasks takeover 3; tasks takeover 3 --stop -> two requests, POST .../stop then POST .../takeover; tasks resume 3; tasks list --shared -> GET /api/v1/tasks?shared=true}: assert one request (two for takeover --stop) with that method, path and body and stdout the body; without --json, share prints 'task 3: general team_watch', grant 'task 3: b is driver', ungrant 'task 3: b has no grant', note 'note <id> waits for the next session', diff the patch, comment 'comment <id> sent', thread one line per entry '<time> <username> <type>: <text>', stop 'task 3 stopped', takeover 'git push <remote> HEAD:<branch>', resume 'task 3 resumed', list --shared the list's usual lines with the role"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1; the output holds the envelope's message",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, the fake agent and servertest.WithClock(clock); members A (owner of claude-code task 1 on a git workspace served by gitrepo), B and C, each with a personal claude-code account, and member D with none; a team key for claude-code only where a row says so"
+            ],
+            "pseudocode": "in internal/cli/share_test.go, TestShareCommands_Errors: grant as a Driver -> \"only the owner can change this\", exit 1; resume of a task not held -> \"task is not held\", exit 1; comment with 'a.go' and no line -> exit 2"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A Driver moves a shared task and leaves a note for the next session",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "shares the task with a second member as Driver"
+        },
+        {
+          "actor": "member",
+          "action": "sends a message that runs on the second member's own account"
+        },
+        {
+          "actor": "member",
+          "action": "leaves a note"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "delivers the note when the task's next session starts"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "the fake agent",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "a git workspace and two members with claude-code accounts"
+        ],
+        "end_state": [
+          "the transcript holds turn {by: the Driver} and the Driver's message",
+          "the next session's first turn lists the note"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_DriveAndNote: two signed-in members with accounts; A creates a task; runCLI(A, 'tasks grant 1 b --role driver'); runCLI(B, 'tasks send 1 hello'); runCLI(B, 'tasks note 1 \"use tabs\"'); let the task sleep with the fast sleep settings; runCLI(A, 'tasks send 1 go'); poll the transcript; assert the turn event, the notes message before go"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A Driver takes over, pushes a commit and gives the task back",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "takes over the task and pushes a commit to the returned branch"
+        },
+        {
+          "actor": "member",
+          "action": "resumes the task"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "starts the next session from the pushed commit"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "git",
+          "the fake agent",
+          "the in-process engine"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "a git workspace served over HTTP by gitrepo"
+        ],
+        "end_state": [
+          "the repository in the volume is at the pushed commit",
+          "the transcript holds \"resumed by b at <sha7>\""
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_TakeoverAndResume: runCLI(B, 'tasks takeover 1 --json') -> branch and remote; clone the remote, commit, git push remote HEAD:<branch>; runCLI(B, 'tasks resume 1'); poll until idle; assert"
+      }
+    }
+  ]
+}

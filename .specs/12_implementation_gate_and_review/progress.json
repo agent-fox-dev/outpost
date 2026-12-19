@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "12",
+  "spec_name": "implementation_gate_and_review",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
+    "contract_hash": {
+      "requirements.json": "0075df68c7849239c9a97a4ec25bf7d8df8211c8ad698d95f27fbc9cafd714b8",
+      "tasks.json": "6838abbc7e67421e22d44b6f8567825ed3ff5ee2bab89f9170a43fd4c3c30c8d"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}

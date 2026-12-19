@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "07",
+  "spec_name": "sleep_wake_and_waiting",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c",
+    "contract_hash": {
+      "requirements.json": "8b23e1ed83838ea9e4eea091d29b4bde142ff8e71b5a5d72cf40dbb6f8049738",
+      "tasks.json": "8018c3fe1280877689e6267edae4c1a0bff050d5dcd362739f87965a8fa44ccb"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}

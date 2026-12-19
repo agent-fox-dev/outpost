@@ -1,0 +1,347 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "15",
+  "spec_name": "rules_brief_and_issues",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Record an answer as a rule",
+      "rationale": "A decision a person marks for the record is written down where the team reads it.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a person answers a request or decision with record {form}",
+          "action": "apply the answer as without record, then write the rule from the template on a branch rule-<n> from the workspace's default branch, push it, open a change where the hub has them, ask the answerer a rule decision (approve, revise, discard) whose body is the rule's path and text, and answer the answer's view with rule {id, form, path, branch, change}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/rules_test.go, TestRecord_Writes: POST /api/v1/decisions/{d}/answer {option: revise, comment: 'keep plans small', record: {form: decision}} as A -> 200 with rule {id: 1, form: decision, path: 'docs/decisions/<today>-plan-for-item-1-<title slug>.md', branch: 'rule-1', change: {number}}; 11's revise handler ran; fakeparley holds branch rule-1 with one commit by outpost adding that file, whose text is exactly '# Plan for item 1: <package title>\\n\\nAnswer: revise\\n\\nkeep plans small\\n\\n---\\nRecorded by a on <YYYY-MM-DD in UTC>\\n', and a change from it whose source is the fork <slug>--r1 made through Hub.CreateFork; A holds an open rule decision whose body holds the path and the text; form adr -> docs/adr/0004-<slug>.md holding '# 0004. <ask title>\\n\\nStatus: accepted\\n\\n## Context\\n\\n<the ask's body, or the question for a request>\\n\\n## Decision\\n\\n<option>: <comment>\\n\\n---\\nRecorded by a on <date>\\n'; form steering on a repository without .specs/steering.md -> the file created with the line '- keep plans small (a, <date>)', and on one holding '# Steering\\n- x\\n' the line appended after '- x' with the rest unchanged; a request answer without a comment gives the line '- <question>: <answer> (a, <date>)'; request r answered yes with record by B (a Driver) -> the same with the request's question as title, and the rule decision goes to B (decisions.New with To for kind rule); on q the branch rule-1 is pushed and change is null; <ask title> is a decision's title or a request's question, in every form; outpost_rules.decision_id names the open rule decision; the rule decision's title is 'Record rule: <ask title>' cut to 200 characters and its body the path, a blank line and the text in a fenced block; the change's title is 'Rule: <ask title>' and its body the text; the commit message is 'docs: record <form> <slug>'; each rule is written on a fresh clone, rules of one workspace one at a time (a per-workspace mutex)"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "record names no form or another form",
+          "action": "refuse the answer and store nothing",
+          "contract": "400 \"record form must be adr, steering or decision\"; the decision or request stays open",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/rules_test.go, TestRecord_Rejects: record {form: 'wiki'} -> 400 \"record form must be adr, steering or decision\"; record {} -> the same; with form decision and no comment -> 200 and the file '# <ask title>\\n\\nAnswer: <option>\\n\\n---\\nRecorded by a on <date>\\n'; form adr without a comment -> its Decision paragraph is '<option>'; form steering without a comment on a decision -> '- <ask title>: <option> (a, <date>)'; an answer to a rule decision with record -> 400 \"record does not apply to a rule decision\"; assert the decision, and request r answered with record {form: 'wiki'}, are still open after the 400, no tasks.Send happened and no branch was pushed"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "ubiquitous",
+          "action": "for any title, make the slug by lower-casing it, turning every run of characters other than a-z and 0-9 into one '-', trimming '-' at both ends and cutting it to 60 characters without a trailing '-', and for any set of ADR file names make the next ADR number the highest four-digit prefix plus one",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/rules/slug_test.go, TestSlug and TestNextADR, with rapid: draw titles from ASCII letters, digits, spaces, punctuation and 'é'; assert rules.Slug(title) equals the reference, matches ^[a-z0-9]+(-[a-z0-9]+)*$ or is '' (then 'rule'), and is at most 60 characters (a title giving 59, 60 and 61 characters asserted); draw sets of names under docs/adr/ among '0001-a.md', '0012-b.md', 'README.md', '12-c.md'; assert rules.NextADR(names) is the highest four-digit prefix plus one, zero-padded to 4, and '0001' for none"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "unwanted",
+          "condition": "the rule cannot be cloned, written, pushed or its change opened",
+          "action": "keep the answer, record the notice \"rule not written: <step> failed: <reason>\" on the task or item, answer rule null and ask no rule decision",
+          "contract": "the answer stands with rule null; notice \"rule not written: <step> failed: <reason>\" on the task or item; no rule decision",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/rules_test.go, TestRecord_Fails, a table over {gitrepo.RefusePushes on q's bare repository and request r answered with record -> task 3's transcript holds 'rule not written: push failed: <git's message>'; decision d on p answered with record while fakeparley.FailForks(true) -> item 1's notices (outpost_item_notices) hold 'rule not written: fork failed: <message>'; fakegithub.FailPulls(422) and request r4 on g answered with record -> 'rule not written: change opening failed: <message>' in task 4's transcript; .specs/steering.md being a directory on q and r answered with record {form: steering} -> 'rule not written: write failed: <message>'; q's clone URL unreachable -> 'rule not written: clone failed: <message>'}: assert 200 with rule null, the answer stored and no rule decision exists"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Approve the rule",
+      "rationale": "Only the text its author approved lands.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "the author answers a rule decision approve",
+          "action": "report outpost-gate, outpost-review and outpost-release passed with the summary \"rule approved by <username>\" and land the change as package 13 lands, or on plain Git push the commit to the default branch, and mark the rule landed",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/approve_test.go, TestRule_Approve: answer the rule decision approve -> fakeparley received the three checks passed on the change's version with that summary and a land with expected_version followed by POST .../branches/main/push, and its default branch holds the file; no health command runs and the workspace's landing_item is untouched; the rule is landed; on g fakegithub got three statuses and the merge; on q the bare repository's main holds the file; GET /api/v1/rules/1 -> {state: landed, commit}; after a revise, approve lands the revised head (outpost_rules.head_sha) at the version Hub.ChangeVersion gives for it (stored as hub_version), and on q main then holds the revised text; on q with main moved since rule-1 was cut, the rule is merged with `git merge --no-ff` in a one-shot container and pushed; B (a Driver of task 3) answering A's rule decision -> 403 \"only a can answer this rule decision\""
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "the author answers a rule decision revise or discard",
+          "action": "on revise replace the rule's text with the comment, commit and push it to the branch, and ask a new rule decision; on discard abandon the change and mark the rule discarded",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/approve_test.go, TestRule_ReviseDiscard: revise with comment 'Plans stay under 6 tasks.' -> a second commit on rule-1 whose file text is exactly '# <ask title>\\n\\nPlans stay under 6 tasks.\\n\\n---\\nRecorded by a on <date>\\n', a new open rule decision; revise without a comment -> 400 \"revise needs the new text as its comment\" and the decision open (refused by the kind's validator before anything is stored); discard -> POST .../changes/{n}/abandon on fakeparley (PATCH .../pulls/{n} {state: closed} on github, nothing on git) and the rule discarded; for form steering, revise replaces only that rule's line with '- <comment> (a, <date>)'; for form adr the file becomes '# <NNNN>. <ask title>\\n\\nStatus: accepted\\n\\n<comment>\\n\\n---\\nRecorded by a on <date>\\n'"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "unwanted",
+          "condition": "the approved rule's change cannot land",
+          "action": "keep the rule approved, record the reason on it and tell the author with a notification of type rule_failed",
+          "contract": "rule state approved with the reason; notification rule_failed; POST /api/v1/rules/{id}/land retries",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/approve_test.go, TestRule_LandFails: fakeparley answers the land with 409 land_conflict -> the rule's state approved, its reason 'land failed: ' followed by the error Hub.Land returned, which wraps hub.ErrConflict with the hub's message, A notified rule_failed; POST /api/v1/rules/1/land as A retries -> landed; on q with gitrepo.RefusePushes -> approved with reason 'push failed: <git's message>'; on g (a rule of task 4) fakegithub answering 405 to the merge -> approved with reason 'land failed: ' and the error holding GitHub's message; while the workspace's landing_item is set -> approved with reason 'item <m> is landing'; ChangeVersion answering nil -> approved with reason 'change <n> has no version for <sha7>'; Hub.PushDefault failing after a successful land -> the rule landed with reason 'landed; push to origin failed: <err>' and rule_failed, and POST /api/v1/rules/1/land retries only the push; on a landed rule with nothing pending -> 409 \"rule is landed\"; on q a merge conflict -> approved with reason 'land failed: merge conflict'; the notification rule_failed has title 'Rule 1 did not land', body the reason and link '/rules/1'"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Daily brief",
+      "rationale": "Each member hears once a day what happened and what waits.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a member sends PATCH /api/v1/me/brief with time and tz",
+          "action": "store the brief time and zone and answer them",
+          "contract": "200 {time, tz}; 400 for a time that is not HH:MM or an unknown zone",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/brief/brief_test.go, TestBrief_Settings: PATCH /api/v1/me/brief {time: '08:30', tz: 'Europe/Berlin'} as A -> 200 {time: '08:30', tz: 'Europe/Berlin'}; {time: null} -> 200 and the brief off; {time: '24:00'}, '8:30', '08:60' or '08:75' -> 400 \"time must be HH:MM\"; '23:59' and '00:00' -> 200; {time: '07:00'} alone keeps the stored tz, and a member who never set tz gets UTC; {time: 'x', tz: 'Mars/Base'} -> the time message (time is checked first); {tz: 'Mars/Base'} -> 400 \"unknown time zone Mars/Base\"; GET /api/v1/me/brief/settings -> the stored values, off by default"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "ubiquitous",
+          "action": "for any brief time, zone and sequence of loop ticks, send a member's brief exactly once per local day, at the first tick at or after that day's brief instant: the local time on that date, a time skipped by a daylight-saving change moving forward by the gap (as Go's time.Date does) and a repeated time taking its first occurrence",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/brief/schedule_test.go, TestBrief_Due, with rapid: draw a time, a zone among UTC, Europe/Berlin, America/New_York and Asia/Kolkata, a last-sent time and tick times across 3 days including a daylight-saving change; assert brief.Due(settings, lastSent, now) is true exactly at the first tick at or after the time of each local day not yet sent; the reference computes the instant with time.Date in the zone; 02:30 on Europe/Berlin's spring-forward day is due from 03:30, and 02:30 on its fall-back day once, at the first 02:30"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a member's brief is due",
+          "action": "build the brief over the 24 hours before and notify the member with type brief, title \"Your brief for <local date>\", body the brief as text and link '/me/brief'",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/brief/brief_test.go, TestBrief_Sends: A's brief at 01:00 Asia/Kolkata; in the 24 h before, A's task 1 finished two turns with usage 1000/200 and 500/100 on A's account, a turn of task 1 sent by Driver B ran on B's account with 70/30, A's item 5 (seeded) moved to done with an item session of 300/45, item 7 moved to verifying, item 8 to planning by revert and item 9 to abandoned; 25 h before, a turn of task 1 with 4000/0 and item 6 moving to done (outside the window); A's open asks are d and r (the setup's r4 answered, tasks 3 and 4 created two days before); advance the clock to 01:00 local and run brief.RunOnce -> one notification brief with title 'Your brief for <A's local date in Asia/Kolkata>' and link '/me/brief', whose body is exactly the lines 'Finished:', 'task 1: 3 turns finished', 'item 5: done', 'item 7: landed', 'item 8: reverted', 'item 9: abandoned', 'Needs you: 2', 'Spent: 2145 tokens' (a task counts every turn finished in the window, whoever sent it; spent counts the turns run on A's accounts, B's turn counting for B, and A's item sessions; the turn and item outside the window do not count); one turn reads '1 turn finished'; tasks come first by number, then items by number; with nothing finished the line after 'Finished:' is 'nothing'; a second RunOnce the same local day sends nothing; GET /api/v1/me/brief -> {from, to, text: the body, finished: [{kind: task|item, number, what}], waiting: [{type: request|decision, id, title}], spent: {input_tokens, output_tokens, by: [{kind, ref, tokens}]}}; the window is [now − 24 h, now] at the instant RunOnce runs; finished holds A's tasks that finished a turn and A's items moved to done, verifying, planning by revert or abandoned in the window; Needs you counts 08's needs_you (requests and decisions); spent counts turns run on A's accounts and sessions of A's items; a brief sent late covers the 24 hours before it was sent; outpost_turn_usage.user_id is the owner of the account the turn ran on, null for a team key"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Stats",
+      "rationale": "The team can see what its work produced and cost.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/stats with optional workspace and days",
+          "action": "answer the team's numbers over the last days, for one workspace when it is given",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/brief/stats_test.go, TestStats: seed tasks, items in every end state, land rows with results landed, conflict and failed, reverts and usage across p and g over 10 days; GET /api/v1/stats?days=7 -> {from, to, days: 7, tasks: {created, finished}, items: {created, done, abandoned, reverted}, landings, tokens: {input, output}, by_member: [{user: {id, username}, tokens: {input, output}}]} counting only the last 7 days; ?workspace=p counts p only; no days -> 7; days=1 and days=90 -> 200; tasks.finished counts tasks archived in the window (archived_at); items done, abandoned and reverted count moves in outpost_item_moves within the window; landings counts land rows with result landed only; by_member lists members with tokens above 0, tokens being those of turns run on their accounts and of their items' sessions, ordered by input plus output descending then username; the window is [now − days × 24 h, now]; turns run on a team key count in tokens and in no member's by_member"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "unwanted",
+          "condition": "days is not a whole number from 1 to 90, or the workspace does not exist",
+          "action": "refuse the request",
+          "contract": "400 \"days must be 1 to 90\" or 404 \"workspace not found\"",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/brief/stats_test.go, TestStats_Rejects: days=0, days=91 and days=x -> 400 \"days must be 1 to 90\"; workspace=nope -> 404 \"workspace not found\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Issue comments",
+      "rationale": "The issue an item came from follows the item.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "an item with an issue has its plan approved, is done, is reverted or is abandoned",
+          "action": "comment on the item's issue, and close it when the item is done",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/issues_test.go, TestIssues_Follow: item 1 on p imported from issue 7: answering its plan approve -> fakeparley received POST .../issues/7/comments {body: 'Outpost item 1 plans this: change <n>'}; the item done at commit L -> POST .../issues/7/close {comment: 'Done in change <n>, commit <L sha7>'}; another item reverted -> a comment 'Reverted: the health check failed on <landed sha7>'; abandoned by a through POST /items/:n/abandon, and others by a's answer abandon to a session_failed, a plan and a blocked decision -> 'Abandoned by a' each (the item's abandoned_by, set by items.Abandon); on g the same through POST /repos/{o}/{r}/issues/7/comments and, for done, PATCH /repos/{o}/{r}/issues/7 {state: closed} after the comment; an item without an issue sends nothing; 'plans this' is sent on the move planning -approved-> ready only, once per item: after a revert, 13's planning -rework-> implementing sends nothing more"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "a comment or close fails",
+          "action": "retry it 3 times over 10 minutes, then record the notice \"issue <n> not updated: <reason>\" on the item, never holding the item back",
+          "contract": "3 retries over 10 minutes; notice \"issue <n> not updated: <reason>\"; the item's state is not affected",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/rules/issues_test.go, TestIssues_Retry: fakeparley.FailIssues(true) (500 to every issue comment and close); the item done -> the item is done at once; with rules.RunIssueUpdates driven by the test clock, attempts at 0, then after 2, 5 and 10 minutes (4 in all, no 5th), RunIssueUpdates also run at 1, 3, 4, 7 and 9 minutes making no attempt; then the notice 'issue 7 not updated: <reason>' on the item; a success on the second retry -> no notice; on g with fakegithub.FailIssueClose(true) (500 to the PATCH close only) -> one comment POST, the close retried alone (the comment not posted twice) and the notice after its 4th attempt; the close row calls Hub.CloseIssue with an empty comment, which sends only the close"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "CLI",
+      "rationale": "People record, read their brief and see the numbers from the terminal.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs these commands",
+          "system": "outpost CLI",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/cli/brief_test.go, TestBriefCommands, using the recorder of internal/cli/team_test.go: {decide D approve --record adr -> POST /api/v1/decisions/D/answer {option: approve, record: {form: adr}}; answer R yes --record steering -> POST /api/v1/requests/R/answer {answer: yes, record: {form: steering}}; brief -> GET /api/v1/me/brief; brief set --time 08:30 --tz Europe/Berlin -> PATCH /api/v1/me/brief; stats -> GET /api/v1/stats?days=7; stats p --days 30 -> GET /api/v1/stats?workspace=p&days=30; rules land 1 -> POST /api/v1/rules/1/land}: one request each, stdout the body with --json; without --json brief prints its text; stats prints 'tasks created: <n>', 'tasks finished: <n>', 'items created: <n>', 'items done: <n>', 'items abandoned: <n>', 'items reverted: <n>', 'landings: <n>', 'tokens: <input> in, <output> out' and one '<username>: <input + output> tokens' per member; rules land prints 'rule <id> landed'; decide and answer with --record add the line 'rule <id>: <path>'"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1 and the envelope's message",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); a parley workspace p on fakeparley, a github workspace g on fakegithub and a git workspace q served by gitrepo, each with a default branch holding docs/adr/0003-old.md; members A (claude-code account) and B, and an Admin; A's task 1 on p and an open plan decision d of A's item 1 on p, A's task 3 on q with an open request r from its agent to A, and B a Driver of task 3, and A's task 4 on g with an open request r4 from its agent to A"
+            ],
+            "pseudocode": "in internal/cli/brief_test.go, TestBriefCommands_Errors: stats --days 0 answered 400 -> \"days must be 1 to 90\", exit 1; decide D approve --record wiki answered 400 -> its message, exit 1"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An answer recorded as a rule lands after its author approves it",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "answers a decision with record decision"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "writes the rule on a branch and asks the rule decision"
+        },
+        {
+          "actor": "member",
+          "action": "approves the rule"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "lands the rule on the default branch"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "fakeparley",
+          "the in-process engine selected with OUTPOST_ENGINE=local",
+          "the fake agent and fake speca"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "fakeparley"
+        ],
+        "end_state": [
+          "the default branch holds docs/decisions/<date>-<slug>.md",
+          "the rule is landed"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_RecordRule: an item's plan decision on a parley workspace; runCLI('decide <id> revise --comment \"keep it small\" --record decision'); runCLI('inbox --json') -> the rule decision; runCLI('decide <rule id> approve'); poll GET /api/v1/rules/1 until landed; assert fakeparley's default branch holds the file"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "An imported issue is told about its item and closed",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "imports an issue as an item and approves its plan"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "comments on the issue"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "lands and publishes the item"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "closes the issue with a comment"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "fakeparley",
+          "the in-process engine",
+          "the fake agent and fake speca"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)"
+        ],
+        "end_state": [
+          "issue 7 holds the plan comment and the done comment",
+          "issue 7 is closed"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_IssueFollows: an issue 7 on fakeparley; runCLI('items import p 7 --kind defect'); approve the plan; scripts of 12 and 13 bring the item to done; assert fakeparley's issue 7 comments and state closed"
+      }
+    }
+  ]
+}

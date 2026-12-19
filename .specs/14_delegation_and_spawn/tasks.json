@@ -1,0 +1,180 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "14",
+  "spec_name": "delegation_and_spawn",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "03",
+      "reason": "the audit log and accounts"
+    },
+    {
+      "spec": "05",
+      "reason": "tasks"
+    },
+    {
+      "spec": "06",
+      "reason": "MCP and session tokens"
+    },
+    {
+      "spec": "07",
+      "reason": "ResolveRef and SendSystem"
+    },
+    {
+      "spec": "08",
+      "reason": "requests in the inbox"
+    },
+    {
+      "spec": "09",
+      "reason": "RegisterAnswerHandler and modes"
+    },
+    {
+      "spec": "10",
+      "reason": "roles, grants and take-over"
+    },
+    {
+      "spec": "11",
+      "reason": "items"
+    },
+    {
+      "spec": "12",
+      "reason": "item take-over and give-back"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Offer, accept, decline and withdraw",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/delegation/offer_test.go and confirm they fail",
+        "Create package internal/delegation with the table outpost_offers (id, kind task|item, ref, from_id, to_id, state open|accepted|declined|withdrawn, request_id, created_at, decided_at) and POST /tasks/:n/offer, /items/:n/offer and /offers/:id/withdraw, creating the request through asks.CreateRequest with Kind confirm and Source offer:<id>, cancelled through a new asks.Cancel(ctx, tx, id); the receiver must be in the team's org_members; a session token on a task route of its own task gets 403 \"a session cannot do this\" (06's middleware refuses it on the others); one open offer per work, a declined or withdrawn one allowing a new offer; withdraw by anyone but the owner gets 403 \"only the owner can change this\"; archiving a task or abandoning an item withdraws its open offer (RequestSpec gains ItemRef, giving an item's request the notification 'Item <n> asks you' and the link '/items/<n>'); add parent_kind and parent to outpost_tasks and parent_kind (default item) to outpost_items, whose parent column 11 created, through store.AddColumn",
+        "Register asks.RegisterAnswerHandler(\"offer\", …): yes changes the owner (and grants the previous owner of a task driver through 10's grants), offers each open child owned by the offering owner and holding no open offer, re-addresses the work's open requests and decisions from the previous owner to the new one, records offer.accept, all in one transaction; when that transaction fails, the offer stays open and a new confirm request 'the offer was not applied; answer again' goes to the receiver; no records offer.decline",
+        "On accept (and on reassign) mark the task to restart its agent with --resume before the next turn (as 10 does for an account change), restarting its services with the new secrets, resolving the new owner's account and personal secrets (a codex task taking them per exec through SetCredential and the exec's Env), and running `git config user.name <username>` and `git config user.email <email>` in /outpost/repo at every session start and restart; an item's next session resolves them at its start",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/delegation/offer.go",
+        "internal/delegation/offer_test.go",
+        "internal/store/schema.go",
+        "internal/tasks/runner.go",
+        "internal/items/session.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/asks/requests.go",
+        "internal/notify/notify.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Create work for someone",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/delegation/assign_test.go and confirm they fail",
+        "Accept for on POST /tasks and POST /items through the hooks tasks.OfferFor and items.OfferFor, function variables internal/delegation sets from init so that tasks and items do not import it: create owned by the caller, with no account check, in the task state offered (not admitted; messages, resume and plan answering 409 \"task is offered\" or \"item is offered\") or the item new with the column offer_id and its asked plan stored, and offer it; on accept start the task, or plan the item when plan was asked; on decline archive the task with the notice or leave the item; withdrawing such an offer archives the task with \"offer withdrawn by <username>\" or leaves the item new"
+      ],
+      "touches": [
+        "internal/delegation/assign.go",
+        "internal/delegation/assign_test.go",
+        "internal/tasks/tasks.go",
+        "internal/tasks/limits.go",
+        "internal/items/items.go",
+        "internal/items/planning.go",
+        "internal/tasks/messages.go",
+        "internal/store/schema.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Reassign work of members who left",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/delegation/reassign_test.go and confirm they fail",
+        "Accept owner on PATCH /tasks/:n through the hook tasks.Reassign set by internal/delegation, checked before 10's role check (a session token answered 403 \"a session cannot do this\"): for an Admin, the new owner a member, checking 'the owner is still a member' before 'task is running', and restarting the agent with the new owner's account and secrets as an accept does, recording task.reassign; any other caller with owner gets 403 \"only an Admin can reassign\"; 11's PATCH /items/:n {owner} records item.reassign"
+      ],
+      "touches": [
+        "internal/delegation/reassign.go",
+        "internal/delegation/reassign_test.go",
+        "internal/tasks/tasks.go",
+        "internal/items/items.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Spawn children",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/delegation/spawn_test.go and confirm they fail",
+        "Add base_sha and result_sent to outpost_tasks and outpost_items through store.AddColumn, and the table outpost_spawn_counts (team, day, count)",
+        "Add POST /tasks/:n/spawn for the task's session token only (06's limit refusing another task's number), accepting the parent's workspace or another workspace with the same clone URL: resolve the pushed head with Hub.ResolveRef and check it is not an ancestor of the base head (`git merge-base --is-ancestor` in the task's container), after fetching origin's base branch in the parent's container, apply the mode rule of REQ-4.3 (the parent's rule before the child's own) and the day's limit (Options.SpawnsPerDay 50, --spawns-per-day and OUTPOST_SPAWNS_PER_DAY on serve), checking in the order brief (1 to 100000 bytes), caller, agent, model, workspace (404) and its items_allowed (409), pushed commit, workspace's repository, mode, limit, then create through tasks.Create(ctx, CreateSpec) and items.Create(ctx, CreateSpec), extracted from 05's and 11's POST handlers, the item (11, kind change, title the brief's first non-blank line cut to 200 characters, plan true, branch item-<m> from base_sha) the item's first session fetching base_sha from the parent's remote (on Parley the parent's fork) before creating item-<m> at it, or the task (05, with the parent's base branch, agent unless given, and model unless given, its clone fetching base_sha from the parent's remote, on Parley the parent's fork, and outpost/<m> created and pushed at it), owned by the parent's owner read at spawn time, recording task.spawn; a refused spawn takes no slot of the day's count",
+        "Deliver a child's first result to its parent once through tasks.SendSystem, marking result_sent on the child: for a task through a new hook tasks.OnResult(fn(ctx, n int64, text string)) run by the runner after each turn's result, for an item through items.OnState (11), subscribed to moves into ready, done and abandoned; the subscriber writes nothing in the callback (it gets no transaction) but hands the move to a goroutine whose own write transaction waits for the moving one to commit, then re-reads the item and sends only when its state is still the one moved to",
+        "Register spawn_task {number integer, brief string, workspace? string, agent? string, model? string, mode? string} required [number, brief] -> POST /tasks/{number}/spawn with mcp.MustRegister"
+      ],
+      "touches": [
+        "internal/delegation/spawn.go",
+        "internal/delegation/spawn_test.go",
+        "internal/store/schema.go",
+        "internal/tasks/tasks.go",
+        "internal/items/planning.go",
+        "internal/mcp/mcp_test.go",
+        "api/openapi.yaml",
+        "internal/tasks/hooks.go",
+        "internal/tasks/runner.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve.go",
+        "internal/items/session.go",
+        "internal/items/items.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Audit every change of hands and access",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/delegation/audit_test.go and confirm they fail",
+        "Extract tasks.Grant(ctx, tx, n, user, role) and tasks.Ungrant from 10's routes, make 10's mention_grant handler call tasks.Grant, and record audit entries in the transactions of 10's access route and of those functions, of 11's item reassign, 10's task takeover and resume, 12's item takeover and give-back, with the actions of REQ-5.1, with the subjects and details REQ-5.1 gives"
+      ],
+      "touches": [
+        "internal/delegation/audit_test.go",
+        "internal/tasks/access.go",
+        "internal/tasks/takeover.go",
+        "internal/items/takeover.go",
+        "internal/items/planning.go",
+        "internal/mentions/mentions.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI commands",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/delegation_test.go and confirm they fail",
+        "Add outpost tasks offer and reassign, outpost items offer, outpost offers withdraw (05's tasks withdraw keeps withdrawing a message), and --for on tasks create and items create, through the call helper of internal/cli/team.go"
+      ],
+      "touches": [
+        "internal/cli/delegation.go",
+        "internal/cli/delegation_test.go",
+        "internal/cli/tasks.go",
+        "internal/cli/items.go",
+        "cmd/outpost/e2e_test.go",
+        "internal/cli/root.go"
+      ]
+    }
+  ]
+}

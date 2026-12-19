@@ -1,0 +1,555 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "05",
+  "spec_name": "task_sessions",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Creating a task and starting its session",
+      "rationale": "A member's work has to start on its own branch in its own container with the member's account, or not start at all.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a member sends POST /api/v1/tasks with a workspace id or name, an agent of claude-code or codex, a model of 1 to 128 characters, a prompt of 1 to 100000 bytes, and optionally base_branch and a title of 1 to 200 characters, and an account resolves for the member and agent",
+          "action": "create the task with the next task number and the branch outpost/<number>, answer it, and start its session",
+          "contract": "201 with the task view {number, title, workspace: {id, name}, base_branch, branch: \"outpost/<number>\", agent, model, owner, state, failure, scripts, created_at, archived_at, files_deleted_at}, state \"starting\", or \"queued\" at the awake limit; the title defaults to the prompt's first non-blank line, trimmed and cut to 200 characters; GET /api/v1/tasks answers the caller's own tasks as {tasks: [view]} by number, newest first, and GET /api/v1/tasks/{n} the view",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/create_test.go, TestCreateTask_AnswersTheTask: a table over {prompt '\\n\\n  Fix login\\nmore', no title} -> title 'Fix login'; {prompt whose first line is 250 characters} -> title == its first 200 characters; {title 'Mine'} -> 'Mine'; for each r = s.Do(POST /api/v1/tasks, memberKey, body); assert r.status == 201; assert r.json has number, title, workspace {id, name}, base_branch == 'main' when omitted, branch == 'outpost/'+number, agent, model, owner == member id, state, created_at, archived_at and files_deleted_at; assert state == 'starting'; with the second task in a second workspace, assert the numbers of the three tasks are 1, 2, 3; assert GET /api/v1/tasks answers {tasks} with numbers [3, 2, 1] and GET /api/v1/tasks/2 the second view; a task created with base_branch 'release' (a branch of the repository) answers base_branch 'release' and its repository is checked out from release's head"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "a task's agent, model, prompt, title, workspace or base branch breaks its rule",
+          "action": "refuse the request and create no task, volume or container",
+          "contract": "400, 404 or 503 with the exact message for the field (503 \"hub <name> unreachable: <reason>\" when the hub cannot be asked for the base branch); nothing created",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/create_test.go, TestCreateTask_RejectsBadFields, a table over {agent 'gpt' -> 400 \"agent must be claude-code or codex\", model '' and model of 129 characters -> 400 \"model must be 1 to 128 characters\", prompt '' and prompt of 100001 bytes -> 400 \"prompt must be 1 to 100000 bytes\", title '' and title of 201 characters -> 400 \"title must be 1 to 200 characters\", workspace 'nope' -> 404 \"workspace not found\", base_branch 'no-such' -> 400 \"base branch no-such not found\", a parley workspace whose hub is stopped -> 503 with the prefix \"hub <its hub_url> unreachable: \", a body that is not JSON -> 400 \"body must be a JSON object\"}: assert status and exact message; assert count(outpost_tasks) == 0 and the local engine recorded no volume or container; and the passing sides, a model of 128 characters, a title of 200 characters, a title of 200 'é' characters, a model of 128 'é' characters and a prompt of 100000 bytes, answer 201; a title of 201 'é' characters answers 400"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "no account resolves for the member and the task's agent",
+          "action": "refuse the request and create no task, volume or container",
+          "contract": "409 \"connect an account for <agent>\"; nothing created",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/create_test.go, TestCreateTask_NeedsAnAccount: a member with no codex account and no team codex key sends POST /api/v1/tasks with agent codex; assert 409 \"connect an account for codex\"; assert count(outpost_tasks) == 0 and no engine call; after an Admin adds a team codex key the same request answers 201"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "a task's session starts",
+          "action": "create the volume outpost-task-<number>, start one container named outpost-task-<number> from the workspace image with only that volume mounted at /outpost, the CPU and memory limits of the server's settings, a private user namespace (root inside maps to an unprivileged host user), not privileged, no added capabilities and no host path or socket mounted, clone the base branch into /outpost/repo and check out the branch outpost/<number>, on parley from the task's fork t<number> (Parley's workspace <workspace>--t<number>); every script, service and agent exec runs as uid and gid 1000 with HOME /outpost/home, the volume owned by 1000:1000",
+          "contract": "one container per task, mounting only outpost-task-<number> at /outpost, with the settings' limits (default 2 CPUs and 4096 MB); /outpost/repo on branch outpost/<number> at the base branch's head",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go, TestStartSession_ContainerAndBranch: a table over {git workspace, parley workspace on fakeparley}, with servertest.WithOptions setting TaskCPUs 1.5 and TaskMemoryMB 2048: create a task; wait for state idle; c = the local engine's Containers(); assert one container named outpost-task-<n> with image == the workspace image, volumes == {outpost-task-<n>: /outpost}, CPUs 1.5, MemoryMB 2048; assert the task row's container_id == its id; assert git -C VolumeDir(outpost-task-<n>)/repo rev-parse --abbrev-ref HEAD == 'outpost/<n>' and its commit == the base branch head; for parley assert fakeparley recorded POST /api/v1/workspaces/<slug>/forks with name 't<n>' and the clone used the fork's clone URL it answered; with no options assert CPUs 2 and MemoryMB 4096; and in internal/engine/podman_test.go, TestPodman_StartCreatesAnIsolatedContainer, against a fake libpod API on a unix socket: engine.NewPodman(fake).Start(spec) sends a create body whose userns nsmode is auto, privileged false, no cap_add, mounts only the named volume at /outpost, resource_limits cpu quota and memory limit from the spec, and name outpost-task-<n>; assert the create body mounts the volume with the option idmap, cpu period 100000 and quota 150000 for CPUs 1.5, and memory limit 2048*1024*1024 bytes; and in TestStartSession_ContainerAndBranch assert every ExecRecord after the root preparation exec has User 1000:1000 and HOME=/outpost/home, and the agent exec and each script exec Workdir /outpost/repo"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "ubiquitous",
+          "action": "for any tasks of any owners in any workspaces, give each task's container only that task's volume and give its resume script and agent exactly the secrets secrets.ForSession gives for the task's owner and workspace, except a secret named like a variable Outpost sets (HOME, PATH, a name starting OUTPOST_, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY), which is left out with a notice; the agent's credential variable is given to the agent alone, never to a script",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go, TestStartSession_Isolation, with rapid: generate 2-3 members with personal secrets, team secrets scoped to random workspaces among 2, and 2-5 tasks of random owners and workspaces; start them all; for each task assert the recorded container's volumes == {outpost-task-<n>: /outpost} and the environment of its resume exec and agent exec holds exactly the names and values ForSession gives for (owner, workspace) plus Outpost's own variables, and no other member's personal value; and a table of secrets named {HOME, PATH, OUTPOST_X, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY}, each set as a team secret and as the owner's personal one, is not given: HOME stays /outpost/home, PATH is Outpost's and the member's credential variable holds the account's credential in the agent exec, and the transcript holds the notice \"secret <name> is named like a variable Outpost sets; not given\"; and the resume exec's environment never holds the agent's credential variable"
+          }
+        },
+        {
+          "id": "REQ-1.6",
+          "pattern": "event_driven",
+          "condition": "the scripts of a starting session have run",
+          "action": "start the agent in the container with the prompt and the member's credential in the environment the agent reads",
+          "contract": "claude-code runs as `claude -p --input-format stream-json --output-format stream-json --verbose --permission-mode bypassPermissions --model <model> --session-id <uuid>` with ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; codex runs as `codex exec --json --dangerously-bypass-approvals-and-sandbox --model <model> <prompt>` with OPENAI_API_KEY or $HOME/.codex/auth.json, and its own session id, read from its output, is stored; the state becomes working, then idle after the turn's result",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go, TestStartSession_AgentCredential, a table over {claude-code api_key -> ANTHROPIC_API_KEY, claude-code subscription -> CLAUDE_CODE_OAUTH_TOKEN, codex api_key -> OPENAI_API_KEY, codex subscription -> $HOME/.codex/auth.json with mode 0600}: create a task with the prompt 'hello'; wait for idle; read the fake agent's record; assert it received the credential exactly there and in no other of these places, its args hold --model <model> and, for claude-code, -p, --input-format stream-json, --output-format stream-json, --verbose, --permission-mode bypassPermissions and --session-id <uuid>, for codex exec, --json and --dangerously-bypass-approvals-and-sandbox; for codex assert the task's agent_session_id == the thread id the fake printed, and its first user message is 'hello'; assert the transcript holds an agent event with the fake's answer"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Workspace scripts",
+      "rationale": "A repository prepares its own workspace, and only the step that needs secrets sees them.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a task's session starts",
+          "action": "run .agents/setup when the repository has it and then .agents/resume when it has it, in /outpost/repo, before the agent; and on every later start of the same volume run only .agents/resume",
+          "contract": "on a new volume the transcript holds script events setup then resume (for the scripts present); on a later start only resume",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/scripts_test.go, TestScripts_SetupOnceResumeEveryStart: a table over the repository holding {both scripts, only resume, neither}: each script runs `echo <name> >> \"$HOME/ran\"`; create a task; wait idle; assert VolumeDir(outpost-task-<n>)/home/ran holds the scripts present in the order setup, resume; assert the local engine's ExecRecord of each script (the ExecSpec as the runner gave it, before Local rewrote paths) has Workdir /outpost/repo and User 1000:1000; assert the transcript holds a script event per script run with exit_code 0; then stop and remove the container through the engine and call s.Tasks().Start(ctx, n) again (the runner's entry that retry and package 07's wake use); assert ran gained only 'resume', the clone did not run again and the branch is unchanged"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "ubiquitous",
+          "action": "give the session's secrets to .agents/resume and the agent only, and give none to the clone or .agents/setup",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/scripts_test.go, TestScripts_OnlyResumeGetsSecrets: the member has personal secret GH_TOKEN and the team NPM_TOKEN; setup and resume each write env to a file; create a task; assert resume's env holds GH_TOKEN and NPM_TOKEN with their values; assert setup's env and the clone exec's env (recorded by the local engine) hold neither name"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "unwanted",
+          "condition": "a workspace script exits with a non-zero code",
+          "action": "record the script's name, exit code and last 200 lines in the task and the transcript and go on to the agent",
+          "contract": "the task's scripts lists every script run of its latest start as {name, exit_code, output_tail} with output_tail the last 200 lines; the transcript holds a script event for each; the state reaches idle after the agent's turn",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/scripts_test.go, TestScripts_FailureIsShownAndTheTaskGoesOn: setup prints lines 1..250 and exits 4; create a task; wait idle; assert GET /api/v1/tasks/{n} shows scripts == [{name: setup, exit_code: 4, output_tail}, {name: resume, exit_code: 0, output_tail}] with setup's output_tail holding exactly lines 51..250; assert the transcript holds both script events; assert the agent answered the prompt"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "event_driven",
+          "condition": "the owner sends POST /api/v1/tasks/{n}/setup for a task that is idle or working",
+          "action": "run .agents/setup again in the task's running container and answer that it started",
+          "contract": "202 with an empty body; the transcript then holds a setup script event",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/scripts_test.go, TestScripts_SetupRerunOnlyOnRequest: create a task whose setup runs `echo setup >> \"$HOME/ran\"` and whose resume `echo resume >> \"$HOME/ran\"`; wait idle; assert ran == ['setup', 'resume']; POST /api/v1/tasks/{n}/setup as the owner -> 202; wait; assert ran == ['setup', 'resume', 'setup'] and the transcript holds a second setup script event; as another member -> 404 \"task not found\"; and while the task is working on 'sleep 2', POST .../setup -> 202 and setup runs alongside the turn"
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "event_driven",
+          "condition": "a task's session starts",
+          "action": "record one audit entry secret.use for each secret the session receives and one team_account.use when it runs on a team key",
+          "contract": "audit entries {action: secret.use, subject: the secret, details: {task: number}} and {action: team_account.use, subject: {kind: team_key, id}, details: {task: number}}, actor the task's owner",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/scripts_test.go, TestScripts_RecordsSecretAndTeamKeyUse: the member has no codex account, the team has a codex key, personal GH_TOKEN and team NPM_TOKEN; create a codex task; assert exactly one secret.use entry per secret with subject member_secret '<owner id>:GH_TOKEN' and team_secret 'NPM_TOKEN' and details {task: <number>}, and one team_account.use with subject {kind: team_key, id: key id} and details {task: <number>}; a task on the member's own account records no team_account.use; and with the team also holding GH_TOKEN, shadowed by the personal one, only the member_secret GH_TOKEN entry is recorded"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "The agent and its transcript",
+      "rationale": "The work's whole record must survive, readable by its owner, whether or not anyone watched it happen.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "the owner sends GET /api/v1/tasks/{n}/transcript with optional after and limit (1 to 500, default 200)",
+          "action": "answer the transcript's events after that sequence number in order, at most the limit, with the sequence to continue from",
+          "contract": "200 {events: [{seq, at, kind, author, data}], next_after: seq | null} with kind one of user {text, mode}, agent {text}, tool {name, input} for a call or {tool_use_id, output} for its result (output cut to 65536 bytes), result {is_error, subtype, duration_ms}, script {name, exit_code, output_tail} and notice {text}; next_after is null when no later event exists",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/transcript_test.go, TestTranscript_Pages: a task with 7 events; GET /api/v1/tasks/{n}/transcript?limit=3 -> seqs 1,2,3 and next_after 3; ?after=3&limit=3 -> 4,5,6 and next_after 6; ?after=6&limit=3 -> 7 and next_after null; with exactly 6 events ?after=3&limit=3 -> 4,5,6 and next_after null; each event {seq, at, kind, author, data}; a user message's author is its sender's id; with 250 events and no limit the page holds exactly 200; limit=500 answers 200; limit=0 and limit=501 -> 400 \"limit must be 1 to 500\"; and a tool result whose output is 70000 bytes is stored with output its first 65536 bytes; each kind's data has exactly the fields of the contract"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "ubiquitous",
+          "action": "for any sequence of messages and agent output, store every transcript event with a sequence number one higher than the task's previous event, in the order it happened",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/transcript_test.go, TestTranscript_OrderAndNumbering, with rapid: generate a sequence of 1-10 messages, each queue or steer, with the fake agent's answers of 0-3 events and random delays; run it; assert the transcript's seqs are 1..n without gaps, every user event precedes the agent events of the turn it started, and the agent events appear in the order the fake agent wrote them"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "ubiquitous",
+          "action": "keep running the agent's turn and storing its transcript while no client is connected",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/transcript_test.go, TestTranscript_GrowsWithNobodyConnected: create a task with prompt 'sleep 2' using a client whose connection is then closed; make no request for 3 s; read the outpost_transcript rows from the database; assert they hold the agent's answer and a result event"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "event_driven",
+          "condition": "the server starts and finds a task that was working, starting or queued",
+          "action": "set the task idle with the notice \"the server restarted during this turn\" and continue the same conversation with the next message",
+          "contract": "the task's container is replaced through the runner, which kills the interrupted agent; the task's state is idle and its transcript ends with a notice \"the server restarted during this turn\"; the next turn runs claude-code with --resume <session id> (codex with exec resume <its stored session id>)",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/transcript_test.go, TestTranscript_RestartEndsTheTurn: create a task with prompt 'sleep 30'; while working, shut the servertest server down and build another on the same directories (servertest.WithDirs); assert the task is idle and the newest transcript event is the notice; assert the old container was removed and a new one started through the runner (the interrupted fake agent is no longer running: Local.Running() counts only the new container's processes) and that resume ran again; send 'again'; assert the fake agent was started with --resume <the task's session id> and answered 'again'; and a task found starting is started again by the runner and one found queued is admitted when a slot is free"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "unwanted",
+          "condition": "a task route is called by anyone but the task's owner, or with a PAT lacking tasks:read for a read or tasks:drive for a write",
+          "action": "refuse the request and change nothing",
+          "contract": "404 \"task not found\" for anyone but the owner; 403 \"insufficient permissions\" for the PAT",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/privacy_test.go, TestTaskRoutes_PrivateAndScoped, a table over every task route {GET /api/v1/tasks/{n}, GET .../transcript, GET .../messages, POST .../messages, DELETE .../messages/{id}, POST .../retry, POST .../setup, POST .../archive} and the callers {another member -> 404 \"task not found\", the owner's PAT with tasks:read only on a write route -> 403 \"insufficient permissions\", the owner's PAT with tasks:drive only on a read route -> 403 \"insufficient permissions\"}: assert status and message; assert nothing changed; and POST /api/v1/tasks with a PAT holding tasks:read only -> 403 \"insufficient permissions\" and no task created; and GET /api/v1/tasks as another member answers {tasks: []}; and the owner's PAT holding the route's own scope (tasks:read for GET routes, tasks:drive for the others) answers 2xx on each route"
+          }
+        },
+        {
+          "id": "REQ-3.6",
+          "pattern": "ubiquitous",
+          "action": "turn each line the agent writes into transcript events by one mapping per agent: for claude-code the system init line gives the session id, each assistant text block an agent event, each assistant tool_use block a tool call event, each user tool_result block a tool result event, a result line a result event, and any other line a notice holding it; for codex the thread.started line gives the session id, item.completed of an agent_message an agent event, item.started of a command_execution or mcp_tool_call a tool call event (name shell with input the command, or <server>.<tool> with its arguments), its item.completed a tool result event (the aggregated output), item.completed of a file_change a notice \"files changed: <paths>\", turn.completed a result {is_error false, subtype success} and turn.failed or error a result {is_error true, subtype error}, each with duration_ms measured by the driver from the turn's start; reasoning, todo_list and web_search items, item.updated and turn.started are not stored, and any other line is a notice holding it",
+          "contract": "a line that is not JSON, or of a type the mapping does not name, becomes one notice event {text: <the line>}; the agent run goes on",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/agent/agent_test.go, TestMapping_RecordedOutput: for testdata/claude-2.1.jsonl, captured from the real `claude -p --output-format stream-json --verbose` on a prompt that runs one tool (testdata/README.md records the command and version), assert the driver's events are, in order, the kinds [agent, tool (call), tool (result), agent, result] with the texts, tool name and output of the capture and the session id of the system line; for testdata/codex.jsonl, captured from the real `codex exec --json` the same way, assert the kinds are, in order, [tool (call, name shell), tool (result), agent, result] with the command, its output, the message's text and is_error false, and the session id is the thread id; and a line 'not json' yields one notice holding it; and the claude driver writes each message to stdin as exactly {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":<text>}]}} on one line, the fake agent refusing any other shape with a result whose is_error is true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Messages",
+      "rationale": "A member steers the work while it runs, and nothing they send is lost or reordered.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "the owner sends POST /api/v1/tasks/{n}/messages with a text of 1 to 100000 bytes and mode queue (or no mode) while the task is idle",
+          "action": "store the message in the transcript with its author and start a turn with it at once",
+          "contract": "201 {id, text, mode: \"queue\", state: \"delivered\", author, created_at}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/messages_test.go, TestMessages_ToAnIdleAgentStartATurn: task idle; POST /api/v1/tasks/{n}/messages {text: 'next'} -> 201 {id, text, mode: queue, state: delivered, author}; assert the transcript gains a user event with author the owner and then the fake agent's answer to 'next'"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "the owner sends a message with mode queue while the agent is working, or while the task is queued or starting",
+          "action": "keep the message queued and deliver the queued messages, in the order sent, one per turn after the current turn's result",
+          "contract": "201 with state \"queued\"; GET /api/v1/tasks/{n}/messages answers 200 {messages: [...]} of the queued messages oldest first; a queued message's user event is appended to the transcript when it is delivered, not when it is sent",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/messages_test.go, TestMessages_QueuedWhileBusy: prompt 'sleep 2'; while working send 'a' then 'b'; assert both answer 201 with state queued and GET /api/v1/tasks/{n}/messages lists [a, b]; wait idle; assert the fake agent received 'a' only after the first result and 'b' only after a's result; assert the queue is empty; assert the transcript's user events for 'a' and 'b' come after the first turn's result and after a's result respectively; and a message to a queued task (MaxAwake 1, another task awake) and one to a starting task (setup 'sleep 2') with mode queue or steer are stored queued and delivered, in order, after the prompt's turn"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "the owner sends a message with mode steer while a claude-code agent is working",
+          "action": "write the message to the agent's input during the current turn, after appending its user event",
+          "contract": "201 with state \"delivered\"; the user event is appended, then the message is written to the agent's standard input before the current turn's result",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/messages_test.go, TestMessages_SteerDuringTheTurn: claude-code task with prompt 'sleep 3'; after 1 s send {text: 'stop that', mode: steer} -> 201 state delivered; assert the driver wrote the stream-json user line for 'stop that' to the agent's stdin before the first turn's result line (the fake agent's record of the time it read it precedes its result) and that the user event's seq is lower than every event the agent wrote after reading it"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "unwanted",
+          "condition": "a message steers a working codex agent, has a text that is empty or longer than 100000 bytes, or has a mode other than queue and steer, or is sent to a failed task",
+          "action": "refuse the message and store nothing",
+          "contract": "409 \"codex takes messages between turns; send it queued\" or 400 \"text must be 1 to 100000 bytes\" or \"mode must be queue or steer\" or 409 \"task failed; retry it first\"; nothing stored",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/messages_test.go, TestMessages_RejectsBadMessages, a table over {codex task working, mode steer -> 409 \"codex takes messages between turns; send it queued\"; text '', text of 100001 bytes and text of 50001 'é' characters (100002 bytes) -> 400 \"text must be 1 to 100000 bytes\"; mode 'push' -> 400 \"mode must be queue or steer\"}: assert status and exact message; assert no message stored and the transcript unchanged; and a text of 100000 bytes and one of 50000 'é' characters (100000 bytes) answer 201; a message to a failed task -> 409 \"task failed; retry it first\""
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "event_driven",
+          "condition": "the sender of a queued message sends DELETE /api/v1/tasks/{n}/messages/{id} before its turn",
+          "action": "withdraw the message so it is never delivered",
+          "contract": "204 with an empty body; for a delivered message 409 \"message already delivered\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/messages_test.go, TestMessages_Withdraw: prompt 'sleep 2'; queue 'a'; DELETE /api/v1/tasks/{n}/messages/{a's id} -> 204; wait idle; assert the fake agent never received 'a'; a delivered message's DELETE -> 409 \"message already delivered\"; an unknown id -> 404 \"message not found\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Failures and the awake limit",
+      "rationale": "A task that cannot start must say why and be retried, and a busy install queues work instead of failing it.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "unwanted",
+          "condition": "the workspace image cannot be pulled, the task's container cannot start, or the fork, clone or checkout of its branch fails",
+          "action": "set the task failed with the engine's message and a notice in the transcript, and start nothing else for it",
+          "contract": "the task's state is failed and its failure is the engine's message; POST /api/v1/tasks/{n}/retry by the owner removes any container of the task and answers 202, starting the session again on its volume; a task that is not failed answers 409 \"task is not failed\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/limits_test.go, TestStart_EngineFailure, a table over {the local engine told FailPull('manifest unknown'), told FailStart('no space left')}: create a task; wait; assert GET /api/v1/tasks/{n} shows state failed and failure == the engine's message; assert the transcript ends with a notice holding it; then Clear() the failure and POST /api/v1/tasks/{n}/retry -> 202 and the task reaches idle with the agent's answer; retry of an idle task -> 409 \"task is not failed\"; after a FailStart retry, assert setup ran once in all (setup_done was not set by the failed start); a clone that exits 128 -> failed with \"clone: exit code 128\" and its last lines; fakeparley's forks route answering 500 -> failed with the prefix \"fork: \"; a task numbered 1 whose base branch is outpost/1 -> failed with \"checkout: exit code 128\"; after each of these the task's container is removed and Local.Running() counts none for it; and an agent that exits without a result line -> the task becomes idle with the notice \"the agent exited without a result: exit code <n>\" and its last 20 lines of standard error, and the next message starts it again with resume; a retry after a failed checkout clones again into a clean directory and reaches the branch outpost/<n>; a retry after a fork was created reuses that fork (fakeparley records one fork)"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "state_driven",
+          "condition": "as many task containers are running as the awake limit (setting OUTPOST_MAX_AWAKE, default 40)",
+          "action": "keep a new task queued and start the queued tasks in creation order as awake containers stop",
+          "contract": "the new task's state is queued and no container is created for it; when a container stops, the oldest queued task starts",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/limits_test.go, TestAwakeLimit_QueuesInOrder: servertest.WithOptions MaxAwake 2; create tasks 1, 2, 3, 4 concurrently from four goroutines; assert exactly two reach idle with containers running and the other two answer state queued at creation and have no container; archive one running task; assert the queued task with the lower number starts and the other stays queued; archive another; assert the last starts; and with no option the limit is 40: 40 tasks start and the 41st is created with state queued"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "Archive and the CLI",
+      "rationale": "A finished task stops costing anything but keeps its record, and members drive tasks from the shell.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "the owner sends POST /api/v1/tasks/{n}/archive for a task that is not archived",
+          "action": "stop and remove the task's container, cancel its queued messages, set it archived and keep its volume",
+          "contract": "200 with the task in state archived; archiving an archived task, and any message to it, answers 409 \"task is archived\"",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/archive_test.go, TestArchive_StopsAndKeepsTheVolume: create a task, queue a message while busy; POST /api/v1/tasks/{n}/archive -> 200 with state archived and archived_at; assert the local engine shows the container removed and the volume present; assert the queued message's state is cancelled; a second archive and POST .../messages {text: 'x'} each -> 409 \"task is archived\" with no message stored; GET of the task and its transcript answer 200"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "event_driven",
+          "condition": "the server starts, and every tasks.SweepEvery (24 hours) while it runs",
+          "action": "delete the volume of every task archived more than 30 days ago and keep the task and its transcript readable",
+          "contract": "volumes of tasks archived more than 30 days before now are deleted and the task shows files_deleted_at; other volumes are kept",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local as its engine (servertest.WithEngine) and the fake agent of internal/agent/agenttest installed as claude and codex on the engine's PATH; a git workspace registered over an internal/testutil/gitrepo repository; the member holding a claude-code api_key account"
+            ],
+            "pseudocode": "in internal/tasks/archive_test.go, TestArchive_VolumeKeptThirtyDays: archive tasks A at now-31d, B at now-30d-1m, C at now-30d+1m and D at now-29d (archived_at set in the store); run tasks.SweepVolumes(ctx, db, eng, now); assert the volumes of A and B are deleted and A and B show files_deleted_at; assert the volumes of C and D remain; assert A's GET and transcript answer 200; assert tasks.SweepEvery == 24 * time.Hour and s.SweepEvery() == tasks.SweepEvery for a server built without the option; and a server built with servertest.WithOptions SweepEvery 50ms deletes the volume of a task whose archived_at is set to now-31d after the server started, within 1 s; and a server built with servertest.WithDirs over a database holding such a task deletes its volume during New"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "event_driven",
+          "condition": "a member runs outpost tasks create, list, show, send, withdraw, retry, setup, archive or transcript",
+          "system": "outpost CLI",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's JSON body",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/cli/tasks_test.go, TestTaskCommands_CallTheirEndpoints, using the recorder of internal/cli/team_test.go: a table over {tasks create --workspace web --agent claude-code --model sonnet --prompt hi -> POST /api/v1/tasks; tasks create ... with the prompt on stdin; tasks list; tasks show 3; tasks send 3 'next'; tasks send 3 --steer 'now' (mode steer); tasks withdraw 3 ID; tasks retry 3; tasks setup 3; tasks archive 3; tasks transcript 3 --after 10 --limit 5 -> GET .../transcript?after=10&limit=5}: run with --json; assert one request with that method, path and body; assert stdout is the body"
+          }
+        },
+        {
+          "id": "REQ-6.4",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1; the output holds the envelope's message",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/cli/tasks_test.go, TestTaskCommands_ReportAPIErrors: create with no account -> output holds \"connect an account for codex\"; send to an archived task -> \"task is archived\"; show of another member's task -> \"task not found\"; each exits 1"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A member runs a task and steers it with a queued message",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "runs outpost tasks create --workspace web --agent claude-code --model sonnet --prompt 'sleep 2'"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "creates the volume and container, clones main onto outpost/1, runs .agents/setup and .agents/resume with the member's secrets, and starts the agent"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost tasks send 1 'and the docs' while the agent is working"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "delivers the message after the first turn's result and stores the second turn"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost tasks transcript 1 --json"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "git",
+          "the fake agent speaking Claude Code's stream-json",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local) serving with a fake GitHub OAuth provider",
+          "a git workspace over a repository whose .agents/setup and .agents/resume echo their names"
+        ],
+        "end_state": [
+          "the transcript holds, in order, script events setup and resume, the prompt, the agent's answer and result, the user message 'and the docs' by the member, the agent's second answer and result",
+          "the repository in the task's volume is on branch outpost/1"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_TaskRunsAndTakesAQueuedMessage: build the binary with -tags e2e_local; startAndJoin with OUTPOST_ENGINE=local and the fake agent on the engine's PATH; register a git workspace; add the member's account; runCLI create; runCLI send while working; poll tasks show until idle; t = runCLI('tasks transcript 1 --json'); assert the kinds and order"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A second task waits for an awake container",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "creates task 1 and task 2 with OUTPOST_MAX_AWAKE=1"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "starts task 1 and keeps task 2 queued"
+        },
+        {
+          "actor": "member",
+          "action": "runs outpost tasks archive 1"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "stops task 1's container and starts task 2"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "apikit SQLite store",
+          "the fake agent",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local) with OUTPOST_MAX_AWAKE=1"
+        ],
+        "end_state": [
+          "task 2 is queued until task 1 is archived and then reaches idle with the agent's answer",
+          "task 1 is archived and its volume still exists"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_AwakeLimitQueues: serve with OUTPOST_MAX_AWAKE=1; create two tasks; assert show 2 is queued; archive 1; poll show 2 until idle"
+      }
+    },
+    {
+      "id": "PATH-3",
+      "title": "A task runs in a rootless Podman container",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "creates a task in a workspace whose image holds the fake agent as claude"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "starts the container through Podman with the volume, limits and no socket, and runs the agent"
+        },
+        {
+          "actor": "member",
+          "action": "reads the transcript"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Outpost server",
+          "Podman",
+          "git",
+          "the fake agent built into a test image"
+        ],
+        "setup": [
+          "a host with Podman and its socket reachable",
+          "the test run with go test -tags podman ./internal/tasks/..."
+        ],
+        "end_state": [
+          "the transcript holds the agent's answer",
+          "podman inspect of the container shows the CPU and memory limits, the volume outpost-task-1 at /outpost, a private user namespace, not privileged and no other mount",
+          "the agent ran as uid 1000",
+          "a second container of the task still lets uid 1000 write the volume"
+        ],
+        "pseudocode": "in internal/tasks/podman_test.go behind the build tag podman, TestPodman_TaskRunsInItsContainer: build an image from docker.io/library/alpine:3.21 with git and the fake agent (static) as /usr/local/bin/claude; a servertest server with engine.NewPodman(engine.ResolveSocket(\"\", os.Getenv)); serve a bare repository with internal/testutil/gitrepo.ServeHTTP at a non-loopback IPv4 address of the host and register a git workspace over it; create a task; poll until idle; assert the transcript holds the agent's answer; assert podman inspect shows the CPU and memory limits, the volume outpost-task-1 at /outpost, UsernsMode auto, Privileged false and no other mount; assert `podman exec --user 1000:1000 outpost-task-1 id -u` prints 1000 and the fake agent's record shows uid 1000 and cwd /outpost/repo; then remove the container through the engine, call s.Tasks().Start(ctx, 1) and send a message; assert the task answers and `podman exec --user 1000:1000 outpost-task-1 touch /outpost/repo/x` exits 0, so the idmapped volume keeps its ownership across containers"
+      }
+    }
+  ]
+}
