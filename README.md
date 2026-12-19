@@ -58,8 +58,9 @@ The image runs `outpost serve` as a non-root user with its configuration in
 - **Sign-in.** `POST /api/v1/auth/callback` with `{provider, code,
   redirect_uri}` returns the user and a new API key. A provider the
   configuration does not name answers 404 `unknown provider: <name>`. The
-  first person whose email equals the bootstrap admin email (any letter case)
-  joins the team as an Admin.
+  first person who signs in with the bootstrap admin email (any letter case)
+  joins the team as an Admin; a user the admin token creates with
+  `POST /api/v1/users` does not.
 - **Members.** Team endpoints answer 403 `not a member of the team` to a
   signed-in user who has not joined. `GET /api/v1/team` lists the team's
   name and its members, in the order they joined, each `admin` or `member`.
@@ -69,6 +70,7 @@ The image runs `outpost serve` as a non-root user with its configuration in
   SHA-256 is stored. A signed-in non-member joins with
   `POST /api/v1/invites/{token}/accept`. An invite can be used once; a
   revoked, used or expired one answers 410, and the admin token cannot join.
+  The request log names the accept route, never the token.
 - **Roles and removal.** An Admin changes a role with
   `PATCH /api/v1/team/members/{id}` and removes a member with `DELETE`,
   which also revokes every API key and token that member held. The team's

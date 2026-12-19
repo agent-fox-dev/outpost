@@ -49,3 +49,29 @@ func adminOnly(db *sql.DB, h echo.HandlerFunc) echo.HandlerFunc {
 		return h(c)
 	}
 }
+
+// stillAdmin repeats the Admin check inside a write's transaction: the caller
+// must still be an Admin of the team when the write happens, not only when
+// the request arrived, so a request racing the caller's own demotion or
+// removal writes nothing.
+func stillAdmin(c echo.Context, tx *sql.Tx, teamID string) error {
+	info := apikit.GetAuthInfo(c)
+	if info == nil {
+		return &refusal{http.StatusUnauthorized, "unauthorized"}
+	}
+	if info.CredentialType == "admin_token" {
+		return nil
+	}
+	var admin bool
+	if err := tx.QueryRowContext(c.Request().Context(),
+		`SELECT EXISTS(SELECT 1 FROM org_members m JOIN users u ON u.id = m.user_id
+		                WHERE m.org_id = ? AND m.user_id = ? AND u.role = 'admin')`,
+		teamID, info.UserID,
+	).Scan(&admin); err != nil {
+		return err
+	}
+	if !admin {
+		return &refusal{http.StatusForbidden, MsgForbidden}
+	}
+	return nil
+}

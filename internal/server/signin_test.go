@@ -74,8 +74,22 @@ func TestSignIn_UnknownProviderIs404(t *testing.T) {
 			if after := countUsers(t, s); after != before {
 				t.Fatalf("users went from %d to %d", before, after)
 			}
+			if r.Header.Get("X-Request-ID") == "" {
+				t.Fatal("the 404 carries no X-Request-ID: apikit's middleware did not run")
+			}
 		})
 	}
+	t.Run("a body with data after the JSON value", func(t *testing.T) {
+		body := `{"provider":"gitlab","code":"x","redirect_uri":"` + servertest.RedirectURI + `"} x`
+		resp, err := http.Post(s.URL+"/api/v1/auth/callback", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("status %d, want 404", resp.StatusCode)
+		}
+	})
 	t.Run("configured but unreachable", func(t *testing.T) {
 		r := s.Do(t, http.MethodPost, "/api/v1/auth/callback", "", map[string]any{
 			"provider": "corp", "code": "x", "redirect_uri": servertest.RedirectURI,
@@ -89,10 +103,23 @@ func TestSignIn_UnknownProviderIs404(t *testing.T) {
 func TestSignIn_BootstrapAdminEmailJoinsAsAdmin(t *testing.T) {
 	cases := []struct {
 		name  string
-		setup func(t *testing.T, s *servertest.Server)
+		setup func(t *testing.T, s *servertest.Server) (outsider string)
 	}{
-		{"fresh server with no apikit admin yet", func(*testing.T, *servertest.Server) {}},
-		{"apikit admins and a team Admin exist already", func(t *testing.T, s *servertest.Server) {
+		{"fresh server with no apikit admin yet", func(*testing.T, *servertest.Server) string { return "" }},
+		{"a user the admin token created with the bootstrap email first", func(t *testing.T, s *servertest.Server) string {
+			r := s.Do(t, http.MethodPost, "/api/v1/users", s.AdminToken, map[string]any{
+				"username": "preset", "email": servertest.AdminEmail, "provider": "github", "provider_id": "424242",
+			})
+			if r.Status != http.StatusCreated {
+				t.Fatalf("creating a user with the admin token: status %d: %s", r.Status, r.Body)
+			}
+			var u struct {
+				ID string `json:"id"`
+			}
+			r.JSON(t, &u)
+			return u.ID
+		}},
+		{"apikit admins and a team Admin exist already", func(t *testing.T, s *servertest.Server) string {
 			// A team Admin added by the admin token through apikit's org routes.
 			leadID, _ := s.SignIn(t, "lead", "lead@example.com")
 			if r := s.Do(t, http.MethodPut, "/api/v1/orgs/"+s.TeamID()+"/members/"+leadID, s.AdminToken, nil); r.Status >= 300 {
@@ -106,12 +133,13 @@ func TestSignIn_BootstrapAdminEmailJoinsAsAdmin(t *testing.T) {
 			if r := s.Do(t, http.MethodPost, "/api/v1/users/"+opsID+"/promote", s.AdminToken, nil); r.Status >= 300 {
 				t.Fatalf("promoting ops: status %d: %s", r.Status, r.Body)
 			}
+			return ""
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := servertest.New(t)
-			tc.setup(t, s)
+			outsider := tc.setup(t, s)
 			email := strings.ToUpper(servertest.AdminEmail[:1]) + servertest.AdminEmail[1:5] + "@EXAMPLE.com"
 			_, key := s.SignIn(t, "boot", email)
 			team := getTeam(t, s, key)
@@ -123,6 +151,11 @@ func TestSignIn_BootstrapAdminEmailJoinsAsAdmin(t *testing.T) {
 			}
 			if len(found) != 1 || found[0].Role != "admin" {
 				t.Fatalf("the team lists %v for %s, want one member with role admin; team: %+v", found, email, team)
+			}
+			for _, m := range team.Members {
+				if m.ID == outsider {
+					t.Fatalf("a user who never signed in joined the team: %+v", m)
+				}
 			}
 		})
 	}

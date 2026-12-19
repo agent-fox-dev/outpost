@@ -16,17 +16,6 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
-// outpostScopesBut returns every scope Outpost registers except the one named.
-func outpostScopesBut(except string) []string {
-	var scopes []string
-	for _, s := range []string{"tasks:read", "tasks:drive", "items:read", "items:write", "decisions:answer", "workspaces:admin", "team:admin", "team:read"} {
-		if s != except {
-			scopes = append(scopes, s)
-		}
-	}
-	return scopes
-}
-
 func usernames(ms []member) []string {
 	var out []string
 	for _, m := range ms {
@@ -238,8 +227,8 @@ func TestAdminEndpoints_RefuseNonAdmins(t *testing.T) {
 		want       string
 	}{
 		{"a Member's API key", memberKey, "forbidden"},
-		{"an Admin's PAT without team:admin", s.CreatePAT(t, adminKey, outpostScopesBut("team:admin")...), "insufficient permissions"},
-		{"a Member's PAT without team:admin", s.CreatePAT(t, memberKey, outpostScopesBut("team:admin")...), "insufficient permissions"},
+		{"an Admin's PAT without team:admin", s.CreatePAT(t, adminKey, servertest.ScopesBut("team:admin")...), "insufficient permissions"},
+		{"a Member's PAT without team:admin", s.CreatePAT(t, memberKey, servertest.ScopesBut("team:admin")...), "insufficient permissions"},
 		{"a Member's PAT with team:admin", s.CreatePAT(t, memberKey, "team:admin"), "forbidden"},
 	}
 	for _, c := range callers {

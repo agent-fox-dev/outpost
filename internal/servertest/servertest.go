@@ -64,6 +64,7 @@ type Server struct {
 type config struct {
 	extraTOML string
 	recorder  bool
+	logLevel  string
 }
 
 // Option configures New.
@@ -77,6 +78,29 @@ func WithOIDCProvider(name, issuer string) Option {
 	}
 }
 
+// WithLogLevel sets apikit's log level (default "error").
+func WithLogLevel(level string) Option {
+	return func(c *config) { c.logLevel = level }
+}
+
+// OutpostScopes are the eight scopes Outpost registers for personal access
+// tokens.
+var OutpostScopes = []string{
+	"tasks:read", "tasks:drive", "items:read", "items:write",
+	"decisions:answer", "workspaces:admin", "team:admin", "team:read",
+}
+
+// ScopesBut returns every Outpost scope except the one named.
+func ScopesBut(except string) []string {
+	var out []string
+	for _, s := range OutpostScopes {
+		if s != except {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // WithRecorder records every request and its answer in Server.Recorder.
 func WithRecorder() Option {
 	return func(c *config) { c.recorder = true }
@@ -87,7 +111,7 @@ func WithRecorder() Option {
 // parallel.
 func New(t testing.TB, opts ...Option) *Server {
 	t.Helper()
-	var cfg config
+	cfg := config{logLevel: "error"}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -102,7 +126,7 @@ bind = "127.0.0.1"
 external_url = %q
 
 [logging]
-level = "error"
+level = %q
 
 [[oauth.providers]]
 name = "github"
@@ -111,7 +135,7 @@ client_secret = "outpost-test-secret"
 authorize_url = %q
 token_url = %q
 userinfo_url = %q
-`, ExternalURL, s.OAuth.AuthorizeURL(), s.OAuth.TokenURL(), s.OAuth.UserinfoURL()) + cfg.extraTOML
+`, ExternalURL, cfg.logLevel, s.OAuth.AuthorizeURL(), s.OAuth.TokenURL(), s.OAuth.UserinfoURL()) + cfg.extraTOML
 	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -388,16 +412,28 @@ func (r *Recorder) Exchanges() []Exchange {
 	return append([]Exchange(nil), r.exchanges...)
 }
 
+// recordedPath is the context key of the path a request arrived with: the
+// server may rewrite the request's path before the answer is recorded.
+const recordedPath = "servertest.path"
+
 func (r *Recorder) middleware() echo.MiddlewareFunc {
-	return middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
+	dump := middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
+		path, _ := c.Get(recordedPath).(string)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.exchanges = append(r.exchanges, Exchange{
 			Method:       c.Request().Method,
-			Path:         strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0],
+			Path:         path,
 			RequestBody:  reqBody,
 			Status:       c.Response().Status,
 			ResponseBody: resBody,
 		})
 	})
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		h := dump(next)
+		return func(c echo.Context) error {
+			c.Set(recordedPath, strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0])
+			return h(c)
+		}
+	}
 }

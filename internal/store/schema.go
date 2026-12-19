@@ -11,10 +11,12 @@ import (
 // apikit's tables and may reference them.
 var schema = []string{
 	// outpost_team records the apikit organization that is the team. It
-	// holds at most one row.
+	// holds at most one row. bootstrap_admin_id is the user whose sign-in
+	// with the bootstrap admin email made them the team's first Admin.
 	`CREATE TABLE IF NOT EXISTS outpost_team (
 	id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
-	org_id TEXT NOT NULL REFERENCES orgs(id)
+	org_id TEXT NOT NULL REFERENCES orgs(id),
+	bootstrap_admin_id TEXT
 )`,
 	// outpost_invites holds the team's invites. Only the hash of an invite's
 	// token is kept: token_hash is its lowercase hex SHA-256. created_by is

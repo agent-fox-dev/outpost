@@ -10,21 +10,6 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
-var outpostScopes = []string{
-	"tasks:read", "tasks:drive", "items:read", "items:write",
-	"decisions:answer", "workspaces:admin", "team:admin", "team:read",
-}
-
-func scopesBut(except string) []string {
-	var out []string
-	for _, s := range outpostScopes {
-		if s != except {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 func countTokens(t *testing.T, s *servertest.Server, key string) int {
 	t.Helper()
 	r := s.Do(t, http.MethodGet, "/api/v1/user/tokens", key, nil)
@@ -39,8 +24,8 @@ func countTokens(t *testing.T, s *servertest.Server, key string) int {
 func TestScopes_RegisteredOnTokens(t *testing.T) {
 	s := servertest.New(t)
 	_, memberKey := s.MakeMember(t, "mem")
-	rows := [][]string{slices.Clone(outpostScopes)}
-	for _, sc := range outpostScopes {
+	rows := [][]string{slices.Clone(servertest.OutpostScopes)}
+	for _, sc := range servertest.OutpostScopes {
 		rows = append(rows, []string{sc})
 	}
 	for _, row := range rows {
@@ -114,7 +99,7 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 	for _, e := range endpoints {
 		t.Run(e.name, func(t *testing.T) {
 			path := e.path(t)
-			without := s.CreatePAT(t, adminKey, scopesBut(e.scope)...)
+			without := s.CreatePAT(t, adminKey, servertest.ScopesBut(e.scope)...)
 			invites, members := snapshot(t, s)
 			r := s.Do(t, e.method, path, without, e.body)
 			if r.Status != http.StatusForbidden || r.ErrorMessage() != "insufficient permissions" {
@@ -150,7 +135,7 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 	}
 	// A revoked PAT.
 	patOwnerID, patOwnerKey := s.SignIn(t, "pat", "pat@example.com")
-	revokedPAT := s.CreatePAT(t, patOwnerKey, outpostScopes...)
+	revokedPAT := s.CreatePAT(t, patOwnerKey, servertest.OutpostScopes...)
 	if _, err := s.DB().SqlDB.Exec(`UPDATE pats SET revoked_at = ? WHERE user_id = ?`, past, patOwnerID); err != nil {
 		t.Fatal(err)
 	}

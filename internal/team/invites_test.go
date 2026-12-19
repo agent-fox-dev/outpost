@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"pgregory.net/rapid"
 
 	"github.com/agent-fox-dev/outpost/internal/servertest"
@@ -458,5 +460,61 @@ func TestAcceptInvite_RefusesAdminToken(t *testing.T) {
 	}
 	if after := teamMembers(t, s); !reflect.DeepEqual(after, before) {
 		t.Fatalf("members changed from %v to %v", before, after)
+	}
+}
+
+// logBuffer collects apikit's log lines, written by the server's goroutines.
+type logBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestAcceptInvite_TokenStaysOutOfTheLog(t *testing.T) {
+	s := servertest.New(t, servertest.WithLogLevel("info"))
+	var log logBuffer
+	logrus.SetOutput(&log)
+	t.Cleanup(func() { logrus.SetOutput(os.Stderr) })
+
+	_, memberKey := s.MakeMember(t, "mem")
+	_, outsiderKey := s.SignIn(t, "outsider", "outsider@example.com")
+	accepted := s.CreateInvite(t, s.AdminToken, "member")
+	pending := s.CreateInvite(t, s.AdminToken, "member")
+	calls := []struct {
+		key, token string
+		status     int
+	}{
+		{outsiderKey, accepted.Token, http.StatusOK},
+		{memberKey, pending.Token, http.StatusConflict},
+		{s.AdminToken, pending.Token, http.StatusForbidden},
+	}
+	for _, c := range calls {
+		if r := s.Accept(t, c.key, c.token); r.Status != c.status {
+			t.Fatalf("accepting: status %d, want %d: %s", r.Status, c.status, r.Body)
+		}
+	}
+	// The request log is written after the answer: wait for its lines.
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(log.String(), "/accept") < len(calls) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := strings.Count(log.String(), "/accept"); n < len(calls) {
+		t.Fatalf("the log holds %d accept requests, want %d:\n%s", n, len(calls), log.String())
+	}
+	for _, tok := range []string{accepted.Token, pending.Token} {
+		if strings.Contains(log.String(), tok) {
+			t.Fatalf("the log holds an invite token:\n%s", log.String())
+		}
 	}
 }

@@ -12,8 +12,8 @@ import (
 // the bootstrap admin token.
 const MsgAdminTokenOnly = "only the admin token may call this endpoint"
 
-// apikitAdminRoutes are apikit's routes that call its RequireAdmin, below the
-// mount point; ":" marks a path parameter. GET /orgs/{id} and GET
+// apikitAdminRoutes are apikit's routes that call its RequireAdmin, as Echo
+// registers them below the mount point. GET /orgs/{id} and GET
 // /orgs/{id}/members are open to the organization's members and are not
 // listed.
 var apikitAdminRoutes = []struct{ method, pattern string }{
@@ -41,43 +41,18 @@ var apikitAdminRoutes = []struct{ method, pattern string }{
 	{http.MethodDelete, "/orgs/:id/members/:user_id"},
 }
 
-// matchPattern reports whether a path below the mount point matches a route
-// pattern segment by segment.
-func matchPattern(pattern, path string) bool {
-	ps := strings.Split(strings.Trim(pattern, "/"), "/")
-	xs := strings.Split(strings.Trim(path, "/"), "/")
-	if len(ps) != len(xs) {
-		return false
-	}
-	for i, p := range ps {
-		if strings.HasPrefix(p, ":") {
-			if xs[i] == "" {
-				return false
-			}
-			continue
-		}
-		if p != xs[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func isApikitAdminRoute(method, path string) bool {
-	rest, ok := strings.CutPrefix(path, MountPoint)
-	if !ok || (rest != "" && !strings.HasPrefix(rest, "/")) {
-		return false
-	}
+func isApikitAdminRoute(method, route string) bool {
 	for _, r := range apikitAdminRoutes {
-		if r.method == method && matchPattern(r.pattern, rest) {
+		if r.method == method && MountPoint+r.pattern == route {
 			return true
 		}
 	}
 	return false
 }
 
-// adminTokenOnly refuses apikit's admin routes, before apikit's handlers run,
-// to every valid credential that is not the bootstrap admin token: apikit
+// adminTokenOnly refuses apikit's admin routes, after apikit's own middleware
+// and before its handlers, matched on the route Echo chose, to every valid
+// credential that is not the bootstrap admin token: apikit
 // lets an admin user's API key through, and Outpost's Admins are apikit
 // admins. A request with no credential or an invalid one passes on, for
 // apikit to answer 401.
@@ -85,7 +60,7 @@ func adminTokenOnly(db *apikit.DB) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			req := c.Request()
-			if !isApikitAdminRoute(req.Method, req.URL.Path) {
+			if !isApikitAdminRoute(req.Method, c.Path()) {
 				return next(c)
 			}
 			token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")

@@ -124,8 +124,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	for _, p := range cfg.OAuth.Providers {
 		providers = append(providers, p.Name)
 	}
-	e.Pre(unknownProvider(MountPoint+"/auth/callback", providers, cfg.Server.MaxBodyBytes()))
-	e.Pre(adminTokenOnly(db))
+	// Middleware added with Use runs inside apikit's own (request id,
+	// security headers, logging, recovery), once Echo has chosen the route.
+	e.Use(signIn(MountPoint+"/auth/callback", providers, cfg.Server.MaxBodyBytes()))
+	e.Use(adminTokenOnly(db))
+	e.Use(redactInviteToken(MountPoint + "/invites/:token/accept"))
 
 	// Routes added to the API group before MountHandlers need no credential.
 	api.APIGroup().GET("/openapi.yaml", serveOpenAPI)

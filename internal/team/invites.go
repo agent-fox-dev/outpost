@@ -131,11 +131,19 @@ func (iv *Invites) create(c echo.Context) error {
 	if info := apikit.GetAuthInfo(c); info != nil && info.CredentialType != "admin_token" {
 		createdBy = info.UserID
 	}
-	if _, err := iv.DB.SqlDB.ExecContext(c.Request().Context(),
-		`INSERT INTO outpost_invites (id, role, token_hash, expires_at, created_by) VALUES (?, ?, ?, ?, ?)`,
-		inv.ID, inv.Role, hashToken(token), inv.ExpiresAt, createdBy,
-	); err != nil {
+	ctx := c.Request().Context()
+	err = iv.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := stillAdmin(c, tx, iv.TeamID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO outpost_invites (id, role, token_hash, expires_at, created_by) VALUES (?, ?, ?, ?, ?)`,
+			inv.ID, inv.Role, hashToken(token), inv.ExpiresAt, createdBy,
+		)
 		return err
+	})
+	if err != nil {
+		return answerRefusal(c, err)
 	}
 	return c.JSON(http.StatusCreated, inv)
 }
@@ -214,6 +222,9 @@ func answerRefusal(c echo.Context, err error) error {
 func (iv *Invites) revoke(c echo.Context) error {
 	ctx := c.Request().Context()
 	err := iv.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := stillAdmin(c, tx, iv.TeamID); err != nil {
+			return err
+		}
 		inv, err := loadInvite(ctx, tx, "id", c.Param("id"))
 		if err != nil {
 			return err

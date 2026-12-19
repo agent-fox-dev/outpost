@@ -12,10 +12,10 @@ import (
 
 const adminTokenOnly = "only the admin token may call this endpoint"
 
-var everyScope = []string{
+// everyScope is apikit's eight built-in scopes and Outpost's eight.
+var everyScope = append([]string{
 	"users:read", "orgs:read", "orgs:write", "keys:read", "keys:manage", "tokens:read", "tokens:manage", "tokens:write",
-	"tasks:read", "tasks:drive", "items:read", "items:write", "decisions:answer", "workspaces:admin", "team:admin", "team:read",
-}
+}, servertest.OutpostScopes...)
 
 // dumpTables renders every row of apikit's users, orgs and org_members.
 func dumpTables(t *testing.T, db *sql.DB) string {
@@ -121,6 +121,15 @@ func TestApikitAdminRoutes_AdminTokenOnly(t *testing.T) {
 				t.Fatalf("%s %s with %s changed users, orgs or memberships", r.method, r.path, c.name)
 			}
 		}
+	}
+	// A refusal passes through apikit's middleware, and an id with an
+	// encoded slash, which Echo routes on the raw path, is still refused.
+	encoded := s.Do(t, http.MethodPost, "/api/v1/users/"+scratchID+"%2F/promote", adminKey, map[string]any{})
+	if encoded.Status != http.StatusForbidden || encoded.ErrorMessage() != adminTokenOnly {
+		t.Fatalf("POST /api/v1/users/{id}%%2F/promote with an Admin's API key: got %d %q, want 403 %q", encoded.Status, encoded.ErrorMessage(), adminTokenOnly)
+	}
+	if encoded.Header.Get("X-Request-ID") == "" {
+		t.Fatal("the refusal carries no X-Request-ID: apikit's middleware did not run")
 	}
 	for _, r := range routes {
 		if got := s.Do(t, r.method, r.path, "", map[string]any{}); got.Status != http.StatusUnauthorized {

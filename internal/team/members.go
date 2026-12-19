@@ -121,12 +121,30 @@ func GetTeam(db *sql.DB, teamID string) echo.HandlerFunc {
 	}
 }
 
+type signInKey struct{}
+
+// MarkSignIn marks a request's context as a sign-in through an OAuth
+// provider.
+func MarkSignIn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, signInKey{}, true)
+}
+
+func isSignIn(ctx context.Context) bool {
+	marked, _ := ctx.Value(signInKey{}).(bool)
+	return marked
+}
+
 // JoinBootstrapAdmin is the hook apikit runs, inside the user's creation
-// transaction, after it creates a user: the first user whose email equals
-// the bootstrap admin email (case-insensitively, as apikit compares it)
-// joins the team as an Admin, whatever role apikit gave them.
+// transaction, after it creates a user. On a sign-in, the first user whose
+// email equals the bootstrap admin email (case-insensitively, as apikit
+// compares it) joins the team as an Admin, whatever role apikit gave them;
+// the claim is recorded so that it happens once. A user apikit creates
+// otherwise (the admin token's POST /users) is left alone.
 func JoinBootstrapAdmin(teamID string) apikit.AfterUserCreateFunc {
 	return func(ctx context.Context, tx *sql.Tx, userID, _, email string) error {
+		if !isSignIn(ctx) {
+			return nil
+		}
 		var adminEmail string
 		err := tx.QueryRowContext(ctx, `SELECT value FROM admin_config WHERE key = 'admin_email'`).Scan(&adminEmail)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -138,14 +156,12 @@ func JoinBootstrapAdmin(teamID string) apikit.AfterUserCreateFunc {
 		if !strings.EqualFold(strings.TrimSpace(adminEmail), strings.TrimSpace(email)) {
 			return nil
 		}
-		var earlier int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM users WHERE id <> ? AND lower(trim(email)) = lower(trim(?))`,
-			userID, email,
-		).Scan(&earlier); err != nil {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE outpost_team SET bootstrap_admin_id = ? WHERE id = 1 AND bootstrap_admin_id IS NULL`, userID)
+		if err != nil {
 			return err
 		}
-		if earlier > 0 {
+		if n, _ := res.RowsAffected(); n != 1 {
 			return nil
 		}
 		now := apikit.NowUTC()
@@ -198,6 +214,9 @@ func (ms *Members) setRole(c echo.Context) error {
 	id := c.Param("id")
 	var answer Member
 	err := ms.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := stillAdmin(c, tx, ms.TeamID); err != nil {
+			return err
+		}
 		member, err := IsMember(ctx, tx, ms.TeamID, id)
 		if err != nil {
 			return err
@@ -248,6 +267,9 @@ func (ms *Members) remove(c echo.Context) error {
 	ctx := c.Request().Context()
 	id := c.Param("id")
 	err := ms.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := stillAdmin(c, tx, ms.TeamID); err != nil {
+			return err
+		}
 		member, err := IsMember(ctx, tx, ms.TeamID, id)
 		if err != nil {
 			return err

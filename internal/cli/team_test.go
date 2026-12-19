@@ -16,8 +16,7 @@ import (
 )
 
 // run runs the outpost command tree in-process against the endpoint with the
-// API key, and returns the exit code, stdout and stderr (with the error's
-// text appended, as the binary would print it).
+// API key, and returns the exit code, stdout and stderr.
 func run(t *testing.T, endpoint, key string, args ...string) (int, string, string) {
 	t.Helper()
 	root := cli.NewRootCommand()
@@ -26,9 +25,6 @@ func run(t *testing.T, endpoint, key string, args ...string) (int, string, strin
 	root.SetErr(&stderr)
 	root.SetArgs(append([]string{"--endpoint-url", endpoint, "--api-key", key}, args...))
 	err := root.ExecuteContext(context.Background())
-	if err != nil {
-		stderr.WriteString(err.Error())
-	}
 	return apikit.CLIExitCode(err), stdout.String(), stderr.String()
 }
 
@@ -116,61 +112,68 @@ func TestCommands_CallTheirEndpoints(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// With --json: one request as specified, the answer's body on stdout.
-			fx := tc.setup(t)
-			mark := len(s.Recorder.Exchanges())
-			code, stdout, stderr := run(t, s.URL, fx.key, append(fx.args, "--json")...)
-			if code != 0 {
-				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
-			}
-			sent := s.Recorder.Exchanges()[mark:]
-			if len(sent) != 1 {
-				t.Fatalf("the command sent %d requests, want 1", len(sent))
-			}
-			ex := sent[0]
-			if ex.Method != fx.method || ex.Path != fx.path {
-				t.Fatalf("request %s %s, want %s %s", ex.Method, ex.Path, fx.method, fx.path)
-			}
-			switch {
-			case fx.body == "" && len(bytes.TrimSpace(ex.RequestBody)) != 0:
-				t.Fatalf("request body %s, want none", ex.RequestBody)
-			case fx.body != "" && !jsonEqual(ex.RequestBody, []byte(fx.body)):
-				t.Fatalf("request body %s, want %s", ex.RequestBody, fx.body)
-			}
-			if fx.noBody {
-				if stdout != "" {
-					t.Fatalf("stdout %q, want nothing for a 204", stdout)
-				}
-			} else if !jsonEqual([]byte(stdout), ex.ResponseBody) {
-				t.Fatalf("stdout\n%s\nis not the answer\n%s", stdout, ex.ResponseBody)
-			}
+		t.Run(tc.name, func(t *testing.T) { checkCommand(t, s, tc.setup) })
+	}
+}
 
-			// Without --json: plain text naming what the command touched.
-			fx = tc.setup(t)
-			mark = len(s.Recorder.Exchanges())
-			code, stdout, stderr = run(t, s.URL, fx.key, fx.args...)
-			if code != 0 {
-				t.Fatalf("plain run: exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+// checkCommand runs the command a fixture names twice, each time on a fresh
+// fixture: with --json, asserting the one request it sends and that stdout is
+// the answer's body; without, asserting plain text that names what it
+// touched.
+func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fixture) {
+	t.Helper()
+	// With --json: one request as specified, the answer's body on stdout.
+	fx := setup(t)
+	mark := len(s.Recorder.Exchanges())
+	code, stdout, stderr := run(t, s.URL, fx.key, append(fx.args, "--json")...)
+	if code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	sent := s.Recorder.Exchanges()[mark:]
+	if len(sent) != 1 {
+		t.Fatalf("the command sent %d requests, want 1", len(sent))
+	}
+	ex := sent[0]
+	if ex.Method != fx.method || ex.Path != fx.path {
+		t.Fatalf("request %s %s, want %s %s", ex.Method, ex.Path, fx.method, fx.path)
+	}
+	switch {
+	case fx.body == "" && len(bytes.TrimSpace(ex.RequestBody)) != 0:
+		t.Fatalf("request body %s, want none", ex.RequestBody)
+	case fx.body != "" && !jsonEqual(ex.RequestBody, []byte(fx.body)):
+		t.Fatalf("request body %s, want %s", ex.RequestBody, fx.body)
+	}
+	if fx.noBody {
+		if stdout != "" {
+			t.Fatalf("stdout %q, want nothing for a 204", stdout)
+		}
+	} else if !jsonEqual([]byte(stdout), ex.ResponseBody) {
+		t.Fatalf("stdout\n%s\nis not the answer\n%s", stdout, ex.ResponseBody)
+	}
+
+	// Without --json: plain text naming what the command touched.
+	fx = setup(t)
+	mark = len(s.Recorder.Exchanges())
+	code, stdout, stderr = run(t, s.URL, fx.key, fx.args...)
+	if code != 0 {
+		t.Fatalf("plain run: exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if json.Valid([]byte(strings.TrimSpace(stdout))) {
+		t.Fatalf("plain output is JSON:\n%s", stdout)
+	}
+	names := fx.names
+	if fx.created != "" {
+		var answer map[string]any
+		_ = json.Unmarshal(s.Recorder.Exchanges()[mark].ResponseBody, &answer)
+		names, _ = answer[fx.created].(string)
+		for _, field := range []string{"token", "url"} {
+			if v, _ := answer[field].(string); !strings.Contains(stdout, v) {
+				t.Fatalf("plain output does not show the invite's %s:\n%s", field, stdout)
 			}
-			if json.Valid([]byte(strings.TrimSpace(stdout))) {
-				t.Fatalf("plain output is JSON:\n%s", stdout)
-			}
-			names := fx.names
-			if fx.created != "" {
-				var answer map[string]any
-				_ = json.Unmarshal(s.Recorder.Exchanges()[mark].ResponseBody, &answer)
-				names, _ = answer[fx.created].(string)
-				for _, field := range []string{"token", "url"} {
-					if v, _ := answer[field].(string); !strings.Contains(stdout, v) {
-						t.Fatalf("plain output does not show the invite's %s:\n%s", field, stdout)
-					}
-				}
-			}
-			if names == "" || !strings.Contains(stdout, names) {
-				t.Fatalf("plain output does not name %q:\n%s", names, stdout)
-			}
-		})
+		}
+	}
+	if names == "" || !strings.Contains(stdout, names) {
+		t.Fatalf("plain output does not name %q:\n%s", names, stdout)
 	}
 }
 
