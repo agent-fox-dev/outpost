@@ -83,6 +83,37 @@ var schema = []string{
 )`,
 	// The pruner removes entries by their time.
 	`CREATE INDEX IF NOT EXISTS outpost_audit_at ON outpost_audit (at)`,
+	// outpost_workspaces holds the registered workspaces: the repositories
+	// on their hubs that agent work happens in. name is unique. hub_url is
+	// '' for a plain Git workspace; credential_user is '' except on plain
+	// Git. credential is the hub's token sealed by the vault, never the
+	// token itself, and NULL when the workspace has none. items_allowed,
+	// weak_policy and paused are 0 or 1. models is a JSON object mapping a
+	// role to its {model, provider}. id is a UUID v4; created_at is RFC
+	// 3339 UTC with milliseconds. created_by is NULL when the admin token
+	// registered the workspace.
+	`CREATE TABLE IF NOT EXISTS outpost_workspaces (
+	id TEXT NOT NULL PRIMARY KEY,
+	name TEXT NOT NULL UNIQUE,
+	hub TEXT NOT NULL CHECK (hub IN ('parley', 'github', 'git')),
+	repo TEXT NOT NULL,
+	hub_url TEXT NOT NULL,
+	credential_user TEXT NOT NULL,
+	default_branch TEXT NOT NULL,
+	health_command TEXT NOT NULL,
+	health_timeout_s INTEGER NOT NULL,
+	image TEXT NOT NULL,
+	credential BLOB,
+	items_allowed INTEGER NOT NULL,
+	items_reason TEXT NOT NULL,
+	weak_policy INTEGER NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('green', 'red', 'held')),
+	state_reason TEXT NOT NULL,
+	models TEXT NOT NULL DEFAULT '{}',
+	paused INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	created_by TEXT REFERENCES users(id) ON DELETE SET NULL
+)`,
 }
 
 // Migrate creates every Outpost table that does not exist yet.

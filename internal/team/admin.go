@@ -22,6 +22,15 @@ func RequireAdmin(c echo.Context, db *sql.DB) error {
 	if err := apikit.RequirePermission(c, "team", "admin"); err != nil {
 		return err
 	}
+	return RequireAdminRole(c, db)
+}
+
+// RequireAdminRole is the Admin check of endpoints guarded by a scope of
+// their own rather than team:admin, run after the membership check and the
+// scope check: it asks for no scope. The admin token and any credential of
+// a user whose apikit role is admin pass; anything else gets 403
+// "forbidden".
+func RequireAdminRole(c echo.Context, db *sql.DB) error {
 	info := apikit.GetAuthInfo(c)
 	if info == nil {
 		return apikit.WriteAPIError(c, http.StatusUnauthorized, "unauthorized")

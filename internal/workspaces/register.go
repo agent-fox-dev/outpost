@@ -1,0 +1,510 @@
+package workspaces
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v4"
+	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/team"
+)
+
+// The refusals of a registration, checked in this order.
+const (
+	MsgBadName            = "name must match ^[a-z0-9][a-z0-9-]{0,62}$"
+	MsgBadHub             = "hub must be parley, github or git"
+	MsgRepoRequired       = "repo is required"
+	MsgBranchRequired     = "default_branch is required"
+	MsgHealthRequired     = "health_command is required"
+	MsgBadHealthTimeout   = "health_timeout_s must be 1 to 3600"
+	MsgImageRequired      = "image is required"
+	MsgHubURLRequired     = "hub_url is required for parley"
+	MsgHubURLApplies      = "hub_url applies to parley and github"
+	MsgBadHubURL          = "hub_url must be an http or https URL"
+	MsgBadCredential      = "credential must be a string"
+	MsgCredentialUserOnly = "credential_user applies to git"
+	MsgBadCredentialUser  = "credential_user must be a non-empty string"
+	MsgBadProtected       = "protected must be a list of rules"
+	MsgAdoptPolicyOnly    = "adopt_policy applies to parley"
+	MsgAcceptWeakOnly     = "accept_weak_policy applies to github"
+	MsgBadModels          = "models must map planner, implementer or reviewer to {model, provider}"
+)
+
+// The refusals of a protected rule, in a registration prefixed
+// "protected[<i>]: ".
+const (
+	MsgApproverOrBlock   = "give either approver or block"
+	MsgApproverNotMember = "approver must be a member"
+	MsgGlobRequired      = "glob is required"
+	MsgBadBlock          = "block must be true or false"
+	MsgBadApprover       = "approver must be a member's id"
+)
+
+// msgCredentialRequired is the refusal of a registration on a hub that
+// needs a credential without one.
+func msgCredentialRequired(kind string) string { return "credential is required for " + kind }
+
+// msgBadGlob is the refusal of a glob that is not a valid pattern.
+func msgBadGlob(glob string) string { return "glob " + glob + " is not a valid pattern" }
+
+// msgExists is the refusal of a registration whose name is taken.
+func msgExists(name string) string { return "workspace " + name + " exists" }
+
+// msgBadFlag is the refusal of a flag that is not a boolean.
+func msgBadFlag(key string) string { return key + " must be true or false" }
+
+// DefaultHealthTimeoutS is the health timeout of a registration that gives
+// none.
+const DefaultHealthTimeoutS = 600
+
+const maxHealthTimeoutS = 3600
+
+// DefaultCredentialUser is the user name of a plain Git credential when the
+// registration names none.
+const DefaultCredentialUser = "git"
+
+// The roles a workspace's models are given for.
+var roles = []string{"planner", "implementer", "reviewer"}
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+var hubKinds = []string{hub.KindParley, hub.KindGitHub, hub.KindGit}
+
+// ProtectRule is a path rule asked for: a glob that waits for the approval
+// of the member ApproverID, or that is blocked.
+type ProtectRule struct {
+	Glob       string
+	ApproverID string
+	Block      bool
+}
+
+// registration is a registration's body, once checked.
+type registration struct {
+	name, kind, repo, hubURL, credentialUser string
+	defaultBranch, healthCommand, image      string
+	healthTimeoutS                           int
+	credential                               []byte
+	protected                                []ProtectRule
+	adoptPolicy, acceptWeak                  bool
+	models                                   map[string]Model
+}
+
+// text reads the string field key: absent or null is "", and ok is false
+// only for a value that is not a string.
+func text(fields map[string]json.RawMessage, key string) (v string, present, ok bool) {
+	raw, found := fields[key]
+	if !found || string(raw) == "null" {
+		return "", false, true
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", true, false
+	}
+	return v, true, true
+}
+
+// flag reads the boolean field key: absent or null is false, and ok is
+// false only for a value that is not a boolean.
+func flag(fields map[string]json.RawMessage, key string) (v, ok bool) {
+	raw, found := fields[key]
+	if !found || string(raw) == "null" {
+		return false, true
+	}
+	return v, json.Unmarshal(raw, &v) == nil
+}
+
+func bad(message string) error { return echo.NewHTTPError(http.StatusBadRequest, message) }
+
+// readRegistration reads the body and checks its fields in order,
+// answering 400 on the first that fails. It calls neither a hub nor the
+// engine.
+func (h *Handlers) readRegistration(c echo.Context) (*registration, error) {
+	fields, err := team.ReadObject(c)
+	if err != nil {
+		return nil, err
+	}
+	r := &registration{}
+	var ok bool
+	if r.name, _, ok = text(fields, "name"); !ok || !namePattern.MatchString(r.name) {
+		return nil, bad(MsgBadName)
+	}
+	if r.kind, _, ok = text(fields, "hub"); !ok || !slices.Contains(hubKinds, r.kind) {
+		return nil, bad(MsgBadHub)
+	}
+	for _, f := range []struct {
+		key string
+		dst *string
+		msg string
+	}{
+		{"repo", &r.repo, MsgRepoRequired},
+		{"default_branch", &r.defaultBranch, MsgBranchRequired},
+		{"health_command", &r.healthCommand, MsgHealthRequired},
+	} {
+		if *f.dst, _, ok = text(fields, f.key); !ok || strings.TrimSpace(*f.dst) == "" {
+			return nil, bad(f.msg)
+		}
+	}
+	r.healthTimeoutS = DefaultHealthTimeoutS
+	if raw, found := fields["health_timeout_s"]; found && string(raw) != "null" {
+		if json.Unmarshal(raw, &r.healthTimeoutS) != nil || r.healthTimeoutS < 1 || r.healthTimeoutS > maxHealthTimeoutS {
+			return nil, bad(MsgBadHealthTimeout)
+		}
+	}
+	if r.image, _, ok = text(fields, "image"); !ok || strings.TrimSpace(r.image) == "" {
+		return nil, bad(MsgImageRequired)
+	}
+	if err := r.readHubURL(fields); err != nil {
+		return nil, err
+	}
+	if err := r.readCredential(fields); err != nil {
+		return nil, err
+	}
+	if err := h.readProtected(c.Request().Context(), fields, r); err != nil {
+		return nil, err
+	}
+	if r.adoptPolicy, ok = flag(fields, "adopt_policy"); !ok {
+		return nil, bad(msgBadFlag("adopt_policy"))
+	} else if r.adoptPolicy && r.kind != hub.KindParley {
+		return nil, bad(MsgAdoptPolicyOnly)
+	}
+	if r.acceptWeak, ok = flag(fields, "accept_weak_policy"); !ok {
+		return nil, bad(msgBadFlag("accept_weak_policy"))
+	} else if r.acceptWeak && r.kind != hub.KindGitHub {
+		return nil, bad(MsgAcceptWeakOnly)
+	}
+	if r.models, err = readModels(fields["models"]); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// readHubURL reads hub_url: required for Parley, GitHub's API base URL by
+// default for GitHub, refused for plain Git.
+func (r *registration) readHubURL(fields map[string]json.RawMessage) error {
+	v, present, ok := text(fields, "hub_url")
+	switch r.kind {
+	case hub.KindGit:
+		if present && (!ok || v != "") {
+			return bad(MsgHubURLApplies)
+		}
+		return nil
+	case hub.KindParley:
+		if !ok || v == "" {
+			return bad(MsgHubURLRequired)
+		}
+	case hub.KindGitHub:
+		if !ok {
+			return bad(MsgBadHubURL)
+		}
+		if v == "" {
+			v = hub.DefaultGitHubURL
+		}
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return bad(MsgBadHubURL)
+	}
+	r.hubURL = v
+	return nil
+}
+
+// readCredential reads the credential, required on Parley and GitHub, and
+// credential_user, which only plain Git takes.
+func (r *registration) readCredential(fields map[string]json.RawMessage) error {
+	v, _, ok := text(fields, "credential")
+	if r.kind != hub.KindGit && (!ok || v == "") {
+		return bad(msgCredentialRequired(r.kind))
+	}
+	if !ok {
+		return bad(MsgBadCredential)
+	}
+	if v != "" {
+		r.credential = []byte(v)
+	}
+	user, present, ok := text(fields, "credential_user")
+	if present && r.kind != hub.KindGit {
+		return bad(MsgCredentialUserOnly)
+	}
+	if r.kind == hub.KindGit {
+		if present && (!ok || user == "") {
+			return bad(MsgBadCredentialUser)
+		}
+		if user == "" {
+			user = DefaultCredentialUser
+		}
+		r.credentialUser = user
+	}
+	return nil
+}
+
+// readProtected reads the protected rules, answering the first that fails
+// prefixed "protected[<i>]: ".
+func (h *Handlers) readProtected(ctx context.Context, fields map[string]json.RawMessage, r *registration) error {
+	raw, found := fields["protected"]
+	if !found || string(raw) == "null" {
+		return nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return bad(MsgBadProtected)
+	}
+	for i, item := range items {
+		var rule map[string]json.RawMessage
+		if json.Unmarshal(item, &rule) != nil || rule == nil {
+			return bad(fmt.Sprintf("protected[%d]: %s", i, team.MsgBadBody))
+		}
+		p, err := h.readProtectRule(ctx, rule)
+		if err != nil {
+			var he *echo.HTTPError
+			if errors.As(err, &he) {
+				return echo.NewHTTPError(he.Code, fmt.Sprintf("protected[%d]: %v", i, he.Message))
+			}
+			return err
+		}
+		r.protected = append(r.protected, p)
+	}
+	return nil
+}
+
+// readProtectRule checks a protected rule: exactly one of approver and
+// block, the approver a member of the team, then the glob, present and a
+// valid pattern. A refusal is a 400 *echo.HTTPError.
+func (h *Handlers) readProtectRule(ctx context.Context, fields map[string]json.RawMessage) (ProtectRule, error) {
+	var p ProtectRule
+	approver, _, ok := text(fields, "approver")
+	if !ok {
+		return p, bad(MsgBadApprover)
+	}
+	block, ok := flag(fields, "block")
+	if !ok {
+		return p, bad(MsgBadBlock)
+	}
+	if (approver == "") == !block {
+		return p, bad(MsgApproverOrBlock)
+	}
+	if approver != "" {
+		member, err := team.IsMember(ctx, h.DB.SqlDB, h.TeamID, approver)
+		if err != nil {
+			return p, err
+		}
+		if !member {
+			return p, bad(MsgApproverNotMember)
+		}
+	}
+	glob, _, ok := text(fields, "glob")
+	if !ok || glob == "" {
+		return p, bad(MsgGlobRequired)
+	}
+	if !validPattern(glob) {
+		return p, bad(msgBadGlob(glob))
+	}
+	return ProtectRule{Glob: glob, ApproverID: approver, Block: block}, nil
+}
+
+// validPattern reports whether glob is a valid pattern of
+// github.com/bmatcuk/doublestar/v4 with '/' as the separator: every
+// character class and alternation closed, no escape at its end.
+func validPattern(glob string) bool {
+	depth := 0
+	for i := 0; i < len(glob); i++ {
+		switch glob[i] {
+		case '\\':
+			if i++; i >= len(glob) {
+				return false
+			}
+		case '[':
+			i++
+			if i < len(glob) && (glob[i] == '^' || glob[i] == '!') {
+				i++
+			}
+			if i < len(glob) && glob[i] == ']' {
+				i++
+			}
+			closed := false
+			for ; i < len(glob); i++ {
+				if glob[i] == '\\' {
+					i++
+				} else if glob[i] == ']' {
+					closed = true
+					break
+				}
+			}
+			if !closed {
+				return false
+			}
+		case '{':
+			depth++
+		case '}':
+			if depth == 0 {
+				return false
+			}
+			depth--
+		}
+	}
+	return depth == 0
+}
+
+// readModels reads a models object: each of the roles to {model of 1 to
+// 128 characters, provider of 1 to 64 characters or absent}; a role set to
+// null is left out.
+func readModels(raw json.RawMessage) (map[string]Model, error) {
+	models := map[string]Model{}
+	if raw == nil || string(raw) == "null" {
+		return models, nil
+	}
+	var byRole map[string]json.RawMessage
+	if json.Unmarshal(raw, &byRole) != nil || byRole == nil {
+		return nil, bad(MsgBadModels)
+	}
+	for role, m := range byRole {
+		if !slices.Contains(roles, role) {
+			return nil, bad(MsgBadModels)
+		}
+		if string(m) == "null" {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(m, &fields) != nil || fields == nil {
+			return nil, bad(MsgBadModels)
+		}
+		model, _, ok := text(fields, "model")
+		if n := utf8.RuneCountInString(model); !ok || n < 1 || n > 128 {
+			return nil, bad("models." + role + ".model must be 1 to 128 characters")
+		}
+		provider, present, ok := text(fields, "provider")
+		if n := utf8.RuneCountInString(provider); present && (!ok || n < 1 || n > 64) {
+			return nil, bad("models." + role + ".provider must be 1 to 64 characters")
+		}
+		models[role] = Model{Model: model, Provider: provider}
+	}
+	return models, nil
+}
+
+// register serves POST /workspaces: it checks the body, refuses a name
+// that is taken, runs the four checks, and only when they pass stores the
+// workspace with its credential sealed and answers it.
+func (h *Handlers) register(c echo.Context) error {
+	ctx := c.Request().Context()
+	r, err := h.readRegistration(c)
+	if err != nil {
+		return err
+	}
+	var taken bool
+	if err := h.DB.SqlDB.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM outpost_workspaces WHERE name = ?)`, r.name).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return echo.NewHTTPError(http.StatusConflict, msgExists(r.name))
+	}
+	hb, err := h.openHub(hub.Spec{
+		Kind: r.kind, Repo: r.repo, HubURL: r.hubURL, Credential: r.credential,
+		CredentialUser: r.credentialUser, DefaultBranch: r.defaultBranch,
+	})
+	if err != nil {
+		return bad(err.Error())
+	}
+
+	eng := h.Engine
+	if eng == nil {
+		eng = engine.Unavailable
+	}
+	items, err := runChecks(ctx, eng, target{
+		hub: hb, kind: r.kind, defaultBranch: r.defaultBranch, image: r.image,
+		healthCommand: r.healthCommand, healthTimeout: time.Duration(r.healthTimeoutS) * time.Second,
+		adoptPolicy: r.adoptPolicy, acceptWeak: r.acceptWeak,
+	})
+	if err != nil {
+		return answerCheck(err)
+	}
+
+	var sealed []byte
+	if len(r.credential) > 0 {
+		if sealed, err = h.Vault.Seal(r.credential); err != nil {
+			return err
+		}
+	}
+	models, err := json.Marshal(r.models)
+	if err != nil {
+		return err
+	}
+	var createdBy any
+	if info := apikit.GetAuthInfo(c); info != nil && info.CredentialType != "admin_token" {
+		createdBy = info.UserID
+	}
+	id := uuid.NewString()
+	err = h.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch,
+			   health_command, health_timeout_s, image, credential, items_allowed, items_reason, weak_policy,
+			   state, state_reason, models, paused, created_at, created_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?)
+			 ON CONFLICT (name) DO NOTHING`,
+			id, r.name, r.kind, r.repo, r.hubURL, r.credentialUser, r.defaultBranch,
+			r.healthCommand, r.healthTimeoutS, r.image, sealed, items.allowed, items.reason, items.weakPolicy,
+			StateGreen, string(models), time.Now().UTC().Format(audit.TimeLayout), createdBy,
+		)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return echo.NewHTTPError(http.StatusConflict, msgExists(r.name))
+		}
+		if items.weakPolicy {
+			return audit.Record(ctx, tx, audit.Entry{
+				Actor:       audit.ActorFrom(c),
+				Action:      audit.ActionWorkspaceAcceptWeakPolicy,
+				SubjectKind: audit.SubjectWorkspace,
+				SubjectID:   id,
+				Details:     map[string]any{"name": r.name},
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	w, err := find(ctx, h.DB.SqlDB, id)
+	if err != nil {
+		return err
+	}
+	v, err := h.view(w)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusCreated, v)
+}
+
+// answerCheck answers the error of the checks: a failed check 400 with its
+// message, a hub or the engine that does not answer 503 with its message
+// ("hub <name> unreachable: <reason>", "container engine unreachable:
+// <reason>").
+func answerCheck(err error) error {
+	var ce *CheckError
+	switch {
+	case errors.As(err, &ce):
+		return bad(ce.Error())
+	case errors.Is(err, hub.ErrUnreachable), errors.Is(err, engine.ErrUnreachable):
+		return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+	}
+	return err
+}

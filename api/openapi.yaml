@@ -5,8 +5,8 @@ info:
   description: |
     The HTTP API of an Outpost server: apikit's sign-in, user, key, token and
     organization endpoints, and Outpost's team, invite, member, team key,
-    team secret and personal (agent account, secret, session preview)
-    endpoints.
+    team secret, workspace and personal (agent account, secret, session
+    preview) endpoints.
     Every operation needs a bearer credential (the bootstrap admin token, an
     API key or a personal access token) unless it says `security: []`.
     Errors use one envelope: {"error": {"code": <status>, "message": <text>}}.
@@ -338,7 +338,7 @@ paths:
           description: Only entries of this action.
           schema:
             type: string
-            enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete]
+            enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete, workspace.accept_weak_policy]
         - name: actor
           in: query
           description: Only entries whose actor has this user id.
@@ -369,6 +369,93 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+
+  /workspaces:
+    post:
+      operationId: registerWorkspace
+      summary: Register a repository on its hub as a workspace, once it passes the four checks
+      description: |
+        Admins only; a personal access token needs `workspaces:admin`. The
+        body's fields are checked in order (a JSON object, name, hub, repo,
+        default_branch, health_command, health_timeout_s, image, hub_url,
+        credential, credential_user, protected, adopt_policy,
+        accept_weak_policy, models) and the first that fails is answered
+        400, then a name already registered 409 "workspace <name> exists",
+        all before the hub or the container engine is called. Then the
+        checks run in order and the first that fails answers 400 "check
+        <name> failed: <reason>": `reachable` (the credential reads the
+        repository), `default_branch` (the branch exists and follows origin),
+        `health` (the health command, run with `sh -c` in a container from
+        the image on a fresh clone of the default branch, without the
+        credential, exits 0 within health_timeout_s) and `policy` (on
+        Parley the policy's default and every rule that does not block
+        require outpost-gate, outpost-review and outpost-release, which
+        `adopt_policy` writes there first; on GitHub a branch protection
+        lacking them stores the workspace for tasks only, unless
+        `accept_weak_policy`, which is audited; plain Git's policy is
+        Outpost's own). A hub that does not answer within 10 seconds answers
+        503 "hub <name> unreachable: <reason>", a container engine that does
+        not answer 503 "container engine unreachable: <reason>"; nothing is
+        stored then, nor when a check fails. The credential is stored
+        encrypted and never shown.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterWorkspaceRequest"
+      responses:
+        "201":
+          description: The workspace, without its credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listWorkspaces
+      summary: The workspaces, ordered by name, without their credentials
+      description: Open to members; a personal access token needs `team:read`. The hubs are not called.
+      responses:
+        "200":
+          description: The workspaces
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Workspace"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /workspaces/{ref}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceRef"
+    get:
+      operationId: getWorkspace
+      summary: A workspace, without its credential
+      description: |
+        Open to members; a personal access token needs `team:read`. A
+        reference that names no workspace, by id or by name, answers 404
+        "workspace not found". The hub is not called.
+      responses:
+        "200":
+          description: The workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /me/accounts:
     post:
@@ -1063,6 +1150,12 @@ components:
       in: path
       required: true
       schema: { type: string, pattern: "^[A-Z_][A-Z0-9_]{0,63}$" }
+    WorkspaceRef:
+      name: ref
+      in: path
+      required: true
+      description: A workspace's id, else its name.
+      schema: { type: string }
 
   requestBodies:
     Permissions:
@@ -1424,16 +1517,16 @@ components:
             id: { type: string, description: "The member's user id; empty for the admin token." }
         action:
           type: string
-          enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete]
+          enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete, workspace.accept_weak_policy]
         subject:
           type: object
           required: [kind, id]
           description: |
             An invite by its id, a member by their user id, a team key by its
             id, a member's secret as "<owner id>:<name>", a team secret by its
-            name.
+            name, a workspace by its id.
           properties:
-            kind: { type: string, enum: [invite, member, team_key, member_secret, team_secret] }
+            kind: { type: string, enum: [invite, member, team_key, member_secret, team_secret, workspace] }
             id: { type: string }
         details:
           type: object
@@ -1441,7 +1534,8 @@ components:
             What else the change says, never a secret or credential value:
             {from, to} in team roles for member.role, {role, expires_at} for
             invite.create, {role} for invite.revoke and invite.accept,
-            {agent, name} for team_key.add, else empty.
+            {agent, name} for team_key.add, {name} for
+            workspace.accept_weak_policy, else empty.
           additionalProperties: true
 
     SessionPreview:
@@ -1460,4 +1554,136 @@ components:
         secrets:
           type: array
           description: The names of the secrets the session would receive.
+          items: { type: string }
+
+    Model:
+      type: object
+      required: [model]
+      properties:
+        model: { type: string, minLength: 1, maxLength: 128 }
+        provider: { type: string, minLength: 1, maxLength: 64 }
+
+    Models:
+      type: object
+      description: The model of each role a workspace's sessions run; a role left out uses the default.
+      properties:
+        planner: { $ref: "#/components/schemas/Model" }
+        implementer: { $ref: "#/components/schemas/Model" }
+        reviewer: { $ref: "#/components/schemas/Model" }
+      additionalProperties: false
+
+    ProtectRule:
+      type: object
+      required: [glob]
+      description: |
+        A path rule: a glob (`**` matches across directories) and either
+        an approver, a member's id, or block true. Its refusals are 400
+        "give either approver or block", "approver must be a member", "glob
+        is required" or "glob <glob> is not a valid pattern", prefixed
+        "protected[<i>]: " in a registration.
+      properties:
+        glob: { type: string }
+        approver: { type: string }
+        block: { type: boolean }
+
+    RegisterWorkspaceRequest:
+      type: object
+      required: [name, hub, repo, default_branch, health_command, image]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+        hub: { type: string, enum: [parley, github, git] }
+        repo:
+          type: string
+          description: A Parley workspace slug, a GitHub owner/name, or a Git clone URL.
+        hub_url:
+          type: string
+          description: |
+            Parley's base URL, required for parley; GitHub's API base URL,
+            https://api.github.com when left out; refused for git with 400
+            "hub_url applies to parley and github".
+        default_branch: { type: string }
+        health_command: { type: string, description: "Run with sh -c on a clone of the default branch." }
+        health_timeout_s: { type: integer, minimum: 1, maximum: 3600, default: 600 }
+        image: { type: string, description: "An OCI image holding git and sh." }
+        credential:
+          type: string
+          description: The hub's token, required for parley and github, optional for git; never shown again.
+        credential_user:
+          type: string
+          default: git
+          description: The user name of a Git credential sent as HTTP Basic; refused for parley and github.
+        protected:
+          type: array
+          items: { $ref: "#/components/schemas/ProtectRule" }
+        adopt_policy:
+          type: boolean
+          description: Parley only; writes Outpost's checks into the policy's default and every rule that does not block.
+        accept_weak_policy:
+          type: boolean
+          description: GitHub only; allows work items although branch protection lacks Outpost's checks, and is audited.
+        models: { $ref: "#/components/schemas/Models" }
+
+    Capability:
+      type: object
+      required: [available, reason]
+      properties:
+        available: { type: boolean }
+        reason: { type: string, description: "Why it is unavailable; empty when available." }
+
+    ProtectedPath:
+      type: object
+      required: [id, glob, approver_id, block, origin]
+      properties:
+        id: { type: string }
+        glob: { type: string }
+        approver_id: { type: [string, "null"] }
+        block: { type: boolean }
+        origin: { type: string, enum: [outpost, hub] }
+        rule: { type: string, description: "The hub rule's name, for a path of the hub's own policy." }
+
+    Workspace:
+      type: object
+      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, warnings]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        hub: { type: string, enum: [parley, github, git] }
+        repo: { type: string }
+        hub_url: { type: string, description: "Empty for git." }
+        default_branch: { type: string }
+        health_command: { type: string }
+        health_timeout_s: { type: integer }
+        image: { type: string }
+        state: { type: string, enum: [green, red, held] }
+        state_reason: { type: string }
+        guarantee:
+          type: string
+          enum: ["nobody can bypass the policy", "people with admin rights can bypass it", "anyone with push rights can bypass it"]
+          description: Who can land a change without Outpost's checks on the hub (parley, github, git in that order).
+        items_allowed: { type: boolean }
+        items_reason:
+          type: string
+          description: |
+            Empty when work items are allowed, else why not ("branch
+            protection does not require Outpost's checks"); "an Admin
+            accepted the weak policy" when weak_policy.
+        weak_policy: { type: boolean }
+        required_checks:
+          type: array
+          description: The checks the hub's policy must require; empty for git.
+          items: { type: string }
+        capabilities:
+          type: object
+          required: [issues, ci, forks]
+          properties:
+            issues: { $ref: "#/components/schemas/Capability" }
+            ci: { $ref: "#/components/schemas/Capability" }
+            forks: { $ref: "#/components/schemas/Capability" }
+        protected_paths:
+          type: array
+          items: { $ref: "#/components/schemas/ProtectedPath" }
+        models: { $ref: "#/components/schemas/Models" }
+        paused: { type: boolean }
+        warnings:
+          type: array
           items: { type: string }

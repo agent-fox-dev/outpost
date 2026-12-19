@@ -373,6 +373,12 @@ func seedSealedRow(t *testing.T, d installDirs, table string) {
 	case "outpost_agent_accounts":
 		_, err = db.Exec(`INSERT INTO outpost_agent_accounts (id, owner_id, agent, kind, name, sealed, created_at, created_by)
 			VALUES ('0d6a3f1e-5b7c-4d2e-8f90-a1b2c3d4e5f6', '', 'codex', 'api_key', 'ci', ?, ?, NULL)`, sealed, at)
+	case "outpost_workspaces":
+		_, err = db.Exec(`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch,
+			  health_command, health_timeout_s, image, credential, items_allowed, items_reason, weak_policy,
+			  state, state_reason, models, paused, created_at, created_by)
+			VALUES ('3c1e2d4f-6a7b-4c8d-9e0f-a1b2c3d4e5f7', 'web', 'parley', 'web', 'http://parley.test', '', 'main',
+			  'true', 600, 'img', ?, 1, '', 0, 'green', '', '{}', 0, ?, NULL)`, sealed, at)
 	default:
 		t.Fatalf("no seed for table %q", table)
 	}
@@ -471,6 +477,8 @@ func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
 			cases = append(cases, tc{seed, st})
 		}
 	}
+	// A workspace's hub credential is sealed with the same key.
+	cases = append(cases, tc{"outpost_workspaces", deleted})
 	cases = append(cases, tc{"", short}, tc{"", long})
 
 	for _, c := range cases {

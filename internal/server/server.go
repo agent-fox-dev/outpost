@@ -17,10 +17,12 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
+	"github.com/agent-fox-dev/outpost/internal/workspaces"
 )
 
 // MountPoint is where the API is served, whatever config.toml says: apikit's
@@ -188,15 +190,20 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	memberSecrets.Register(meGroup, teamGroup)
 	teamGroup.GET("/audit", team.AdminOnly(db.SqlDB, audit.ReadHandler(db.SqlDB)))
 
+	eng := opts.Engine
+	if eng == nil {
+		eng = engine.Unavailable
+	}
+	// The workspace endpoints sit behind membership; their writes need
+	// workspaces:admin and the Admin role.
+	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
+	ws.Register(api.APIGroup())
+
 	// The pruner starts last, once nothing can fail: Shutdown, or the end of
 	// Start, stops it.
 	pruneEvery := opts.AuditPruneEvery
 	if pruneEvery <= 0 {
 		pruneEvery = audit.PruneEvery
-	}
-	eng := opts.Engine
-	if eng == nil {
-		eng = engine.Unavailable
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
 	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop}, nil
@@ -216,11 +223,13 @@ func requirePermission(resource, action string) echo.MiddlewareFunc {
 }
 
 // loadVault loads the secret key from apikit's configuration directory,
-// creating it only while no sealed value is stored.
+// creating it only while no sealed value is stored: no agent account or
+// team key, no secret, and no workspace with a credential.
 func loadVault(ctx context.Context, db *apikit.DB) (*vault.Vault, error) {
 	var sealed int
 	if err := db.SqlDB.QueryRowContext(ctx,
-		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)`,
+		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)
+		      + (SELECT COUNT(*) FROM outpost_workspaces WHERE length(credential) > 0)`,
 	).Scan(&sealed); err != nil {
 		return nil, fmt.Errorf("counting the sealed values: %w", err)
 	}
