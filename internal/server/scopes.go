@@ -13,4 +13,5 @@ var Scopes = []apikit.Permission{
 	{Resource: "workspaces", Action: "admin"},
 	{Resource: "team", Action: "admin"},
 	{Resource: "team", Action: "read"},
+	{Resource: "me", Action: "manage"},
 }

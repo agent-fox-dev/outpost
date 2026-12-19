@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/audit"
 )
 
 // The refusals of the invite endpoints.
@@ -136,11 +138,19 @@ func (iv *Invites) create(c echo.Context) error {
 		if err := stillAdmin(c, tx, iv.TeamID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO outpost_invites (id, role, token_hash, expires_at, created_by) VALUES (?, ?, ?, ?, ?)`,
 			inv.ID, inv.Role, hashToken(token), inv.ExpiresAt, createdBy,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor:       audit.ActorFrom(c),
+			Action:      audit.ActionInviteCreate,
+			SubjectKind: audit.SubjectInvite,
+			SubjectID:   inv.ID,
+			Details:     map[string]any{"role": inv.Role, "expires_at": inv.ExpiresAt},
+		})
 	})
 	if err != nil {
 		return answerRefusal(c, err)
@@ -246,7 +256,13 @@ func (iv *Invites) revoke(c echo.Context) error {
 		if n, _ := res.RowsAffected(); n != 1 {
 			return &refusal{http.StatusConflict, MsgInviteNotPending}
 		}
-		return nil
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor:       audit.ActorFrom(c),
+			Action:      audit.ActionInviteRevoke,
+			SubjectKind: audit.SubjectInvite,
+			SubjectID:   inv.id,
+			Details:     map[string]any{"role": inv.role},
+		})
 	})
 	if err != nil {
 		return answerRefusal(c, err)
@@ -326,6 +342,15 @@ func (iv *Invites) accept(c echo.Context) error {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE users SET role = ?, updated_at = ? WHERE id = ?`, apikitRole, now, info.UserID,
 		); err != nil {
+			return err
+		}
+		if err := audit.Record(ctx, tx, audit.Entry{
+			Actor:       audit.ActorFrom(c),
+			Action:      audit.ActionInviteAccept,
+			SubjectKind: audit.SubjectInvite,
+			SubjectID:   inv.id,
+			Details:     map[string]any{"role": inv.role},
+		}); err != nil {
 			return err
 		}
 		answer.Role = inv.role

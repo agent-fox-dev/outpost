@@ -10,6 +10,8 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/audit"
 )
 
 // MsgNotMember is the refusal of a team endpoint to a signed-in user who is
@@ -225,10 +227,19 @@ func (ms *Members) setRole(c echo.Context) error {
 			return &refusal{http.StatusNotFound, MsgMemberNotFound}
 		}
 		now := apikit.NowUTC()
+		// changed is whether the role changed; a role set to what it was
+		// changes nothing and is not recorded.
+		var changed bool
 		if *req.Role == "admin" {
-			if _, err := tx.ExecContext(ctx, `UPDATE users SET role = 'admin', updated_at = ? WHERE id = ? AND role <> 'admin'`, now, id); err != nil {
+			res, err := tx.ExecContext(ctx, `UPDATE users SET role = 'admin', updated_at = ? WHERE id = ? AND role <> 'admin'`, now, id)
+			if err != nil {
 				return err
 			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			changed = n == 1
 		} else {
 			// The guard is the first write: it demotes an Admin only while
 			// another Admin remains in the team.
@@ -248,6 +259,23 @@ func (ms *Members) setRole(c echo.Context) error {
 				if role == "admin" {
 					return &refusal{http.StatusConflict, MsgLastAdmin}
 				}
+			} else {
+				changed = n == 1
+			}
+		}
+		if changed {
+			from := "member"
+			if *req.Role == "member" {
+				from = "admin"
+			}
+			if err := audit.Record(ctx, tx, audit.Entry{
+				Actor:       audit.ActorFrom(c),
+				Action:      audit.ActionMemberRole,
+				SubjectKind: audit.SubjectMember,
+				SubjectID:   id,
+				Details:     map[string]any{"from": from, "to": *req.Role},
+			}); err != nil {
+				return err
 			}
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT id, username, email, role FROM users WHERE id = ?`, id).
@@ -301,7 +329,12 @@ func (ms *Members) remove(c echo.Context) error {
 				return err
 			}
 		}
-		return nil
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor:       audit.ActorFrom(c),
+			Action:      audit.ActionMemberRemove,
+			SubjectKind: audit.SubjectMember,
+			SubjectID:   id,
+		})
 	})
 	if err != nil {
 		return answerRefusal(c, err)

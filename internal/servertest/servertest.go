@@ -7,6 +7,7 @@ package servertest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
+	"github.com/agent-fox-dev/outpost/internal/vault"
 )
 
 // AdminEmail is the bootstrap admin email every test server starts with.
@@ -62,9 +64,12 @@ type Server struct {
 }
 
 type config struct {
-	extraTOML string
-	recorder  bool
-	logLevel  string
+	extraTOML       string
+	recorder        bool
+	logLevel        string
+	configDir       string
+	dataDir         string
+	auditPruneEvery time.Duration
 }
 
 // Option configures New.
@@ -83,11 +88,12 @@ func WithLogLevel(level string) Option {
 	return func(c *config) { c.logLevel = level }
 }
 
-// OutpostScopes are the eight scopes Outpost registers for personal access
+// OutpostScopes are the nine scopes Outpost registers for personal access
 // tokens.
 var OutpostScopes = []string{
 	"tasks:read", "tasks:drive", "items:read", "items:write",
 	"decisions:answer", "workspaces:admin", "team:admin", "team:read",
+	"me:manage",
 }
 
 // ScopesBut returns every Outpost scope except the one named.
@@ -99,6 +105,21 @@ func ScopesBut(except string) []string {
 		}
 	}
 	return out
+}
+
+// WithDirs builds the server on the given configuration and data
+// directories instead of new temporary ones; config.toml is written into
+// the configuration directory. When the data directory's database is
+// already bootstrapped, no admin token is printed and AdminToken stays
+// empty.
+func WithDirs(configDir, dataDir string) Option {
+	return func(c *config) { c.configDir, c.dataDir = configDir, dataDir }
+}
+
+// WithAuditPruneEvery sets how often the running server removes audit
+// entries older than a year.
+func WithAuditPruneEvery(d time.Duration) Option {
+	return func(c *config) { c.auditPruneEvery = d }
 }
 
 // WithRecorder records every request and its answer in Server.Recorder.
@@ -117,7 +138,11 @@ func New(t testing.TB, opts ...Option) *Server {
 	}
 	s := &Server{t: t, OAuth: testutil.NewFakeOAuth(t)}
 
-	configDir, dataDir := t.TempDir(), t.TempDir()
+	configDir, dataDir := cfg.configDir, cfg.dataDir
+	if configDir == "" || dataDir == "" {
+		configDir, dataDir = t.TempDir(), t.TempDir()
+	}
+	bootstrapped := isBootstrapped(t, dataDir)
 	t.Setenv("XDG_CONFIG_HOME", configDir)
 	t.Setenv("XDG_DATA_HOME", dataDir)
 	toml := fmt.Sprintf(`[server]
@@ -147,17 +172,18 @@ userinfo_url = %q
 	}
 	var stdout bytes.Buffer
 	srv, err := server.New(context.Background(), server.Options{
-		AdminEmail: AdminEmail,
-		TeamName:   TeamName,
-		Stdout:     &stdout,
-		Pre:        pre,
+		AdminEmail:      AdminEmail,
+		TeamName:        TeamName,
+		Stdout:          &stdout,
+		Pre:             pre,
+		AuditPruneEvery: cfg.auditPruneEvery,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
 	s.srv = srv
 	s.AdminToken = adminTokenPattern.FindString(stdout.String())
-	if s.AdminToken == "" {
+	if s.AdminToken == "" && !bootstrapped {
 		t.Fatalf("the first start printed no admin token: %q", stdout.String())
 	}
 
@@ -185,11 +211,38 @@ userinfo_url = %q
 	return s
 }
 
+// isBootstrapped reports whether the data directory holds a database whose
+// bootstrap has run, so that a start on it prints no admin token.
+func isBootstrapped(t testing.TB, dataDir string) bool {
+	t.Helper()
+	path := filepath.Join(dataDir, "apikit.db")
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var done bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM admin_config WHERE key = 'admin_token_hash')`).Scan(&done); err != nil {
+		return false
+	}
+	return done
+}
+
 // TeamID is the id of the team's organization.
 func (s *Server) TeamID() string { return s.srv.TeamID() }
 
+// AuditPruneEvery is how often the server removes old audit entries.
+func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
+
 // DB is the database the server opened.
 func (s *Server) DB() *apikit.DB { return s.srv.DB() }
+
+// Vault is the server's vault, under the secret key in its configuration
+// directory.
+func (s *Server) Vault() *vault.Vault { return s.srv.Vault() }
 
 // Response is one answer of the server.
 type Response struct {
@@ -221,15 +274,41 @@ func (r *Response) ErrorMessage() string {
 // (none when nil), and returns the answer.
 func (s *Server) Do(t testing.TB, method, path, credential string, body any) *Response {
 	t.Helper()
+	if body == nil {
+		return s.DoRaw(t, method, path, credential, nil)
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.DoRaw(t, method, path, credential, b)
+}
+
+// DoRaw sends a request with the credential (none when empty) and the body
+// bytes as they are, typed as JSON (no body when nil), and returns the
+// answer. It sends bodies that are not JSON, or not a JSON object.
+func (s *Server) DoRaw(t testing.TB, method, path, credential string, body []byte) *Response {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader = bytes.NewReader(b)
+		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, s.URL+path, reader)
+	return s.send(t, method, path, credential, reader)
+}
+
+// DoChunked sends the body bytes like DoRaw, but without a Content-Length:
+// the request's length is unknown until its end, so it goes chunked.
+func (s *Server) DoChunked(t testing.TB, method, path, credential string, body []byte) *Response {
+	t.Helper()
+	// A reader of unknown length hides the body's size from the client.
+	return s.send(t, method, path, credential, io.MultiReader(bytes.NewReader(body)))
+}
+
+// send sends a request with the credential (none when empty) and the body
+// (none when nil), typed as JSON, and returns the answer.
+func (s *Server) send(t testing.TB, method, path, credential string, body io.Reader) *Response {
+	t.Helper()
+	req, err := http.NewRequest(method, s.URL+path, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +471,11 @@ func ClosedPortURL(t testing.TB) string {
 
 // Exchange is one request and its answer, as the recorder saw them.
 type Exchange struct {
-	Method       string
-	Path         string
+	Method string
+	Path   string
+	// Query is the request's raw query string, without the "?"; "" for
+	// none.
+	Query        string
 	RequestBody  []byte
 	Status       int
 	ResponseBody []byte
@@ -412,18 +494,24 @@ func (r *Recorder) Exchanges() []Exchange {
 	return append([]Exchange(nil), r.exchanges...)
 }
 
-// recordedPath is the context key of the path a request arrived with: the
-// server may rewrite the request's path before the answer is recorded.
-const recordedPath = "servertest.path"
+// recordedPath and recordedQuery are the context keys of the path and the
+// raw query a request arrived with: the server may rewrite the request's
+// URL before the answer is recorded.
+const (
+	recordedPath  = "servertest.path"
+	recordedQuery = "servertest.query"
+)
 
 func (r *Recorder) middleware() echo.MiddlewareFunc {
 	dump := middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
 		path, _ := c.Get(recordedPath).(string)
+		query, _ := c.Get(recordedQuery).(string)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.exchanges = append(r.exchanges, Exchange{
 			Method:       c.Request().Method,
 			Path:         path,
+			Query:        query,
 			RequestBody:  reqBody,
 			Status:       c.Response().Status,
 			ResponseBody: resBody,
@@ -432,7 +520,9 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		h := dump(next)
 		return func(c echo.Context) error {
-			c.Set(recordedPath, strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0])
+			path, query, _ := strings.Cut(c.Request().URL.RequestURI(), "?")
+			c.Set(recordedPath, path)
+			c.Set(recordedQuery, query)
 			return h(c)
 		}
 	}

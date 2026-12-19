@@ -16,16 +16,33 @@ import (
 )
 
 // run runs the outpost command tree in-process against the endpoint with the
-// API key, and returns the exit code, stdout and stderr.
+// API key and nothing on standard input, and returns the exit code, stdout
+// and stderr.
 func run(t *testing.T, endpoint, key string, args ...string) (int, string, string) {
+	t.Helper()
+	return runIn(t, endpoint, key, "", args...)
+}
+
+// runIn is run with stdin as the command's standard input.
+func runIn(t *testing.T, endpoint, key, stdin string, args ...string) (int, string, string) {
+	t.Helper()
+	stdout, stderr, err := execute(t, endpoint, key, stdin, args...)
+	return apikit.CLIExitCode(err), stdout, stderr
+}
+
+// execute runs the outpost command tree in-process against the endpoint
+// with the API key and stdin as its standard input, and returns stdout,
+// stderr and the error the command tree returned.
+func execute(t *testing.T, endpoint, key, stdin string, args ...string) (string, string, error) {
 	t.Helper()
 	root := cli.NewRootCommand()
 	var stdout, stderr bytes.Buffer
+	root.SetIn(strings.NewReader(stdin))
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	root.SetArgs(append([]string{"--endpoint-url", endpoint, "--api-key", key}, args...))
 	err := root.ExecuteContext(context.Background())
-	return apikit.CLIExitCode(err), stdout.String(), stderr.String()
+	return stdout.String(), stderr.String(), err
 }
 
 func jsonEqual(a, b []byte) bool {
@@ -41,9 +58,12 @@ func jsonEqual(a, b []byte) bool {
 type fixture struct {
 	args    []string
 	key     string
+	stdin   string // the command's standard input
 	method  string
 	path    string
+	query   string // the raw query string, "" for none
 	body    string // the JSON request body, "" for none
+	hidden  string // a value no output may show
 	names   string // what the plain-text output must name
 	noBody  bool   // the endpoint answers 204
 	created string // set by a command whose answer names what it created
@@ -125,7 +145,7 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
 	// With --json: one request as specified, the answer's body on stdout.
 	fx := setup(t)
 	mark := len(s.Recorder.Exchanges())
-	code, stdout, stderr := run(t, s.URL, fx.key, append(fx.args, "--json")...)
+	code, stdout, stderr := runIn(t, s.URL, fx.key, fx.stdin, append(fx.args, "--json")...)
 	if code != 0 {
 		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
@@ -137,6 +157,10 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
 	if ex.Method != fx.method || ex.Path != fx.path {
 		t.Fatalf("request %s %s, want %s %s", ex.Method, ex.Path, fx.method, fx.path)
 	}
+	if ex.Query != fx.query {
+		t.Fatalf("query string %q, want %q", ex.Query, fx.query)
+	}
+	checkHidden(t, fx.hidden, stdout, stderr)
 	switch {
 	case fx.body == "" && len(bytes.TrimSpace(ex.RequestBody)) != 0:
 		t.Fatalf("request body %s, want none", ex.RequestBody)
@@ -154,10 +178,11 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
 	// Without --json: plain text naming what the command touched.
 	fx = setup(t)
 	mark = len(s.Recorder.Exchanges())
-	code, stdout, stderr = run(t, s.URL, fx.key, fx.args...)
+	code, stdout, stderr = runIn(t, s.URL, fx.key, fx.stdin, fx.args...)
 	if code != 0 {
 		t.Fatalf("plain run: exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
+	checkHidden(t, fx.hidden, stdout, stderr)
 	if json.Valid([]byte(strings.TrimSpace(stdout))) {
 		t.Fatalf("plain output is JSON:\n%s", stdout)
 	}
@@ -174,6 +199,14 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
 	}
 	if names == "" || !strings.Contains(stdout, names) {
 		t.Fatalf("plain output does not name %q:\n%s", names, stdout)
+	}
+}
+
+// checkHidden fails the test when the output shows the hidden value.
+func checkHidden(t *testing.T, hidden, stdout, stderr string) {
+	t.Helper()
+	if hidden != "" && strings.Contains(stdout+stderr, hidden) {
+		t.Fatalf("the output shows the value %q:\nstdout:\n%s\nstderr:\n%s", hidden, stdout, stderr)
 	}
 }
 

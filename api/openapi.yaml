@@ -4,7 +4,9 @@ info:
   version: "1"
   description: |
     The HTTP API of an Outpost server: apikit's sign-in, user, key, token and
-    organization endpoints, and Outpost's team, invite and member endpoints.
+    organization endpoints, and Outpost's team, invite, member, team key,
+    team secret and personal (agent account, secret, session preview)
+    endpoints.
     Every operation needs a bearer credential (the bootstrap admin token, an
     API key or a personal access token) unless it says `security: []`.
     Errors use one envelope: {"error": {"code": <status>, "message": <text>}}.
@@ -204,6 +206,315 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /team/keys:
+    post:
+      operationId: addTeamKey
+      summary: Add a team API key; the credential is never shown again
+      description: |
+        Admins only; a personal access token needs `team:admin`. The kind is
+        `api_key` or left out; `subscription` answers 400 "team keys are API
+        keys; a subscription belongs to its owner". The body's fields are
+        checked in order (a JSON object, agent, kind, name, credential) and
+        the first that fails is named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTeamKeyRequest"
+      responses:
+        "201":
+          description: The team key, without its credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listTeamKeys
+      summary: The team's API keys, oldest first, without their credentials
+      description: Open to members; a personal access token needs `team:read`.
+      responses:
+        "200":
+          description: The team keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /team/keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      operationId: removeTeamKey
+      summary: Remove a team API key
+      description: |
+        Admins only; a personal access token needs `team:admin`. An id that
+        is not a team key, a member's account included, answers 404 "team
+        key not found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /team/secrets:
+    get:
+      operationId: listTeamSecrets
+      summary: The team's secrets by name, without their values
+      description: Admins only; a personal access token needs `team:admin`.
+      responses:
+        "200":
+          description: The team secrets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretList"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /team/secrets/{name}:
+    parameters:
+      - $ref: "#/components/parameters/SecretName"
+    put:
+      operationId: setTeamSecret
+      summary: Set a team secret, replacing a value of that name; the value is never shown again
+      description: |
+        Admins only; a personal access token needs `team:admin`. Every
+        member's session receives the team's secrets, a member's personal
+        secret of the same name winning. The name is checked first (400
+        "name must match ^[A-Z_][A-Z0-9_]{0,63}$"), then the body (400 "body
+        must be a JSON object", then "value must be 1 to 65536 bytes").
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetSecretRequest"
+      responses:
+        "204": { description: Stored }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTeamSecret
+      summary: Delete a team secret
+      description: |
+        Admins only; a personal access token needs `team:admin`. A name the
+        team holds no secret of answers 404 "secret not found".
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /team/audit:
+    get:
+      operationId: readAuditLog
+      summary: The audit log, newest first
+      description: |
+        Admins only; a personal access token needs `team:admin`. Every
+        change to the team's invites, members' roles and membership, team
+        keys and secrets has one entry, written in the change's own
+        transaction; a refused change, or a role set to what it was, has
+        none. Entries are kept for 365 days. An entry's details never hold a
+        secret or credential value. Each filter given narrows the entries;
+        `since` and `until` are inclusive. The answer holds at most `limit`
+        entries; `next_before` is the last entry's id when more remain, to
+        be sent as `before` for the next page, else null.
+      parameters:
+        - name: action
+          in: query
+          description: Only entries of this action.
+          schema:
+            type: string
+            enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete]
+        - name: actor
+          in: query
+          description: Only entries whose actor has this user id.
+          schema: { type: string }
+        - name: since
+          in: query
+          description: Only entries at or after this time (RFC 3339); otherwise 400 "since must be an RFC 3339 time".
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: Only entries at or before this time (RFC 3339); otherwise 400 "until must be an RFC 3339 time".
+          schema: { type: string, format: date-time }
+        - name: before
+          in: query
+          description: Only entries whose id is lower than this one; otherwise 400 "before must be an entry id".
+          schema: { type: integer, minimum: 1 }
+        - name: limit
+          in: query
+          description: At most this many entries, 1 to 500; otherwise 400 "limit must be 1 to 500".
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: The entries, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/accounts:
+    post:
+      operationId: connectAccount
+      summary: Connect one of the caller's agent accounts; the credential is never shown again
+      description: |
+        A member's own credential; the admin token answers 403 "the admin
+        token has no personal accounts or secrets", and a personal access
+        token needs `me:manage`. The body's fields are checked in order (a
+        JSON object, agent, kind, name, credential) and the first that fails
+        is named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConnectAccountRequest"
+      responses:
+        "201":
+          description: The account, without its credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listOwnAccounts
+      summary: The caller's agent accounts, oldest first, without their credentials
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+      responses:
+        "200":
+          description: The caller's accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts]
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/accounts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      operationId: removeOwnAccount
+      summary: Remove one of the caller's agent accounts
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+        An id that is not the caller's own account, a team key's included,
+        answers 404 "account not found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me/secrets:
+    get:
+      operationId: listOwnSecrets
+      summary: The caller's personal secrets by name, without their values
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+      responses:
+        "200":
+          description: The caller's secrets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretList"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/secrets/{name}:
+    parameters:
+      - $ref: "#/components/parameters/SecretName"
+    put:
+      operationId: setOwnSecret
+      summary: Set one of the caller's personal secrets, replacing a value of that name; the value is never shown again
+      description: |
+        A member's own credential; the admin token answers 403 "the admin
+        token has no personal accounts or secrets", and a personal access
+        token needs `me:manage`. The name is checked first (400 "name must
+        match ^[A-Z_][A-Z0-9_]{0,63}$"), then the body (400 "body must be a
+        JSON object", then "value must be 1 to 65536 bytes").
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetSecretRequest"
+      responses:
+        "204": { description: Stored }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteOwnSecret
+      summary: Delete one of the caller's personal secrets
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+        A name the caller holds no secret of, another member's included,
+        answers 404 "secret not found".
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me/session-preview:
+    get:
+      operationId: previewSession
+      summary: The account a session for the agent would run on, and the secrets it would receive
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+        The caller's own account for the agent (a subscription before an API
+        key, within a kind the one connected last), else the team's key for
+        the agent added first. With neither, 409 "connect an account for
+        <agent>". Shows names only, never a credential or a value, and
+        records nothing.
+      parameters:
+        - name: agent
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [claude-code, codex]
+      responses:
+        "200":
+          description: The preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionPreview"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /user:
     get:
       operationId: getOwnProfile
@@ -300,7 +611,8 @@ paths:
         orgs:write, keys:read, keys:manage, tokens:read, tokens:manage,
         tokens:write) and Outpost's (tasks:read, tasks:drive, items:read,
         items:write, decisions:answer, workspaces:admin, team:admin,
-        team:read); any other answers 400 "unknown permission: <scope>".
+        team:read, me:manage); any other answers 400 "unknown permission:
+        <scope>".
       requestBody:
         required: true
         content:
@@ -746,6 +1058,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    SecretName:
+      name: name
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Z_][A-Z0-9_]{0,63}$" }
 
   requestBodies:
     Permissions:
@@ -1026,3 +1343,121 @@ components:
       required: [role]
       properties:
         role: { type: string, enum: [admin, member] }
+
+    Account:
+      type: object
+      description: An agent account or a team key; never its credential.
+      required: [id, agent, kind, name, created_at]
+      properties:
+        id: { type: string }
+        agent: { type: string, enum: [claude-code, codex] }
+        kind: { type: string, enum: [subscription, api_key] }
+        name: { type: string }
+        created_at: { type: string, description: RFC 3339 UTC with milliseconds }
+
+    ConnectAccountRequest:
+      type: object
+      required: [agent, kind, name, credential]
+      properties:
+        agent: { type: string, enum: [claude-code, codex] }
+        kind: { type: string, enum: [subscription, api_key] }
+        name: { type: string, minLength: 1, maxLength: 64, description: 1 to 64 characters (Unicode code points) }
+        credential: { type: string, description: 1 to 16384 bytes }
+
+    AddTeamKeyRequest:
+      type: object
+      required: [agent, name, credential]
+      properties:
+        agent: { type: string, enum: [claude-code, codex] }
+        kind: { type: string, enum: [api_key] }
+        name: { type: string, minLength: 1, maxLength: 64, description: 1 to 64 characters (Unicode code points) }
+        credential: { type: string, description: 1 to 16384 bytes }
+
+    SetSecretRequest:
+      type: object
+      required: [value]
+      properties:
+        value: { type: string, description: 1 to 65536 bytes }
+
+    Secret:
+      type: object
+      description: A secret; never its value.
+      required: [name, updated_at]
+      properties:
+        name: { type: string }
+        updated_at: { type: string, format: date-time, description: RFC 3339 UTC with milliseconds }
+
+    SecretList:
+      type: object
+      required: [secrets]
+      properties:
+        secrets:
+          type: array
+          description: Ordered by name.
+          items:
+            $ref: "#/components/schemas/Secret"
+
+    AuditPage:
+      type: object
+      required: [entries, next_before]
+      properties:
+        entries:
+          type: array
+          description: Newest first.
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        next_before:
+          type: [integer, "null"]
+          description: The last entry's id when more entries remain, else null.
+
+    AuditEntry:
+      type: object
+      required: [id, at, actor, action, subject, details]
+      properties:
+        id: { type: integer }
+        at: { type: string, format: date-time, description: RFC 3339 UTC with milliseconds. }
+        actor:
+          type: object
+          required: [kind, id]
+          properties:
+            kind: { type: string, enum: [member, admin_token] }
+            id: { type: string, description: "The member's user id; empty for the admin token." }
+        action:
+          type: string
+          enum: [invite.create, invite.revoke, invite.accept, member.role, member.remove, team_key.add, team_key.remove, secret.set, secret.delete]
+        subject:
+          type: object
+          required: [kind, id]
+          description: |
+            An invite by its id, a member by their user id, a team key by its
+            id, a member's secret as "<owner id>:<name>", a team secret by its
+            name.
+          properties:
+            kind: { type: string, enum: [invite, member, team_key, member_secret, team_secret] }
+            id: { type: string }
+        details:
+          type: object
+          description: |
+            What else the change says, never a secret or credential value:
+            {from, to} in team roles for member.role, {role, expires_at} for
+            invite.create, {role} for invite.revoke and invite.accept,
+            {agent, name} for team_key.add, else empty.
+          additionalProperties: true
+
+    SessionPreview:
+      type: object
+      required: [account, secrets]
+      properties:
+        account:
+          type: object
+          required: [source, id, agent, kind, name]
+          properties:
+            source: { type: string, enum: [own, team] }
+            id: { type: string }
+            agent: { type: string, enum: [claude-code, codex] }
+            kind: { type: string, enum: [subscription, api_key] }
+            name: { type: string }
+        secrets:
+          type: array
+          description: The names of the secrets the session would receive.
+          items: { type: string }

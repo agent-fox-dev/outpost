@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -88,8 +89,19 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 		id, _ := s.MakeMember(t, "scoped-"+string(rune('a'+n)))
 		return id
 	}
+	newTeamSecret := func(t *testing.T) string {
+		return "/api/v1/team/secrets/" + setSecret(t, s, "/api/v1/team/secrets", adminKey)
+	}
+	secretBody := map[string]any{"value": "scoped-value"}
+	// The personal endpoints' me:manage and the team key writes' team:admin
+	// are asserted with the tests of those endpoints.
 	endpoints := []endpoint{
 		{"list the team", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team" }, nil},
+		{"set a team secret", "team:admin", http.MethodPut, func(*testing.T) string { return "/api/v1/team/secrets/SCOPED" }, secretBody},
+		{"list team secrets", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/secrets" }, nil},
+		{"delete a team secret", "team:admin", http.MethodDelete, newTeamSecret, nil},
+		{"list team keys", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team/keys" }, nil},
+		{"read the audit log", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/audit" }, nil},
 		{"create an invite", "team:admin", http.MethodPost, func(*testing.T) string { return "/api/v1/team/invites" }, map[string]any{}},
 		{"list invites", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/invites" }, nil},
 		{"revoke an invite", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/invites/" + newInvite(t) }, nil},
@@ -101,12 +113,16 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 			path := e.path(t)
 			without := s.CreatePAT(t, adminKey, servertest.ScopesBut(e.scope)...)
 			invites, members := snapshot(t, s)
+			stored := s.StoredState(t)
 			r := s.Do(t, e.method, path, without, e.body)
 			if r.Status != http.StatusForbidden || r.ErrorMessage() != "insufficient permissions" {
 				t.Fatalf("without %s: got %d %q, want 403 insufficient permissions", e.scope, r.Status, r.ErrorMessage())
 			}
 			if i, m := snapshot(t, s); i != invites || m != members {
 				t.Fatal("the refused call changed the invites or the members")
+			}
+			if after := s.StoredState(t); after != stored {
+				t.Fatal("the refused call changed the accounts, the team keys or the secrets")
 			}
 			with := s.CreatePAT(t, adminKey, e.scope)
 			if r := s.Do(t, e.method, path, with, e.body); r.Status < 200 || r.Status >= 300 {
@@ -116,11 +132,30 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 	}
 }
 
+// setSecret sets a secret of a new name at base through the credential and
+// returns the name.
+func setSecret(t *testing.T, s *servertest.Server, base, credential string) string {
+	t.Helper()
+	secretSeq++
+	name := fmt.Sprintf("FIXTURE_%d", secretSeq)
+	s.SetSecret(t, credential, base, name, "fixture-value")
+	return name
+}
+
+var secretSeq int
+
 func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 	s := servertest.New(t)
 	_, adminKey := s.AdminKey(t)
-	targetID, _ := s.MakeMember(t, "target")
+	targetID, targetKey := s.MakeMember(t, "target")
 	pending := s.CreateInvite(t, adminKey, "member")
+	accountID := s.ConnectAccount(t, targetKey, "codex", "api_key", "fixture").ID
+	teamKeyID := s.AddTeamKey(t, adminKey, "codex", "fixture").ID
+	ownSecret := setSecret(t, s, "/api/v1/me/secrets", targetKey)
+	teamSecret := setSecret(t, s, "/api/v1/team/secrets", adminKey)
+	secretBody := map[string]any{"value": "x-value"}
+	accountBody := map[string]any{"agent": "codex", "kind": "api_key", "name": "x", "credential": "sk-x"}
+	keyBody := map[string]any{"agent": "codex", "name": "x", "credential": "sk-x"}
 
 	// A revoked API key: signing in again revokes the earlier key.
 	_, revokedKey := s.SignIn(t, "rev", "rev@example.com")
@@ -158,11 +193,26 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 		{http.MethodPost, "/api/v1/invites/" + pending.Token + "/accept", nil},
 		{http.MethodPatch, "/api/v1/team/members/" + targetID, map[string]any{"role": "admin"}},
 		{http.MethodDelete, "/api/v1/team/members/" + targetID, nil},
+		{http.MethodPost, "/api/v1/me/accounts", accountBody},
+		{http.MethodGet, "/api/v1/me/accounts", nil},
+		{http.MethodDelete, "/api/v1/me/accounts/" + accountID, nil},
+		{http.MethodGet, "/api/v1/me/session-preview?agent=codex", nil},
+		{http.MethodPost, "/api/v1/team/keys", keyBody},
+		{http.MethodGet, "/api/v1/team/keys", nil},
+		{http.MethodDelete, "/api/v1/team/keys/" + teamKeyID, nil},
+		{http.MethodPut, "/api/v1/me/secrets/" + ownSecret, secretBody},
+		{http.MethodGet, "/api/v1/me/secrets", nil},
+		{http.MethodDelete, "/api/v1/me/secrets/" + ownSecret, nil},
+		{http.MethodPut, "/api/v1/team/secrets/" + teamSecret, secretBody},
+		{http.MethodGet, "/api/v1/team/secrets", nil},
+		{http.MethodDelete, "/api/v1/team/secrets/" + teamSecret, nil},
+		{http.MethodGet, "/api/v1/team/audit", nil},
 	}
 	for _, c := range credentials {
 		for _, rt := range routes {
 			t.Run(c.name+" "+rt.method+" "+rt.path, func(t *testing.T) {
 				invites, members := snapshot(t, s)
+				stored := s.StoredState(t)
 				r := s.Do(t, rt.method, rt.path, c.credential, rt.body)
 				var env struct {
 					Error struct {
@@ -175,6 +225,9 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 				}
 				if i, m := snapshot(t, s); i != invites || m != members {
 					t.Fatal("the refused call changed the invites or the members")
+				}
+				if after := s.StoredState(t); after != stored {
+					t.Fatal("the refused call changed the accounts, the team keys or the secrets")
 				}
 			})
 		}

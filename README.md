@@ -3,7 +3,9 @@
 Outpost is a server a team runs for its coding-agent work, and the `outpost`
 command line that talks to it. This first part starts the server, creates the
 team and admits its people: sign-in through an OAuth provider, invites, roles
-and personal access tokens. It is built on
+and personal access tokens. It keeps the agent accounts and secrets a
+member's sessions run with, encrypted, and records who changed the team's
+access and secrets in an audit log. It is built on
 [apikit](https://github.com/txsvc/apikit), which supplies users, API keys,
 tokens and organizations; the team is one apikit organization.
 
@@ -36,6 +38,14 @@ listens on port 8080 on every interface. The database is
 under `/api/v1`, whatever `mount_point` says. Sign-in providers are
 `[[oauth.providers]]` entries (`github`, `google`, or `type = "oidc"`).
 
+The first start also creates the **secret key** `secret.key`: 32 random
+bytes beside `config.toml`, readable by its owner only (mode 0600). Every
+agent credential and secret value is stored encrypted with it (AES-256-GCM).
+Keep it with the database: a start that finds encrypted values but no key
+file exits 1 with `secret key missing: <path>`, and a key file that is not
+32 bytes exits 1 with `secret key <path> is not 32 bytes`, before anything
+listens. The server never rewrites an existing key file.
+
 `GET /healthz` answers while the server runs, `GET /readyz` once its database
 answers, and `GET /api/v1/openapi.yaml` serves the API's OpenAPI 3.1 document
 without a credential.
@@ -48,8 +58,8 @@ podman compose logs outpost      # holds the bootstrap admin token, once
 ```
 
 The image runs `outpost serve` as a non-root user with its configuration in
-`/data/config` and its database in `/data/data`, on the named volume
-`outpost-data`, and publishes port 8080. `podman compose restart`, and
+`/data/config` (with `secret.key`) and its database in `/data/data`, on the
+named volume `outpost-data`, and publishes port 8080. `podman compose restart`, and
 `podman compose down` followed by `up`, keep the team and the token; only
 `podman compose down -v` removes them. `podman compose` runs
 [podman-compose](https://github.com/containers/podman-compose); the image is
@@ -84,9 +94,64 @@ built from `Containerfile`.
   endpoint`.
 - **Scopes.** Personal access tokens can carry Outpost's scopes besides
   apikit's: `tasks:read`, `tasks:drive`, `items:read`, `items:write`,
-  `decisions:answer`, `workspaces:admin`, `team:admin` and `team:read`.
-  `GET /api/v1/team` needs `team:read` of a token; the invite and member
-  management endpoints need `team:admin`.
+  `decisions:answer`, `workspaces:admin`, `team:admin`, `team:read` and
+  `me:manage`. `GET /api/v1/team` and `GET /api/v1/team/keys` need
+  `team:read` of a token; the invite, member, team key, team secret and
+  audit endpoints need `team:admin`; the personal endpoints under
+  `/api/v1/me` need `me:manage`.
+
+## Agent accounts, secrets and the audit log
+
+Every value below (a credential, a secret) is stored encrypted under the
+secret key and no endpoint returns it again.
+
+- **Agent accounts.** A member connects an account with
+  `POST /api/v1/me/accounts` and `{agent, kind, name, credential}`: `agent`
+  is `claude-code` or `codex`, `kind` is `subscription` (the credential a
+  personal subscription's sign-in leaves) or `api_key`, `name` is 1 to 64
+  characters and `credential` 1 to 16384 bytes. The answer is 201
+  `{id, agent, kind, name, created_at}`. `GET /api/v1/me/accounts` lists the
+  caller's own accounts, oldest first; `DELETE /api/v1/me/accounts/{id}`
+  removes one (204), and any other id answers 404 `account not found`.
+- **Team keys.** An Admin adds an API key every member can run on with
+  `POST /api/v1/team/keys` (`{agent, name, credential}`, `kind` `api_key` or
+  left out; `subscription` answers 400 `team keys are API keys; a
+  subscription belongs to its owner`) and removes it with
+  `DELETE /api/v1/team/keys/{id}` (404 `team key not found` for anything but
+  a team key). Every member lists them with `GET /api/v1/team/keys`.
+- **Secrets.** `PUT /api/v1/me/secrets/{name}` with `{value}` sets a
+  member's personal secret, and an Admin sets a team secret with
+  `PUT /api/v1/team/secrets/{name}`; both answer 204 and replace an existing
+  value. A name matches `^[A-Z_][A-Z0-9_]{0,63}$` and a value is 1 to 65536
+  bytes. `GET` on `/api/v1/me/secrets` or `/api/v1/team/secrets` lists
+  `{secrets: [{name, updated_at}]}` by name, never a value; `DELETE` removes
+  one (204, or 404 `secret not found`). Team secrets are the Admins' alone,
+  their list included. A secret applies to every session.
+- **Session preview.** `GET /api/v1/me/session-preview?agent=<agent>`
+  answers what a session of the caller's for that agent would run on and
+  receive, without starting anything: `{account: {source, id, agent, kind,
+  name}, secrets: [names]}`. The account is the caller's own for that agent
+  (`source: own`; a subscription before an API key, the newest first), else
+  the team's oldest key for it (`source: team`); with neither the answer is
+  409 `connect an account for <agent>`. Another member's account is never
+  chosen. The secrets are every team secret and the caller's personal ones,
+  a personal secret winning over a team secret of the same name.
+- **Personal endpoints.** Everything under `/api/v1/me` belongs to a person:
+  the bootstrap admin token gets 403 `the admin token has no personal
+  accounts or secrets`.
+- **Audit log.** Each change to the team's access and secrets records one
+  entry in the same transaction, so a refused change records nothing:
+  `invite.create`, `invite.revoke`, `invite.accept`, `member.role` (with
+  `{from, to}`), `member.remove`, `team_key.add`, `team_key.remove`,
+  `secret.set` and `secret.delete`. An entry is `{id, at, actor: {kind, id},
+  action, subject: {kind, id}, details}`; the actor is a member
+  (`{member, <user id>}`) or the admin token (`{admin_token, ""}`), and no
+  entry holds a value. Admins read it with `GET /api/v1/team/audit`, newest
+  first, filtered by `action`, `actor` (a user id), `since` and `until`
+  (RFC 3339, inclusive), `before` (an entry id) and `limit` (1 to 500,
+  default 100); the answer is `{entries, next_before}`, where `next_before`
+  is the id to pass as `before` for the next page, or null. Entries older
+  than 365 days are removed at start and every 24 hours.
 
 ## The command line
 
@@ -102,7 +167,27 @@ outpost team invites revoke <id>
 outpost invites accept <token>
 outpost team members set-role <id> admin|member
 outpost team members remove <id>
+outpost team keys add --agent claude-code|codex --name <name> [--from-file <file>]
+outpost team keys list
+outpost team keys remove <id>
+outpost team secrets set <NAME> [--from-file <file>]
+outpost team secrets list
+outpost team secrets delete <NAME>
+outpost accounts add --agent claude-code|codex --kind subscription|api_key --name <name> [--from-file <file>]
+outpost accounts list
+outpost accounts remove <id>
+outpost secrets set <NAME> [--from-file <file>]
+outpost secrets list
+outpost secrets delete <NAME>
+outpost session-preview --agent claude-code|codex
+outpost audit [--action A] [--actor <user id>] [--since T] [--until T] [--before <id>] [--limit N]
 ```
+
+A credential or secret value is never an argument: `add` and `set` read it
+from standard input, or from `--from-file`, with one trailing line break
+removed. An empty value exits 2 (`no value on stdin`, `<file>: empty file`)
+and a value given as an argument exits 2 with cobra's argument-count
+message, both before any request.
 
 apikit's `login`, `user`, `keys` and `tokens` commands are there too. Each
 command prints a plain-text summary, or with `--json` the answer's body
