@@ -1,15 +1,15 @@
 {
   "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
-  "spec_id": "16",
-  "spec_name": "web_ui",
+  "spec_id": "18",
+  "spec_name": "web_ui_design_system",
   "schema_version": 3,
   "updated_at": "",
   "activation": {
     "profile": "full",
-    "intent_hash": "76c9e98bb70f97afd477fa069ab3b564737473904c301641f45733f3afaef21d",
+    "intent_hash": "93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d",
     "contract_hash": {
-      "requirements.json": "aa262852e735367ec70c807e79089260bb80be5b56c91acf17b5129054cab4a6",
-      "tasks.json": "8fa25cebffa05bcc5eb537806d20b0774348701a2f50b4161fd26da7865dfcc9"
+      "requirements.json": "d0bd3d5676cbff8ca3d5e4d7b7c13ac9ec42e9359058a798debde21edfd0c156",
+      "tasks.json": "c519d5499fadd2cc2c5deb3194409c5d51e1abbd58a80a07c43f3543ed3bdd68"
     }
   },
   "tasks": [
