@@ -1,0 +1,181 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "09",
+  "spec_name": "permission_modes",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "04",
+      "reason": "uses the workspace's reviewer model and hub host, and adds allowed hosts to workspaces"
+    },
+    {
+      "spec": "05",
+      "reason": "guards claude-code sessions started by the runner"
+    },
+    {
+      "spec": "06",
+      "reason": "authenticates the guard with the session token and the session URL"
+    },
+    {
+      "spec": "08",
+      "reason": "asks the owner through requests"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Store the mode and the workspace's allowed hosts",
+      "criteria": [
+        "REQ-1",
+        "REQ-6.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/guard/mode_test.go and hosts_test.go and confirm they fail",
+        "Add mode (default auto for claude-code, full for codex), turn, turn_mode and proxy_secret to outpost_tasks, and allowed_hosts JSON to outpost_workspaces, in internal/store/schema.go, and the table outpost_task_hosts (task_number, host); the new columns reach an existing database through store.AddColumn steps of store.Migrate, setting mode to auto for existing claude-code tasks and full for codex",
+        "Accept mode on POST /tasks and PATCH /tasks/:n by the owner (a session token answering 403 \"a session cannot change its task's settings\"), validating as REQ-1.2 says; when the runner starts a turn increment turn and record turn_mode, read through guard.TurnOf(ctx, q, n) (turn, mode); add every Options field of this package with its default (GuardBinary, ReviewTimeout, GuardRetryWindow, GuardRetryEvery, GuardPollWait, EgressAddr, EgressDial), used by the later tasks",
+        "Accept allowed_hosts on PATCH /workspaces/:ref (internal/workspaces/settings.go) by an Admin, each a host name (RFC 1123 labels) or *.<host name>, at most 100",
+        "Add the fields to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/guard/mode_test.go",
+        "internal/guard/hosts_test.go",
+        "internal/tasks/tasks.go",
+        "internal/tasks/runner.go",
+        "internal/workspaces/workspaces.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml",
+        "internal/workspaces/settings.go",
+        "internal/guard/turn.go",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Classify tool calls",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/guard/classify_test.go and confirm they fail",
+        "Create internal/guard/classify.go with Classify(call Call, ctx Context{Branch, Repo string, Allowed []string}) Action{Kind none|push|network|write, Summary, Host, Path}, splitting Bash commands into simple commands at ;, &&, ||, | and newlines with mvdan.cc/sh/v3's syntax parser, and applying the rules of the PRD to each; a call matching several rules takes the highest kind (push, then write, then network); summaries are a Bash call's command line cut at 200 characters, \"write <path>\" for Write, Edit, MultiEdit (file_path) and NotebookEdit (notebook_path), \"fetch <url>\" for WebFetch; a push is safe only from origin or no remote, with none of --all, --mirror, --tags, --follow-tags and --delete, and every refspec with a source and the destination refs/heads/<branch>; ssh, scp, rsync and nc take their host from user@host, host:path and host arguments; a command the parser cannot read is classified by the same rules over its words; a git command's subcommand is found after its global options (-C dir, -c k=v, --git-dir, --work-tree, --namespace, -P, --no-pager); any Bash argument holding scheme://host names that host; an editing tool's path starting with ~ is under /outpost/home; writes under /outpost/repo/.claude/ and /outpost/repo/.git/ count as writes outside the repository; `git config` that sets or unsets a value and any git invocation with -c or --config-env are push actions; the wrappers sh, bash and zsh with -c and a literal script are parsed again, env, sudo, nohup, timeout, time and xargs classify the command they run, find's -exec and -execdir classify theirs, and eval or a script that is not a literal is a write (\"a command Outpost cannot read\"); curl and wget take as URLs their arguments that are neither options nor option values, parsed with url.Parse after prefixing http:// when there is no scheme, and every host loses its port and userinfo before MatchHost; Action.GitPush is true when the push comes from a `git push` simple command; /dev/null, /dev/stdout and /dev/stderr are never writes",
+        "Add MatchHost(host string, allowed []string) bool"
+      ],
+      "touches": [
+        "internal/guard/classify.go",
+        "internal/guard/hosts.go",
+        "internal/guard/classify_test.go",
+        "go.mod",
+        "go.sum"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Run the guard on every tool call",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/guard/install_test.go, guardcmd_test.go and guard_test.go and confirm they fail",
+        "Add the table outpost_guard_actions (id, task_number, turn, kind, git_push, consumed, summary, host, call JSON, state held|asked|allowed|refused, by, reason, request_id, created_at, decided_at) to internal/store/schema.go",
+        "Add POST /tasks/:n/guard (only the task's session token, else 403 \"only a session may ask the guard\") classifying the call with the defaults (the hub's host, the session URL's host, api.anthropic.com, api.openai.com), the workspace's and the task's allowed hosts (outpost_task_hosts) and answering {id, kind, state allowed, by mode} in full or {kind none, by rules} for a call that is not risky, else holding it; and GET /tasks/:n/guard/:id?wait=0..60 answering when decided or after wait seconds of real time, wait a decimal number of seconds from 0 to 60; guard.Decide(ctx, q, id, allow bool, by, reason string) error is the one function that decides an action; a git-pre-push call is allowed at once when the current turn has an allowed push action with git_push true and not consumed, of which it consumes the oldest; the hub's hosts are the host of the workspace's clone URL and, for parley and github, the host of its hub URL; a network action for a host the task already has held or asked is reused",
+        "Add Options.GuardBinary (default os.Executable()) and servertest.OutpostBinary(t), building cmd/outpost with -tags e2e_local once per test binary; register through tasks.OnSessionStart, a hook internal/tasks offers so it does not import internal/guard, the work done at a claude-code session's start: copy the binary through Engine.Exec stdin to /outpost/home/.outpost/bin/outpost (0755) unless /outpost/home/.outpost/bin/outpost.sha256, read with cat, holds the same SHA-256, writing that file after the copy; write hooks/pre-push (`#!/bin/sh` then `exec \"$HOME/.outpost/bin/outpost\" guard pre-push \"$@\"`) and $HOME/.outpost/session.env, run `git config core.hooksPath /outpost/home/.outpost/hooks`, and return, through the new field agent.Session.Guard {Args []string; Env map[string]string} defined in internal/agent/agent.go, --settings with the hook and --setting-sources user for the claude driver's arguments and OUTPOST_SESSION_URL, OUTPOST_TASK, GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=core.hooksPath and GIT_CONFIG_VALUE_0=/outpost/home/.outpost/hooks for the agent's environment; it runs after .agents/setup and .agents/resume; a previous core.hooksPath (or .git/hooks) is kept in session.env as OUTPOST_PREV_HOOKS, Outpost's hooks directory holds a wrapper exec'ing each of its executable hooks, and pre-push runs the guard and then the previous pre-push; session.env and the agent's Env also carry OUTPOST_GUARD_RETRY_WINDOW, OUTPOST_GUARD_RETRY_EVERY and OUTPOST_GUARD_POLL_WAIT from Options.GuardRetryWindow (60 s), GuardRetryEvery (5 s) and GuardPollWait (60 s); every claude-code session's claude gets --setting-sources user (whatever its mode, since the mode may change between turns), so the repository's .claude settings are not loaded; Local gains FailExec(match, msg) failing an exec whose command line contains match",
+        "Add the command `outpost guard` (internal/cli/guard.go) annotated auth: none, so apikit's root resolves no credential: read the session URL and task from the environment or $HOME/.outpost/session.env and the token from $HOME/.outpost/token, read again before every request; with a plain http.Client of 75 s timeout POST the hook JSON and poll ?wait=<OUTPOST_GUARD_POLL_WAIT, a Go duration, written as decimal seconds with strconv.FormatFloat(d.Seconds(), 'f', -1, 64)> until decided; print the hook answer; retry an unreachable server every OUTPOST_GUARD_RETRY_EVERY for OUTPOST_GUARD_RETRY_WINDOW, then deny \"Outpost could not be reached: <reason>\"; a 401 denies \"the session ended\", another 4xx denies with the envelope's message; deny reasons are \"refused by the reviewer: <reason>; refused by <username>\", \"refused by <username>\" after a reviewer's garbage, timeout or unavailability, \"the task ended\", \"the session ended\" and \"Outpost could not be reached: <reason>\"; an allow carries the reason \"allowed by <mode|rules|reviewer|username>\"",
+        "Extend the fake agent with the prompt command `tool <Name> <JSON input>` running the --settings PreToolUse hook and then the call (Bash runs the command in the repository, Write and NotebookEdit write the file), and with the reviewer mode answering in the shape of testdata/claude-print.json the verdict read from $HOME/.fake-reviewer (allow, refuse, garbage, hang, allow-after <duration>); on deny the call is skipped and the deny reason becomes the tool's result; a prompt is split into commands at ' ; ', which a JSON input must not contain; a tool path under /outpost/ is mapped to the exec's OUTPOST_FAKE_ROOT, set to /outpost so that Local rewrites it to the volume",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/guard/guard.go",
+        "internal/guard/install.go",
+        "internal/guard/guard_test.go",
+        "internal/guard/install_test.go",
+        "internal/guard/guardcmd_test.go",
+        "internal/cli/guard.go",
+        "internal/cli/root.go",
+        "internal/agent/claude.go",
+        "internal/tasks/runner.go",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "api/openapi.yaml",
+        "internal/servertest/servertest.go",
+        "internal/tasks/hooks.go",
+        "internal/engine/enginetest/local.go",
+        "internal/agent/agent.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Ask the reviewer, then the owner",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/guard/review_test.go and confirm they fail; capture testdata/claude-print.json from the real `claude -p --output-format json` on a prompt asking for a verdict object, with testdata/README.md recording the command and version",
+        "When an action is held, append the guard event and run the reviewer as one exec in the task's container: `claude -p <prompt> --model <reviewer model> --output-format json` as uid 1000 in /outpost/home/.outpost/review (an empty directory created before the exec) with --setting-sources user and HOME /outpost/home and only the owner's personal claude-code credential variable (a team key is never used; with no personal account the reviewer is unavailable with \"the owner has no claude-code account\", and with a reviewer model whose provider is not absent or anthropic with \"the reviewer model <m> is not a claude model\"), killed after Options.ReviewTimeout (60 s); parse the top-level object's result field and, in its text, the first JSON object {\"verdict\": \"allow\"|\"refuse\", \"reason\"}; guard.InTime(started, answered, limit) is the one rule deciding whether an answer came in time (at most limit after started); a timeout's reason is \"the reviewer did not answer within <ReviewTimeout as Go formats it>\"",
+        "On allow mark the action allowed by reviewer, and for a network action add its host to outpost_task_hosts; on anything else create a request with asks.CreateRequest (type request, kind confirm, question \"Allow <kind>: <summary>?\", Source \"guard:<action id>\"), addressed to the owner, and mark it asked",
+        "Add asks.RegisterAnswerHandler(prefix, fn) to internal/asks, which the answer route of package 08 calls in place of tasks.Send for a request whose Source starts with \"<prefix>:\", and register \"guard\": its answer decides the action, yes allowed (adding a network action's host to outpost_task_hosts), no refused, by the answerer's username",
+        "Add tasks.OnEnd(fn) in internal/tasks/hooks.go, run once when a task is archived or the runner fails it (reason \"the task ended\", even when its agent process ended first) and when its agent process ends otherwise (stop, sleep; reason \"the session ended\"); through it refuse the task's held and asked actions with \"the task ended\" and cancel their requests, before the session token is revoked; add guard.RecoverAtStart(ctx, db), called from server.build after the runner's restart handling, refusing every held or asked action with \"the session ended\" and cancelling its request, since a restart ends the agent's sessions"
+      ],
+      "touches": [
+        "internal/guard/review.go",
+        "internal/guard/review_test.go",
+        "internal/asks/requests.go",
+        "internal/tasks/archive.go",
+        "internal/store/schema.go",
+        "internal/guard/testdata/claude-print.json",
+        "internal/guard/testdata/README.md",
+        "internal/tasks/hooks.go",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Check pushes from git and requests through the proxy",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/guard/prepush_test.go and proxy_test.go and confirm they fail",
+        "Add `outpost guard pre-push`: read git's remote name and URL from its arguments and its ref lines from stdin, POST one call {tool_name: \"git-pre-push\", tool_input: {remote, url, refs: [{local_ref, local_sha, remote_ref, remote_sha}]}} classified as one push action naming every ref not pushed to refs/heads/<branch> on origin (summary \"push <local ref> to <remote ref> on <remote>\", joined by \", \"), and exit 1 with \"outpost: push to <branch> refused\" when it is refused; when the guard allows, run the previous pre-push (OUTPOST_PREV_HOOKS) with git's arguments and the ref lines it read on stdin, and exit with its status",
+        "Add the egress proxy on Options.EgressAddr (--egress-addr, OUTPOST_EGRESS_ADDR, default :3128; servertest and cmd/outpost's serve and e2e tests bind a free loopback port); an address that cannot be bound is logged as \"egress proxy: <error>; auto sessions get no network\" and serve goes on, Server.EgressAddr() answering '', exposed as Server.EgressAddr() with the bound address, dialing through Options.EgressDial (default net.Dialer) for tests: Basic credentials t<n>:<proxy_secret>, CONNECT and absolute-URI requests, allowed hosts from the workspace, the defaults (the hub's host, the session URL's host, api.anthropic.com, api.openai.com) and outpost_task_hosts; other hosts are held as network actions (reusing the task's held or asked action for the same host), wait for the reviewer at most ReviewTimeout, pass on allow and otherwise answer 403; an owner's yes adds the host to outpost_task_hosts; a refused request answers 407 with Proxy-Authenticate: Basic realm=\"outpost\" before dialing anything; in full every host passes",
+        "Give every claude-code session HTTP_PROXY, HTTPS_PROXY (and their lower-case forms) and NO_PROXY, whatever its mode, so a mode change applies from the next turn through the proxy's check of turn_mode"
+      ],
+      "touches": [
+        "internal/guard/prepush.go",
+        "internal/guard/proxy.go",
+        "internal/guard/prepush_test.go",
+        "internal/guard/proxy_test.go",
+        "internal/cli/guard.go",
+        "internal/tasks/runner.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve.go",
+        "internal/servertest/servertest.go",
+        "cmd/outpost/serve_test.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Add the CLI flags",
+      "criteria": [
+        "REQ-6.2",
+        "REQ-6.3"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/guard_test.go and confirm they fail",
+        "Add --mode to outpost tasks create and tasks set, and outpost workspaces set <ref> --allowed-hosts, through the call helper of internal/cli/team.go; without --json, tasks set prints \"task <n>: mode <mode>\" and workspaces set \"workspace <ref>: allowed hosts <hosts joined by ', '>\"; the CLI sends --mode and --allowed-hosts as given, validating nothing locally"
+      ],
+      "touches": [
+        "internal/cli/tasks.go",
+        "internal/cli/workspaces.go",
+        "internal/cli/guard_test.go",
+        "cmd/outpost/e2e_test.go"
+      ]
+    }
+  ]
+}

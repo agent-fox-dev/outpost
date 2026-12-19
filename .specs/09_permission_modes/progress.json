@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "09",
+  "spec_name": "permission_modes",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
+    "contract_hash": {
+      "requirements.json": "9ec94dc4ddccd6929cec1cc2852b0ed35b2d160fe9b8246a349906d5c2d4f10e",
+      "tasks.json": "4594ef1d31b4d4d372dc5ce89ab8bbc5274d56f5d9bcd358979fb35ab322f16a"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}
