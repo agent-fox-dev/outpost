@@ -1,0 +1,1028 @@
+openapi: 3.1.0
+info:
+  title: Outpost API
+  version: "1"
+  description: |
+    The HTTP API of an Outpost server: apikit's sign-in, user, key, token and
+    organization endpoints, and Outpost's team, invite and member endpoints.
+    Every operation needs a bearer credential (the bootstrap admin token, an
+    API key or a personal access token) unless it says `security: []`.
+    Errors use one envelope: {"error": {"code": <status>, "message": <text>}}.
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+
+paths:
+  /openapi.yaml:
+    get:
+      operationId: getOpenAPI
+      summary: This document
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI document
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /auth/providers:
+    get:
+      operationId: listProviders
+      summary: The OAuth providers that are ready for sign-in
+      security: []
+      responses:
+        "200":
+          description: The providers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Provider"
+
+  /auth/callback:
+    post:
+      operationId: signIn
+      summary: Complete a sign-in with an OAuth provider's authorization code
+      description: |
+        Exchanges the code with the named provider and returns the user and a
+        new API key, revoking the user's earlier keys. A provider the
+        configuration does not name answers 404 "unknown provider: <name>".
+        The first user whose email equals the bootstrap admin email joins the
+        team as an Admin.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignInRequest"
+      responses:
+        "200":
+          description: The user and a new API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResponse"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /team:
+    get:
+      operationId: getTeam
+      summary: The team's name and its members, in the order they joined
+      description: Open to members; a personal access token needs `team:read`.
+      responses:
+        "200":
+          description: The team
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Team"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /team/invites:
+    post:
+      operationId: createInvite
+      summary: Create an invite; the token and its link are shown once
+      description: Admins only; a personal access token needs `team:admin`.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInviteRequest"
+      responses:
+        "201":
+          description: The invite, with its token and link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedInvite"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listInvites
+      summary: The pending invites, without their tokens
+      description: Admins only; a personal access token needs `team:admin`.
+      responses:
+        "200":
+          description: The pending invites
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PendingInvite"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /team/invites/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      operationId: revokeInvite
+      summary: Revoke a pending invite
+      description: Admins only; a personal access token needs `team:admin`.
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /invites/{token}/accept:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: acceptInvite
+      summary: Join the team with an invite's token
+      description: |
+        Open to any signed-in user who is not a member. Refuses, in order:
+        403 for the admin token, 404 for an unknown token, 410 "invite
+        revoked", "invite already used", "invite expired", then 409 "already
+        a member of the team".
+      responses:
+        "200":
+          description: The team joined and the role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptedInvite"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+
+  /team/members/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    patch:
+      operationId: setMemberRole
+      summary: Set a member's role
+      description: |
+        Admins only; a personal access token needs `team:admin`. Demoting
+        the team's last Admin answers 409 "cannot remove the last admin".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetRoleRequest"
+      responses:
+        "200":
+          description: The member with the new role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeMember
+      summary: Remove a member, revoking every API key and token they hold
+      description: |
+        Admins only; a personal access token needs `team:admin`. Removing
+        the team's last Admin answers 409 "cannot remove the last admin".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /user:
+    get:
+      operationId: getOwnProfile
+      summary: The caller's user record
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateOwnProfile
+      summary: Update the caller's profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "304": { description: Nothing changed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /user/orgs:
+    get:
+      operationId: listOwnOrgs
+      summary: The organizations the caller belongs to
+      responses:
+        "200": { $ref: "#/components/responses/Orgs" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /user/keys:
+    get:
+      operationId: listOwnKeys
+      summary: The caller's API keys
+      responses:
+        "200":
+          description: The keys, without their secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KeyMeta"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /user/keys/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    delete:
+      operationId: revokeOwnKey
+      summary: Revoke one of the caller's API keys
+      responses:
+        "200":
+          description: The revoked key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key_id: { type: string }
+                  revoked_at: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /user/keys/{key_id}/refresh:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    post:
+      operationId: refreshOwnKey
+      summary: Replace an API key's secret
+      responses:
+        "200":
+          description: The new key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIKey"
+        "304": { description: Nothing changed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /user/tokens:
+    post:
+      operationId: createOwnToken
+      summary: Create a personal access token
+      description: |
+        Permissions are drawn from apikit's (users:read, orgs:read,
+        orgs:write, keys:read, keys:manage, tokens:read, tokens:manage,
+        tokens:write) and Outpost's (tasks:read, tasks:drive, items:read,
+        items:write, decisions:answer, workspaces:admin, team:admin,
+        team:read); any other answers 400 "unknown permission: <scope>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenRequest"
+      responses:
+        "201":
+          description: The token, shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listOwnTokens
+      summary: The caller's personal access tokens
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /user/tokens/{token_id}:
+    parameters:
+      - $ref: "#/components/parameters/TokenID"
+    get:
+      operationId: getOwnToken
+      summary: One of the caller's personal access tokens
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: revokeOwnToken
+      summary: Revoke one of the caller's personal access tokens
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /user/tokens/{token_id}/permissions:
+    parameters:
+      - $ref: "#/components/parameters/TokenID"
+    put:
+      operationId: replaceTokenPermissions
+      summary: Replace a token's permissions
+      requestBody: { $ref: "#/components/requestBodies/Permissions" }
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: addTokenPermissions
+      summary: Add permissions to a token
+      requestBody: { $ref: "#/components/requestBodies/Permissions" }
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeTokenPermissions
+      summary: Remove permissions from a token
+      requestBody: { $ref: "#/components/requestBodies/Permissions" }
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users:
+    post:
+      operationId: createUser
+      summary: Create a user
+      description: Only the bootstrap admin token; any other credential answers 403 "only the admin token may call this endpoint".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201": { $ref: "#/components/responses/User" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listUsers
+      summary: Every user
+      description: Only the bootstrap admin token.
+      responses:
+        "200":
+          description: The users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/User"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      operationId: getUser
+      summary: One user
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateUser
+      summary: Update a user's profile
+      description: Only the bootstrap admin token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "304": { description: Nothing changed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteUser
+      summary: Delete a user
+      description: Only the bootstrap admin token.
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/promote:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      operationId: promoteUser
+      summary: Give a user apikit's admin role
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/demote:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      operationId: demoteUser
+      summary: Give a user apikit's user role
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/block:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      operationId: blockUser
+      summary: Block a user
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/unblock:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      operationId: unblockUser
+      summary: Unblock a user
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/keys:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      operationId: listUserKeys
+      summary: A user's API keys
+      description: Only the bootstrap admin token.
+      responses:
+        "200":
+          description: The keys, without their secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KeyMeta"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/keys/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+      - $ref: "#/components/parameters/KeyID"
+    delete:
+      operationId: revokeUserKey
+      summary: Revoke a user's API key
+      description: Only the bootstrap admin token.
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/tokens:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      operationId: listUserTokens
+      summary: A user's personal access tokens
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createUserToken
+      summary: Create a personal access token for a user
+      description: Only the bootstrap admin token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenRequest"
+      responses:
+        "201":
+          description: The token, shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/tokens/{token_id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+      - $ref: "#/components/parameters/TokenID"
+    delete:
+      operationId: revokeUserToken
+      summary: Revoke a user's personal access token
+      description: Only the bootstrap admin token.
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /orgs:
+    post:
+      operationId: createOrg
+      summary: Create an organization
+      description: Only the bootstrap admin token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrgRequest"
+      responses:
+        "201": { $ref: "#/components/responses/Org" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listOrgs
+      summary: Every organization
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/Orgs" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /orgs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      operationId: getOrg
+      summary: One organization, to its members
+      responses:
+        "200": { $ref: "#/components/responses/Org" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateOrg
+      summary: Update an organization
+      description: Only the bootstrap admin token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrgRequest"
+      responses:
+        "200": { $ref: "#/components/responses/Org" }
+        "304": { description: Nothing changed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteOrg
+      summary: Delete an organization
+      description: Only the bootstrap admin token.
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /orgs/{id}/block:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      operationId: blockOrg
+      summary: Block an organization
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/Org" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /orgs/{id}/unblock:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      operationId: unblockOrg
+      summary: Unblock an organization
+      description: Only the bootstrap admin token.
+      responses:
+        "200": { $ref: "#/components/responses/Org" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /orgs/{id}/members:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      operationId: listOrgMembers
+      summary: An organization's members, to its members
+      responses:
+        "200":
+          description: The members
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OrgMember"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /orgs/{id}/members/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      operationId: addOrgMember
+      summary: Add a user to an organization
+      description: Only the bootstrap admin token.
+      responses:
+        "204": { description: Added }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeOrgMember
+      summary: Remove a user from an organization
+      description: Only the bootstrap admin token.
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The bootstrap admin token, an API key or a personal access token.
+
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    KeyID:
+      name: key_id
+      in: path
+      required: true
+      schema: { type: string }
+    TokenID:
+      name: token_id
+      in: path
+      required: true
+      schema: { type: string }
+
+  requestBodies:
+    Permissions:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [permissions]
+            properties:
+              permissions:
+                type: array
+                items: { type: string }
+
+  responses:
+    Error:
+      description: An error, in the error envelope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    User:
+      description: A user
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/User"
+    Org:
+      description: An organization
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Org"
+    Orgs:
+      description: Organizations
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/Org"
+    Token:
+      description: A personal access token, without its secret
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Token"
+    Tokens:
+      description: Personal access tokens, without their secrets
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/Token"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: integer }
+            message: { type: string }
+
+    Provider:
+      type: object
+      properties:
+        name: { type: string }
+        authorize_url: { type: string }
+
+    SignInRequest:
+      type: object
+      required: [provider, code, redirect_uri]
+      properties:
+        provider: { type: string }
+        code: { type: string }
+        redirect_uri: { type: string }
+        expires:
+          type: integer
+          enum: [0, 30, 60, 90]
+          description: Days until the API key expires; 0 never. Default 90.
+
+    SignInResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        api_key: { $ref: "#/components/schemas/APIKey" }
+
+    APIKey:
+      type: object
+      properties:
+        key: { type: string }
+        key_id: { type: string }
+        expires_at: { type: [string, "null"] }
+
+    KeyMeta:
+      type: object
+      properties:
+        key_id: { type: string }
+        user_id: { type: string }
+        created_at: { type: string }
+        expires_at: { type: [string, "null"] }
+        revoked_at: { type: [string, "null"] }
+
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        email: { type: string }
+        full_name: { type: [string, "null"] }
+        role: { type: string, enum: [admin, user] }
+        status: { type: string }
+        provider: { type: string }
+        provider_id: { type: string }
+        created_at: { type: string }
+        updated_at: { type: string }
+
+    CreateUserRequest:
+      type: object
+      required: [username, email, provider, provider_id]
+      properties:
+        username: { type: string }
+        email: { type: string }
+        provider: { type: string }
+        provider_id: { type: string }
+
+    UpdateUserRequest:
+      type: object
+      properties:
+        full_name: { type: [string, "null"] }
+
+    Org:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        url: { type: string }
+        owner_id: { type: [string, "null"] }
+        status: { type: string }
+        created_at: { type: string }
+        updated_at: { type: string }
+
+    CreateOrgRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        slug: { type: string }
+        url: { type: string }
+        owner_id: { type: [string, "null"] }
+
+    UpdateOrgRequest:
+      type: object
+      properties:
+        name: { type: [string, "null"] }
+        url: { type: [string, "null"] }
+
+    OrgMember:
+      type: object
+      properties:
+        org_id: { type: string }
+        user_id: { type: string }
+        username: { type: string }
+        email: { type: string }
+        role: { type: string }
+        created_at: { type: string }
+
+    CreateTokenRequest:
+      type: object
+      required: [name, permissions]
+      properties:
+        name: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+        expires:
+          type: integer
+          enum: [0, 30, 60, 90]
+
+    CreatedToken:
+      type: object
+      properties:
+        token_id: { type: string }
+        name: { type: string }
+        token: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+        expires_at: { type: [string, "null"] }
+        created_at: { type: string }
+
+    Token:
+      type: object
+      properties:
+        token_id: { type: string }
+        name: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+        expires_at: { type: [string, "null"] }
+        created_at: { type: string }
+        revoked_at: { type: [string, "null"] }
+
+    Team:
+      type: object
+      required: [name, members]
+      properties:
+        name: { type: string }
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/Member"
+
+    Member:
+      type: object
+      required: [id, username, email, role]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        email: { type: string }
+        role: { type: string, enum: [admin, member] }
+
+    CreateInviteRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [member, admin]
+          default: member
+        expires_days:
+          type: integer
+          minimum: 1
+          maximum: 30
+          default: 7
+
+    CreatedInvite:
+      type: object
+      required: [id, role, expires_at, token, url]
+      properties:
+        id: { type: string }
+        role: { type: string, enum: [member, admin] }
+        expires_at: { type: string }
+        token:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        url:
+          type: string
+          description: <external_url>/join/<token>
+
+    PendingInvite:
+      type: object
+      required: [id, role, expires_at]
+      properties:
+        id: { type: string }
+        role: { type: string, enum: [member, admin] }
+        expires_at: { type: string }
+
+    AcceptedInvite:
+      type: object
+      required: [team, role]
+      properties:
+        team:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        role: { type: string, enum: [member, admin] }
+
+    SetRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [admin, member] }

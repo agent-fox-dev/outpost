@@ -127,6 +127,9 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	e.Pre(unknownProvider(MountPoint+"/auth/callback", providers, cfg.Server.MaxBodyBytes()))
 	e.Pre(adminTokenOnly(db))
 
+	// Routes added to the API group before MountHandlers need no credential.
+	api.APIGroup().GET("/openapi.yaml", serveOpenAPI)
+
 	// apikit captures the hook when the handlers are mounted.
 	api.OnAfterUserCreate(team.JoinBootstrapAdmin(teamID))
 	if err := api.MountHandlers(db, Scopes...); err != nil {
