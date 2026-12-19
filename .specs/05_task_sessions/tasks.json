@@ -1,0 +1,204 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "05",
+  "spec_name": "task_sessions",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "builds on the server, the team, the scopes tasks:read and tasks:drive, the CLI and the test servers"
+    },
+    {
+      "spec": "03",
+      "reason": "resolves the member's account with accounts.Resolve, reads it and the secrets through the vault and secrets.ForSession, and records their use with audit.Record"
+    },
+    {
+      "spec": "04",
+      "reason": "starts sessions in registered workspaces through internal/engine and creates Parley task forks through internal/hub"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Run containers and execs in the engine, and speak the agents' protocols",
+      "criteria": [
+        "REQ-3.6"
+      ],
+      "steps": [
+        "Add the behaviours to internal/agent/agent_test.go and internal/engine/podman_test.go (the create body) and confirm they fail; capture testdata/claude-2.1.jsonl from the real Claude Code CLI, and testdata/codex.jsonl from the real Codex CLI, installing it in the test environment when it is missing (npm install -g @openai/codex); both captures run a prompt that calls one tool",
+        "Extend engine.Engine with EnsureVolume(ctx, name) (created bool, err error), which keeps an existing volume, Start(ctx, ContainerSpec) (id string, err error), Exec(ctx, id string, ExecSpec{Cmd, Env, Workdir, User, MergeStderr}) (Proc, error) where Proc gives Stdin io.WriteCloser, Stdout io.Reader, Stderr io.Reader (nil when merged) and Wait() (exit code int, err error) and Kill() error ending the exec's process group, Stop(ctx, id) error and Remove(ctx, id) error; ContainerSpec has Name, Image, Volumes, CPUs and MemoryMB; Start pulls the image when it is missing, failing with the pull's message, and the container's command waits forever (`sleep infinity`)",
+        "Implement it in engine.NewPodman with libpod's containers/create (name, userns nsmode auto, privileged false, no cap_add, only the named volumes as mounts, each with the option idmap so the files on the volume keep the ids seen inside any container of the task, resource_limits cpu period 100000 and quota CPUs*100000, memory limit MemoryMB*1024*1024 bytes), start, exec create (each command run under `setsid`) and start with attached streams, stop and delete; Proc.Kill reads the exec's Pid from GET /libpod/exec/{id}/json and runs a root exec `kill -KILL -<pid>`",
+        "Implement it in enginetest.Local: a process group per exec with the volume directories rewritten into Cmd, Workdir and Env as for Run; the test API PathDirs(dirs ...string) prepended to every exec's PATH, FailPull(msg), FailStart(msg), Clear(), Containers() []ContainerRecord, Execs() []ExecRecord (each the ExecSpec as given, before the rewrite: Cmd, Env, Workdir, User), VolumeDir(name) string and Running() int; the e2e_local binary reads OUTPOST_LOCAL_ENGINE_PATH (a PATH-style list) into PathDirs; Proc.Kill kills the process group",
+        "Create package internal/agent with Driver {Start(ctx, eng engine.Engine, containerID string, s Session) (Run, error)} where Session holds the agent, model, the agent session id to resume with (empty the first time), the credential and kind, and the environment; Run gives Turn(text string) error starting the next turn when none is running, Send(text string) error writing a message during the current turn, Events() <-chan Event (kind, data as REQ-3.1 defines, and SessionID when a line carries one), Wait() error when the agent process ends, and Close(); the agent's standard error goes to the server log, and its last 20 lines to the notice when it exits without a result; Close kills the agent's exec through Proc.Kill; every agent exec runs as uid 1000:1000 in /outpost/repo with HOME /outpost/home",
+        "Implement claude-code: one exec of `claude -p --input-format stream-json --output-format stream-json --verbose --permission-mode bypassPermissions --model <model>` plus `--session-id <uuid>` the first time or `--resume <uuid>` after, writing each message on stdin as the line {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":<text>}]}} and mapping lines as REQ-3.6 says; credential ANTHROPIC_API_KEY (api_key) or CLAUDE_CODE_OAUTH_TOKEN (subscription)",
+        "Implement codex: one exec per turn of `codex exec --json --dangerously-bypass-approvals-and-sandbox --model <model> <message>`, `codex exec resume <its session id> --json --dangerously-bypass-approvals-and-sandbox --model <model> <message>` after the first, reading its session id from the thread.started line; credential OPENAI_API_KEY (api_key) or $HOME/.codex/auth.json written with mode 0600 (subscription); Send during a turn returns agent.ErrCannotSteer; map the lines as REQ-3.6 says, measuring duration_ms from the turn's start",
+        "Add internal/agent/agenttest: a fake agent program (internal/agent/agenttest/fakeagent) that, called as claude, writes the line shapes of testdata/claude-2.1.jsonl and, called as codex, those of testdata/codex.jsonl with a thread id it prints; answers 'echo: <text>' per message, sleeps N seconds for 'sleep N', honours --session-id and --resume (and exec resume), reads steered lines mid-turn, refuses a stdin line of any other shape than the driver's user line with an is_error result, and writes a record (args, environment, uid, cwd, messages with the time and whether a result had been written) to $HOME/fakeagent.json; agenttest.Install(t) builds it as claude and codex into a directory for Local.PathDirs"
+      ],
+      "touches": [
+        "internal/engine/engine.go",
+        "internal/engine/podman.go",
+        "internal/engine/podman_test.go",
+        "internal/engine/enginetest/local.go",
+        "internal/engine/enginetest/local_test.go",
+        "internal/agent/agent.go",
+        "internal/agent/claude.go",
+        "internal/agent/codex.go",
+        "internal/agent/agent_test.go",
+        "internal/agent/testdata/claude-2.1.jsonl",
+        "internal/agent/testdata/codex.jsonl",
+        "internal/agent/testdata/README.md",
+        "internal/agent/agenttest/agenttest.go",
+        "internal/agent/agenttest/fakeagent/main.go",
+        "cmd/outpost/engine_local.go"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": 2,
+      "title": "Create tasks and start their sessions with the workspace scripts",
+      "criteria": [
+        "REQ-1",
+        "REQ-2",
+        "REQ-3.1"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/create_test.go, start_test.go, scripts_test.go and transcript_test.go (paging) and confirm they fail",
+        "Add the tables outpost_tasks (id, number INTEGER UNIQUE, title, workspace_id, base_branch, branch, agent, model, session_id, agent_session_id, owner_id, account_id, state, failure, scripts JSON, container_id, fork_url, setup_done, prompt_sent, archived_at, files_deleted_at, created_at) and outpost_transcript (task_id, seq, at, kind, author, data JSON; PRIMARY KEY (task_id, seq)) to internal/store/schema.go",
+        "Create package internal/tasks with Options{CPUs float64, MemoryMB, MaxAwake int, SweepEvery time.Duration}, Handlers{DB, Vault, Engine, OpenHub, Opts Options, Runner *Runner} and Register(api *echo.Group); server.New copies its own options into tasks.Options; POST and GET /tasks and GET /tasks/:n through team.RequireMember and the scopes tasks:drive and tasks:read; every route answers anyone but the owner 404 \"task not found\"; GET /tasks answers {tasks} of the caller's tasks, newest first",
+        "Add Options.TaskCPUs, TaskMemoryMB, MaxAwake and SweepEvery to server.Options, filled in server.New with 2, 4096, 40 and tasks.SweepEvery (declared here as 24 * time.Hour) when zero; serve passes --task-cpus, --task-memory-mb, --max-awake (and OUTPOST_TASK_CPUS, OUTPOST_TASK_MEMORY_MB, OUTPOST_MAX_AWAKE) unchanged, zero when unset; add servertest.WithOptions(func(*server.Options))",
+        "Validate the body in the contract's order, resolve the workspace by id or name and the base branch with Hub.HasBranch(ctx, branch) (bool, error), added to internal/hub, answering hub.ErrUnreachable with 503; then call accounts.Resolve and answer ErrNoAccount with 409, all before inserting; take the next number in the insert's transaction; insert it queued and call the runner's Admit(ctx, n) synchronously, which under the runner's mutex counts the tasks in starting, working or idle and, below the limit, sets the task starting and launches its start in its own goroutine; answer 201 with the state Admit set",
+        "Add tasks.Runner, owned by the server and exposed as Server.Tasks() for tests; on Shutdown it first marks itself stopping, after which it writes no state, transcript event or notice, then kills every exec it started and waits for its goroutines; Start(ctx, n) runs in the task's own goroutine with a context that archive cancels, checking after each step that the task is not archived and otherwise removing the container it started and stopping: remove any container of the task; EnsureVolume outpost-task-<n>; start the container outpost-task-<n> with the options' CPUs and memory and store container_id; run the root exec `[ \"$(stat -c %u:%g /outpost)\" = 1000:1000 ] || chown 1000:1000 /outpost` on every start; when /outpost/repo is missing, on parley use the task's stored fork_url or call Hub.CreateFork(ctx, \"t<n>\") (cloneURL string, err error), added to internal/hub and answered by fakeparley's new forks route, which on 409 reads GET /api/v1/workspaces/<slug>--t<n> and returns its hub_url (github and git return hub.ErrNoForks), and store fork_url; remove /outpost/repo.tmp, clone the base branch into it with the hub's CloneEnv only, run `git checkout -b outpost/<n>` in it and move it to /outpost/repo; a failure sets the task failed with \"fork: <error>\", \"clone: exit code <n>\" or \"checkout: exit code <n>\" and its last lines; every exec after the root one runs as User 1000:1000 with HOME /outpost/home; any failure after the container started removes the container, keeping the volume",
+        "Run .agents/setup when setup_done is false, then set setup_done, and .agents/resume, each when present, with workdir /outpost/repo and HOME /outpost/home; setup gets no secrets, resume gets the session's secrets and never the agent's credential variable; replace the task's scripts with this start's runs {name, exit_code, output_tail of the last 200 lines} and append a script event for each; never stop on a non-zero exit; each script runs with MergeStderr and a 30-minute timeout, after which Proc.Kill ends it and it counts as exit code 124",
+        "Add secrets.ForSessionSources(ctx, db, v, ownerID, workspaceID) ([]secrets.Secret{Name, Value, Scope member|team}, error) returning only the value the session receives for each name (a personal secret shadowing a team one), leave out a secret named like a variable Outpost sets with a notice, and record secret.use per secret given (subject member_secret \"<owner id>:<name>\" or team_secret name) and team_account.use for a team key with audit.Record, actor the owner, details {task: number}",
+        "Start the agent through internal/agent in /outpost/repo with the decrypted credential and the secrets, Outpost's own variables winning; when prompt_sent is false, append the prompt as a user event by the owner, call Run.Turn(prompt) and set prompt_sent; otherwise leave the task idle until the next message, which starts the agent with resume; store each driver event in the transcript with the next seq, taken in the insert's transaction; store the codex session id when the driver reports one; set working on a turn's start and idle on its result; before Outpost stops an agent itself (archive, retry, restart, Shutdown, Close), the runner marks the stop expected, and an expected exit is not handled; an agent that exits without a result otherwise leaves the task idle with the notice \"the agent exited without a result: exit code <n>\" and its last 20 lines of standard error",
+        "Add GET /tasks/:n/transcript with after and limit (1 to 500, default 200), answering {events, next_after}, next_after null when no later event exists",
+        "Add POST /tasks/:n/setup (202) running .agents/setup in the running container",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/tasks.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/scripts.go",
+        "internal/tasks/transcript.go",
+        "internal/tasks/create_test.go",
+        "internal/tasks/start_test.go",
+        "internal/tasks/scripts_test.go",
+        "internal/tasks/transcript_test.go",
+        "internal/tasks/podman_test.go",
+        "internal/hub/hub.go",
+        "internal/hub/parley.go",
+        "internal/hub/github.go",
+        "internal/hub/gitrepo.go",
+        "internal/testutil/fakeparley/fakeparley.go",
+        "internal/secrets/forsession.go",
+        "internal/secrets/forsession_test.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "cmd/outpost/serve.go",
+        "internal/servertest/servertest.go",
+        "api/openapi.yaml"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": 3,
+      "title": "Take messages between turns and during one",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/messages_test.go and confirm they fail",
+        "Add the table outpost_messages (id, task_id, author_id, text, mode, state queued|delivered|cancelled|withdrawn, created_at, delivered_at) to internal/store/schema.go",
+        "Add POST /tasks/:n/messages under the task's lock in the runner, which every message, turn start and queued delivery takes: validate text (1 to 100000 bytes) and mode; refuse an archived task with 409 \"task is archived\" and a failed one with 409 \"task failed; retry it first\"; to an idle task with no turn running store it delivered, append the user event and call Run.Turn (starting the agent with resume when it is not running), whatever the mode; to a queued or starting task, or a working task with mode queue, store it queued (its user event is appended when it is delivered); with mode steer to a working claude-code task append the user event first, then call Run.Send and store it delivered; to a working codex task with mode steer answer agent.ErrCannotSteer with 409 \"codex takes messages between turns; send it queued\"",
+        "Under the task's lock, after each turn's result, and after the first start of a task whose prompt turn ended, deliver the oldest queued message as the next turn, until none is left",
+        "Add GET /tasks/:n/messages (the queued messages, oldest first) and DELETE /tasks/:n/messages/:id (the sender only; 409 when delivered, 404 when unknown)",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/messages.go",
+        "internal/tasks/messages_test.go",
+        "internal/tasks/runner.go",
+        "internal/store/schema.go",
+        "api/openapi.yaml"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": 4,
+      "title": "Fail, retry, queue on the awake limit, archive and sweep",
+      "criteria": [
+        "REQ-5",
+        "REQ-6.1",
+        "REQ-6.2"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/limits_test.go and archive_test.go and confirm they fail",
+        "Turn an engine error during start into state failed with failure the engine's message and a notice; add POST /tasks/:n/retry (202, 409 \"task is not failed\") calling the runner's Start again, which removes any container of the task first; a start failing after its container started removes the container, keeping the volume",
+        "Admit counts awake tasks as those in starting, working or idle; at Options.MaxAwake it leaves a task queued; whenever a task stops being awake (archived, failed), Admit the queued task with the lowest number",
+        "Add POST /tasks/:n/archive: cancel the task's start context, mark the agent's stop expected, stop and remove the container, cancel queued messages, set archived and archived_at, keep the volume; 409 \"task is archived\" when it is",
+        "Add tasks.SweepVolumes(ctx, db *sql.DB, eng engine.Engine, now time.Time) deleting the volumes of tasks archived more than 30 days before now and setting files_deleted_at, and tasks.SweepEvery = 24 * time.Hour; run it in server.build and on Options.SweepEvery, exposed as Server.SweepEvery()",
+        "Add the routes to api/openapi.yaml"
+      ],
+      "touches": [
+        "internal/tasks/limits.go",
+        "internal/tasks/archive.go",
+        "internal/tasks/limits_test.go",
+        "internal/tasks/archive_test.go",
+        "internal/tasks/runner.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "api/openapi.yaml"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": 5,
+      "title": "Keep the transcript in order, survive a restart and keep tasks private",
+      "criteria": [
+        "REQ-3.2",
+        "REQ-3.3",
+        "REQ-3.4",
+        "REQ-3.5"
+      ],
+      "steps": [
+        "Add the behaviours to internal/tasks/transcript_test.go (order, no client, restart) and internal/tasks/privacy_test.go and confirm they fail",
+        "Make every transcript append go through one function that takes the task's next seq inside the insert's transaction, so seqs have no gaps under concurrent writers (the agent's events, a steered message and a script event)",
+        "In server.build, for every task found working: remove its container (killing the interrupted agent), set it idle, append the notice \"the server restarted during this turn\" and start it again through the runner, whose later start runs resume and leaves the agent for the next message, which resumes it (codex with its stored session id); start again every task found starting; Admit queued tasks while slots are free",
+        "Check every task route against the owner and the route's scope, GET /tasks/:n/messages included, so anyone but the owner is answered 404 and a PAT without the route's scope 403"
+      ],
+      "touches": [
+        "internal/tasks/transcript.go",
+        "internal/tasks/transcript_test.go",
+        "internal/tasks/privacy_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/tasks.go",
+        "internal/server/server.go"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": 6,
+      "title": "Add the tasks CLI",
+      "criteria": [
+        "REQ-6.3",
+        "REQ-6.4"
+      ],
+      "steps": [
+        "Add the behaviours to internal/cli/tasks_test.go and confirm they fail",
+        "Add outpost tasks create (--workspace, --base, --agent, --model, --title, --prompt, else the prompt from standard input), list, show N, send N TEXT (--steer), withdraw N ID, retry N, setup N, archive N and transcript N (--after, --limit)",
+        "Send each request through the call helper of internal/cli/team.go and register the commands in internal/cli/root.go"
+      ],
+      "touches": [
+        "internal/cli/tasks.go",
+        "internal/cli/tasks_test.go",
+        "internal/cli/root.go",
+        "cmd/outpost/e2e_test.go"
+      ],
+      "depends_on": []
+    }
+  ]
+}
