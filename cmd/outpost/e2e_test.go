@@ -26,11 +26,19 @@ type joinedTeam struct {
 }
 
 // runCLI runs the outpost binary as the CLI against the server with the
-// credential, with its own empty configuration directory.
+// credential, with its own empty configuration directory and nothing on
+// standard input.
 func runCLI(t *testing.T, j *joinedTeam, credential string, args ...string) (int, string, string) {
+	t.Helper()
+	return runCLIIn(t, j, credential, "", args...)
+}
+
+// runCLIIn is runCLI with stdin as the CLI's standard input.
+func runCLIIn(t *testing.T, j *joinedTeam, credential, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	cmd := exec.Command(outpostBin, append([]string{"--endpoint-url", j.s.url, "--api-key", credential}, args...)...)
 	cmd.Env = outpostEnv(j.d, "AK_CONFIG_DIR="+t.TempDir())
+	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

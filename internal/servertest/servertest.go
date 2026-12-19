@@ -456,8 +456,11 @@ func ClosedPortURL(t testing.TB) string {
 
 // Exchange is one request and its answer, as the recorder saw them.
 type Exchange struct {
-	Method       string
-	Path         string
+	Method string
+	Path   string
+	// Query is the request's raw query string, without the "?"; "" for
+	// none.
+	Query        string
 	RequestBody  []byte
 	Status       int
 	ResponseBody []byte
@@ -476,18 +479,24 @@ func (r *Recorder) Exchanges() []Exchange {
 	return append([]Exchange(nil), r.exchanges...)
 }
 
-// recordedPath is the context key of the path a request arrived with: the
-// server may rewrite the request's path before the answer is recorded.
-const recordedPath = "servertest.path"
+// recordedPath and recordedQuery are the context keys of the path and the
+// raw query a request arrived with: the server may rewrite the request's
+// URL before the answer is recorded.
+const (
+	recordedPath  = "servertest.path"
+	recordedQuery = "servertest.query"
+)
 
 func (r *Recorder) middleware() echo.MiddlewareFunc {
 	dump := middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
 		path, _ := c.Get(recordedPath).(string)
+		query, _ := c.Get(recordedQuery).(string)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.exchanges = append(r.exchanges, Exchange{
 			Method:       c.Request().Method,
 			Path:         path,
+			Query:        query,
 			RequestBody:  reqBody,
 			Status:       c.Response().Status,
 			ResponseBody: resBody,
@@ -496,7 +505,9 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		h := dump(next)
 		return func(c echo.Context) error {
-			c.Set(recordedPath, strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0])
+			path, query, _ := strings.Cut(c.Request().URL.RequestURI(), "?")
+			c.Set(recordedPath, path)
+			c.Set(recordedQuery, query)
 			return h(c)
 		}
 	}

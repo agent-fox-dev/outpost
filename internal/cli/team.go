@@ -83,7 +83,7 @@ func newTeamCmd() *cobra.Command {
 		},
 	)
 
-	team.AddCommand(invites, members)
+	team.AddCommand(invites, members, newTeamKeysCmd(), newTeamSecretsCmd())
 	return team
 }
 

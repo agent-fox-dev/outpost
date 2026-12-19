@@ -1,0 +1,432 @@
+diff --git a/cmd/outpost/e2e_test.go b/cmd/outpost/e2e_test.go
+index 2396d6e..8abd8c4 100644
+--- a/cmd/outpost/e2e_test.go
++++ b/cmd/outpost/e2e_test.go
+@@ -26,11 +26,19 @@ type joinedTeam struct {
+ }
+ 
+ // runCLI runs the outpost binary as the CLI against the server with the
+-// credential, with its own empty configuration directory.
++// credential, with its own empty configuration directory and nothing on
++// standard input.
+ func runCLI(t *testing.T, j *joinedTeam, credential string, args ...string) (int, string, string) {
++	t.Helper()
++	return runCLIIn(t, j, credential, "", args...)
++}
++
++// runCLIIn is runCLI with stdin as the CLI's standard input.
++func runCLIIn(t *testing.T, j *joinedTeam, credential, stdin string, args ...string) (int, string, string) {
+ 	t.Helper()
+ 	cmd := exec.Command(outpostBin, append([]string{"--endpoint-url", j.s.url, "--api-key", credential}, args...)...)
+ 	cmd.Env = outpostEnv(j.d, "AK_CONFIG_DIR="+t.TempDir())
++	cmd.Stdin = strings.NewReader(stdin)
+ 	var stdout, stderr bytes.Buffer
+ 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+ 	err := cmd.Run()
+diff --git a/internal/cli/accounts_test.go b/internal/cli/accounts_test.go
+new file mode 100644
+index 0000000..67523f1
+--- /dev/null
++++ b/internal/cli/accounts_test.go
+@@ -0,0 +1,243 @@
++package cli_test
++
++import (
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// connect connects an agent account through the API for the holder of the
++// key and returns its id.
++func connect(t *testing.T, s *servertest.Server, key, agent, kind, name string) string {
++	t.Helper()
++	r := s.Do(t, http.MethodPost, "/api/v1/me/accounts", key, map[string]any{
++		"agent": agent, "kind": kind, "name": name, "credential": "credential-" + name,
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("connecting an account: status %d: %s", r.Status, r.Body)
++	}
++	var a struct {
++		ID string `json:"id"`
++	}
++	r.JSON(t, &a)
++	return a.ID
++}
++
++// addTeamKey adds a team key through the API with the Admin's key and
++// returns its id.
++func addTeamKey(t *testing.T, s *servertest.Server, key, name string) string {
++	t.Helper()
++	r := s.Do(t, http.MethodPost, "/api/v1/team/keys", key, map[string]any{
++		"agent": "codex", "name": name, "credential": "team-credential-" + name,
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("adding a team key: status %d: %s", r.Status, r.Body)
++	}
++	var a struct {
++		ID string `json:"id"`
++	}
++	r.JSON(t, &a)
++	return a.ID
++}
++
++// setSecret sets a secret through the API at path, /api/v1/me/secrets/NAME
++// or /api/v1/team/secrets/NAME.
++func setSecret(t *testing.T, s *servertest.Server, key, path string) {
++	t.Helper()
++	if r := s.Do(t, http.MethodPut, path, key, map[string]any{"value": "secret-value"}); r.Status != http.StatusNoContent {
++		t.Fatalf("PUT %s: status %d: %s", path, r.Status, r.Body)
++	}
++}
++
++// writeFile writes content to a new file in a temporary directory and
++// returns its path.
++func writeFile(t *testing.T, content string) string {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "value")
++	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	return path
++}
++
++func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
++	t.Setenv("AK_CONFIG_DIR", t.TempDir())
++	s := servertest.New(t, servertest.WithRecorder())
++	_, adminKey := s.AdminKey(t)
++
++	cases := []struct {
++		name  string
++		setup func(t *testing.T) fixture
++	}{
++		{"accounts add with the credential on stdin", func(*testing.T) fixture {
++			return fixture{args: []string{"accounts", "add", "--agent", "codex", "--kind", "api_key", "--name", "n"}, key: adminKey, stdin: "v\n",
++				method: http.MethodPost, path: "/api/v1/me/accounts", body: `{"agent":"codex","kind":"api_key","name":"n","credential":"v"}`, created: "id"}
++		}},
++		{"accounts add with the credential in a file", func(t *testing.T) fixture {
++			file := writeFile(t, "sk-file-credential-0123\n")
++			return fixture{args: []string{"accounts", "add", "--agent", "claude-code", "--kind", "subscription", "--name", "mine", "--from-file", file}, key: adminKey,
++				method: http.MethodPost, path: "/api/v1/me/accounts", body: `{"agent":"claude-code","kind":"subscription","name":"mine","credential":"sk-file-credential-0123"}`,
++				hidden: "sk-file-credential-0123", created: "id"}
++		}},
++		{"accounts list", func(t *testing.T) fixture {
++			id := connect(t, s, adminKey, "codex", "api_key", "listed")
++			return fixture{args: []string{"accounts", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/me/accounts",
++				hidden: "credential-listed", names: id}
++		}},
++		{"accounts remove", func(t *testing.T) fixture {
++			id := connect(t, s, adminKey, "codex", "api_key", "removed")
++			return fixture{args: []string{"accounts", "remove", id}, key: adminKey,
++				method: http.MethodDelete, path: "/api/v1/me/accounts/" + id, names: id, noBody: true}
++		}},
++		{"team keys add with the credential on stdin", func(*testing.T) fixture {
++			return fixture{args: []string{"team", "keys", "add", "--agent", "codex", "--name", "k"}, key: adminKey, stdin: "v\r\n",
++				method: http.MethodPost, path: "/api/v1/team/keys", body: `{"agent":"codex","name":"k","credential":"v"}`, created: "id"}
++		}},
++		{"team keys list", func(t *testing.T) fixture {
++			id := addTeamKey(t, s, adminKey, "listed")
++			return fixture{args: []string{"team", "keys", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/team/keys",
++				hidden: "team-credential-listed", names: id}
++		}},
++		{"team keys remove", func(t *testing.T) fixture {
++			id := addTeamKey(t, s, adminKey, "removed")
++			return fixture{args: []string{"team", "keys", "remove", id}, key: adminKey,
++				method: http.MethodDelete, path: "/api/v1/team/keys/" + id, names: id, noBody: true}
++		}},
++		{"secrets set with the value on stdin", func(*testing.T) fixture {
++			return fixture{args: []string{"secrets", "set", "API_TOKEN"}, key: adminKey, stdin: "tok \n\n",
++				method: http.MethodPut, path: "/api/v1/me/secrets/API_TOKEN", body: `{"value":"tok \n"}`, names: "API_TOKEN", noBody: true}
++		}},
++		{"secrets set with the value in a file", func(t *testing.T) fixture {
++			return fixture{args: []string{"secrets", "set", "FROM_FILE", "--from-file", writeFile(t, "f\n")}, key: adminKey,
++				method: http.MethodPut, path: "/api/v1/me/secrets/FROM_FILE", body: `{"value":"f"}`, names: "FROM_FILE", noBody: true}
++		}},
++		{"secrets set keeps the value out of the output", func(*testing.T) fixture {
++			return fixture{args: []string{"secrets", "set", "HIDDEN"}, key: adminKey, stdin: "personal-secret-value-4567\n",
++				method: http.MethodPut, path: "/api/v1/me/secrets/HIDDEN", body: `{"value":"personal-secret-value-4567"}`,
++				hidden: "personal-secret-value-4567", names: "HIDDEN", noBody: true}
++		}},
++		{"secrets list", func(t *testing.T) fixture {
++			setSecret(t, s, adminKey, "/api/v1/me/secrets/LISTED")
++			return fixture{args: []string{"secrets", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/me/secrets",
++				hidden: "secret-value", names: "LISTED"}
++		}},
++		{"secrets delete", func(t *testing.T) fixture {
++			setSecret(t, s, adminKey, "/api/v1/me/secrets/DELETED")
++			return fixture{args: []string{"secrets", "delete", "DELETED"}, key: adminKey,
++				method: http.MethodDelete, path: "/api/v1/me/secrets/DELETED", names: "DELETED", noBody: true}
++		}},
++		{"team secrets set with the value on stdin", func(*testing.T) fixture {
++			return fixture{args: []string{"team", "secrets", "set", "TEAM_TOKEN"}, key: adminKey, stdin: "team-secret-value-8901\r\n",
++				method: http.MethodPut, path: "/api/v1/team/secrets/TEAM_TOKEN", body: `{"value":"team-secret-value-8901"}`,
++				hidden: "team-secret-value-8901", names: "TEAM_TOKEN", noBody: true}
++		}},
++		{"team secrets list", func(t *testing.T) fixture {
++			setSecret(t, s, adminKey, "/api/v1/team/secrets/TEAM_LISTED")
++			return fixture{args: []string{"team", "secrets", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/team/secrets",
++				hidden: "secret-value", names: "TEAM_LISTED"}
++		}},
++		{"team secrets delete", func(t *testing.T) fixture {
++			setSecret(t, s, adminKey, "/api/v1/team/secrets/TEAM_DELETED")
++			return fixture{args: []string{"team", "secrets", "delete", "TEAM_DELETED"}, key: adminKey,
++				method: http.MethodDelete, path: "/api/v1/team/secrets/TEAM_DELETED", names: "TEAM_DELETED", noBody: true}
++		}},
++		{"session-preview", func(t *testing.T) fixture {
++			id := connect(t, s, adminKey, "codex", "api_key", "previewed")
++			return fixture{args: []string{"session-preview", "--agent", "codex"}, key: adminKey,
++				method: http.MethodGet, path: "/api/v1/me/session-preview", query: "agent=codex",
++				hidden: "credential-previewed", names: id}
++		}},
++		{"audit", func(t *testing.T) fixture {
++			setSecret(t, s, adminKey, "/api/v1/team/secrets/AUDITED")
++			return fixture{args: []string{"audit", "--action", "secret.set", "--limit", "5"}, key: adminKey,
++				method: http.MethodGet, path: "/api/v1/team/audit", query: "action=secret.set&limit=5", names: "AUDITED"}
++		}},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) { checkCommand(t, s, tc.setup) })
++	}
++}
++
++func TestAccountCommands_RefuseValuesOnTheCommandLine(t *testing.T) {
++	t.Setenv("AK_CONFIG_DIR", t.TempDir())
++	s := servertest.New(t, servertest.WithRecorder())
++	_, adminKey := s.AdminKey(t)
++	empty := writeFile(t, "")
++
++	cases := []struct {
++		name  string
++		args  []string
++		stdin string
++		want  string
++	}{
++		{"accounts add with empty stdin", []string{"accounts", "add", "--agent", "codex", "--kind", "api_key", "--name", "n"}, "", "no value on stdin"},
++		{"accounts add with a line break on stdin", []string{"accounts", "add", "--agent", "codex", "--kind", "api_key", "--name", "n"}, "\n", "no value on stdin"},
++		{"secrets set with empty stdin", []string{"secrets", "set", "NAME"}, "", "no value on stdin"},
++		{"team keys add with empty stdin", []string{"team", "keys", "add", "--agent", "codex", "--name", "n"}, "", "no value on stdin"},
++		{"team secrets set from an empty file", []string{"team", "secrets", "set", "NAME", "--from-file", empty}, "v\n", empty + ": empty file"},
++		{"accounts add with the value as an argument", []string{"accounts", "add", "--agent", "codex", "--kind", "api_key", "--name", "n", "VALUE"}, "v\n", "accepts 0 arg(s)"},
++		{"team keys add with the value as an argument", []string{"team", "keys", "add", "--agent", "codex", "--name", "n", "VALUE"}, "v\n", "accepts 0 arg(s)"},
++		{"secrets set with the value as an argument", []string{"secrets", "set", "NAME", "VALUE"}, "v\n", "accepts 1 arg(s)"},
++		{"team secrets set with the value as an argument", []string{"team", "secrets", "set", "NAME", "VALUE"}, "v\n", "accepts 1 arg(s)"},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			mark := len(s.Recorder.Exchanges())
++			stdout, stderr, err := execute(t, s.URL, adminKey, tc.stdin, tc.args...)
++			if code := apikit.CLIExitCode(err); code != 2 {
++				t.Fatalf("exit code %d, want 2 (error %v)\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
++			}
++			if !strings.Contains(err.Error(), tc.want) {
++				t.Fatalf("error %q does not hold %q", err.Error(), tc.want)
++			}
++			if sent := s.Recorder.Exchanges()[mark:]; len(sent) != 0 {
++				t.Fatalf("the command sent %d requests, want none: first %s %s", len(sent), sent[0].Method, sent[0].Path)
++			}
++		})
++	}
++}
++
++func TestAccountCommands_ReportAPIErrors(t *testing.T) {
++	t.Setenv("AK_CONFIG_DIR", t.TempDir())
++	s := servertest.New(t)
++	_, memberKey := s.MakeMember(t, "mem")
++	cases := []struct {
++		name    string
++		args    []string
++		stdin   string
++		status  int
++		message string
++	}{
++		{"a session preview with no account", []string{"session-preview", "--agent", "claude-code"}, "", http.StatusConflict, "connect an account for claude-code"},
++		{"a Member adding a team key", []string{"team", "keys", "add", "--agent", "codex", "--name", "n"}, "k\n", http.StatusForbidden, "forbidden"},
++		{"deleting a secret that does not exist", []string{"secrets", "delete", "MISSING"}, "", http.StatusNotFound, "secret not found"},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			code, stdout, _ := runIn(t, s.URL, memberKey, tc.stdin, tc.args...)
++			if code != 1 {
++				t.Fatalf("exit code %d, want 1\nstdout:\n%s", code, stdout)
++			}
++			if !strings.Contains(stdout, tc.message) {
++				t.Fatalf("stdout does not carry %q:\n%s", tc.message, stdout)
++			}
++			code, stdout, _ = runIn(t, s.URL, memberKey, tc.stdin, append(tc.args, "--json")...)
++			var env struct {
++				Error struct {
++					Code    int    `json:"code"`
++					Message string `json:"message"`
++				} `json:"error"`
++			}
++			if code != 1 || json.Unmarshal([]byte(stdout), &env) != nil || env.Error.Code != tc.status || env.Error.Message != tc.message {
++				t.Fatalf("with --json: exit %d, stdout\n%s\nwant exit 1 and {error: {code: %d, message: %q}}", code, stdout, tc.status, tc.message)
++			}
++		})
++	}
++}
+diff --git a/internal/cli/team_test.go b/internal/cli/team_test.go
+index 91e66d6..b5405f1 100644
+--- a/internal/cli/team_test.go
++++ b/internal/cli/team_test.go
+@@ -16,16 +16,33 @@ import (
+ )
+ 
+ // run runs the outpost command tree in-process against the endpoint with the
+-// API key, and returns the exit code, stdout and stderr.
++// API key and nothing on standard input, and returns the exit code, stdout
++// and stderr.
+ func run(t *testing.T, endpoint, key string, args ...string) (int, string, string) {
++	t.Helper()
++	return runIn(t, endpoint, key, "", args...)
++}
++
++// runIn is run with stdin as the command's standard input.
++func runIn(t *testing.T, endpoint, key, stdin string, args ...string) (int, string, string) {
++	t.Helper()
++	stdout, stderr, err := execute(t, endpoint, key, stdin, args...)
++	return apikit.CLIExitCode(err), stdout, stderr
++}
++
++// execute runs the outpost command tree in-process against the endpoint
++// with the API key and stdin as its standard input, and returns stdout,
++// stderr and the error the command tree returned.
++func execute(t *testing.T, endpoint, key, stdin string, args ...string) (string, string, error) {
+ 	t.Helper()
+ 	root := cli.NewRootCommand()
+ 	var stdout, stderr bytes.Buffer
++	root.SetIn(strings.NewReader(stdin))
+ 	root.SetOut(&stdout)
+ 	root.SetErr(&stderr)
+ 	root.SetArgs(append([]string{"--endpoint-url", endpoint, "--api-key", key}, args...))
+ 	err := root.ExecuteContext(context.Background())
+-	return apikit.CLIExitCode(err), stdout.String(), stderr.String()
++	return stdout.String(), stderr.String(), err
+ }
+ 
+ func jsonEqual(a, b []byte) bool {
+@@ -41,9 +58,12 @@ func jsonEqual(a, b []byte) bool {
+ type fixture struct {
+ 	args    []string
+ 	key     string
++	stdin   string // the command's standard input
+ 	method  string
+ 	path    string
++	query   string // the raw query string, "" for none
+ 	body    string // the JSON request body, "" for none
++	hidden  string // a value no output may show
+ 	names   string // what the plain-text output must name
+ 	noBody  bool   // the endpoint answers 204
+ 	created string // set by a command whose answer names what it created
+@@ -125,7 +145,7 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
+ 	// With --json: one request as specified, the answer's body on stdout.
+ 	fx := setup(t)
+ 	mark := len(s.Recorder.Exchanges())
+-	code, stdout, stderr := run(t, s.URL, fx.key, append(fx.args, "--json")...)
++	code, stdout, stderr := runIn(t, s.URL, fx.key, fx.stdin, append(fx.args, "--json")...)
+ 	if code != 0 {
+ 		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+ 	}
+@@ -137,6 +157,10 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
+ 	if ex.Method != fx.method || ex.Path != fx.path {
+ 		t.Fatalf("request %s %s, want %s %s", ex.Method, ex.Path, fx.method, fx.path)
+ 	}
++	if ex.Query != fx.query {
++		t.Fatalf("query string %q, want %q", ex.Query, fx.query)
++	}
++	checkHidden(t, fx.hidden, stdout, stderr)
+ 	switch {
+ 	case fx.body == "" && len(bytes.TrimSpace(ex.RequestBody)) != 0:
+ 		t.Fatalf("request body %s, want none", ex.RequestBody)
+@@ -154,10 +178,11 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
+ 	// Without --json: plain text naming what the command touched.
+ 	fx = setup(t)
+ 	mark = len(s.Recorder.Exchanges())
+-	code, stdout, stderr = run(t, s.URL, fx.key, fx.args...)
++	code, stdout, stderr = runIn(t, s.URL, fx.key, fx.stdin, fx.args...)
+ 	if code != 0 {
+ 		t.Fatalf("plain run: exit code %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+ 	}
++	checkHidden(t, fx.hidden, stdout, stderr)
+ 	if json.Valid([]byte(strings.TrimSpace(stdout))) {
+ 		t.Fatalf("plain output is JSON:\n%s", stdout)
+ 	}
+@@ -177,6 +202,14 @@ func checkCommand(t *testing.T, s *servertest.Server, setup func(*testing.T) fix
+ 	}
+ }
+ 
++// checkHidden fails the test when the output shows the hidden value.
++func checkHidden(t *testing.T, hidden, stdout, stderr string) {
++	t.Helper()
++	if hidden != "" && strings.Contains(stdout+stderr, hidden) {
++		t.Fatalf("the output shows the value %q:\nstdout:\n%s\nstderr:\n%s", hidden, stdout, stderr)
++	}
++}
++
+ func TestCommands_ReportAPIErrors(t *testing.T) {
+ 	t.Setenv("AK_CONFIG_DIR", t.TempDir())
+ 	s := servertest.New(t)
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 882fe42..9072a83 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -456,8 +456,11 @@ func ClosedPortURL(t testing.TB) string {
+ 
+ // Exchange is one request and its answer, as the recorder saw them.
+ type Exchange struct {
+-	Method       string
+-	Path         string
++	Method string
++	Path   string
++	// Query is the request's raw query string, without the "?"; "" for
++	// none.
++	Query        string
+ 	RequestBody  []byte
+ 	Status       int
+ 	ResponseBody []byte
+@@ -476,18 +479,24 @@ func (r *Recorder) Exchanges() []Exchange {
+ 	return append([]Exchange(nil), r.exchanges...)
+ }
+ 
+-// recordedPath is the context key of the path a request arrived with: the
+-// server may rewrite the request's path before the answer is recorded.
+-const recordedPath = "servertest.path"
++// recordedPath and recordedQuery are the context keys of the path and the
++// raw query a request arrived with: the server may rewrite the request's
++// URL before the answer is recorded.
++const (
++	recordedPath  = "servertest.path"
++	recordedQuery = "servertest.query"
++)
+ 
+ func (r *Recorder) middleware() echo.MiddlewareFunc {
+ 	dump := middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {
+ 		path, _ := c.Get(recordedPath).(string)
++		query, _ := c.Get(recordedQuery).(string)
+ 		r.mu.Lock()
+ 		defer r.mu.Unlock()
+ 		r.exchanges = append(r.exchanges, Exchange{
+ 			Method:       c.Request().Method,
+ 			Path:         path,
++			Query:        query,
+ 			RequestBody:  reqBody,
+ 			Status:       c.Response().Status,
+ 			ResponseBody: resBody,
+@@ -496,7 +505,9 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
+ 	return func(next echo.HandlerFunc) echo.HandlerFunc {
+ 		h := dump(next)
+ 		return func(c echo.Context) error {
+-			c.Set(recordedPath, strings.SplitN(c.Request().URL.RequestURI(), "?", 2)[0])
++			path, query, _ := strings.Cut(c.Request().URL.RequestURI(), "?")
++			c.Set(recordedPath, path)
++			c.Set(recordedQuery, query)
+ 			return h(c)
+ 		}
+ 	}
