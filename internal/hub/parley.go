@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -54,8 +56,6 @@ func (p *parley) url(path string) string {
 
 // Reachable reads the workspace, and keeps its organization for CloneURL.
 func (p *parley) Reachable(ctx context.Context) error {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	var ws struct {
 		OrgSlug string `json:"org_slug"`
 	}
@@ -158,6 +158,25 @@ func (p *parley) writePolicy(ctx context.Context, doc document) error {
 	return err
 }
 
+// writeAttempts bounds how often a policy write reads the policy again
+// after another writer replaced it.
+const writeAttempts = 3
+
+// retryMismatch runs a read-then-write of the policy again, up to
+// writeAttempts in all, while the hub answers 412: another writer replaced
+// the policy between the read and the write.
+func retryMismatch(write func() error) error {
+	var err error
+	for range writeAttempts {
+		err = write()
+		var se *StatusError
+		if !errors.As(err, &se) || se.Status != http.StatusPreconditionFailed {
+			return err
+		}
+	}
+	return err
+}
+
 // wireRequirement and wireRule are what Outpost reads of the policy.
 type wireRequirement struct {
 	Checks      []string `json:"checks"`
@@ -173,8 +192,6 @@ type wireRule struct {
 
 // Policy reads the landing policy.
 func (p *parley) Policy(ctx context.Context) (Policy, error) {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	var wire struct {
 		Revision int             `json:"revision"`
 		Default  wireRequirement `json:"default"`
@@ -195,8 +212,10 @@ func (p *parley) Policy(ctx context.Context) (Policy, error) {
 // lacks one of them, and writes the policy under the revision it read. A
 // policy that requires them already is not written.
 func (p *parley) AdoptPolicy(ctx context.Context) error {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
+	return retryMismatch(func() error { return p.adoptPolicy(ctx) })
+}
+
+func (p *parley) adoptPolicy(ctx context.Context) error {
 	doc, err := p.readPolicy(ctx)
 	if err != nil {
 		return err
@@ -273,8 +292,10 @@ func adoptRequirement(raw json.RawMessage) (json.RawMessage, bool, error) {
 // WriteRule writes the rule first among the policy's rules, in place of a
 // rule of the same name, under the revision it read.
 func (p *parley) WriteRule(ctx context.Context, rule Rule) error {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
+	return retryMismatch(func() error { return p.writeRule(ctx, rule) })
+}
+
+func (p *parley) writeRule(ctx context.Context, rule Rule) error {
 	doc, err := p.readPolicy(ctx)
 	if err != nil {
 		return err
@@ -310,8 +331,10 @@ func (p *parley) WriteRule(ctx context.Context, rule Rule) error {
 // RemoveRule removes the named rule under the revision it read; a policy
 // without it is not written.
 func (p *parley) RemoveRule(ctx context.Context, name string) error {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
+	return retryMismatch(func() error { return p.removeRule(ctx, name) })
+}
+
+func (p *parley) removeRule(ctx context.Context, name string) error {
 	doc, err := p.readPolicy(ctx)
 	if err != nil {
 		return err
@@ -356,8 +379,6 @@ const maxPages = 1000
 
 // Issues reads every page of the open issues, leaving out pull requests.
 func (p *parley) Issues(ctx context.Context) ([]Issue, error) {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	var out []Issue
 	cursor := ""
 	for range maxPages {
@@ -408,13 +429,5 @@ func (p *parley) Name() string { return p.spec.HubURL }
 
 // sortIssues orders issues by number.
 func sortIssues(issues []Issue) {
-	slices.SortFunc(issues, func(a, b Issue) int {
-		switch {
-		case a.Number < b.Number:
-			return -1
-		case a.Number > b.Number:
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(issues, func(a, b Issue) int { return cmp.Compare(a.Number, b.Number) })
 }

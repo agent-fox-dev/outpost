@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // apiBase is the libpod REST API's prefix: version 4.0.0, the lowest the
@@ -117,6 +119,10 @@ func (p *Podman) do(ctx context.Context, method, path string, query url.Values, 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The caller gave up; the engine is not at fault.
+			return nil, ctx.Err()
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, unreachable("no answer from " + p.socket + " in time")
 		}
@@ -201,7 +207,8 @@ func (p *Podman) Run(ctx context.Context, spec RunSpec) (Result, error) {
 		waitCtx, cancel = context.WithTimeout(ctx, spec.Timeout)
 	}
 	code, err := p.wait(waitCtx, id)
-	timedOut := spec.Timeout > 0 && errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	// A container that exited as the deadline passed has its exit code.
+	timedOut := spec.Timeout > 0 && err != nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	if timedOut {
 		kctx, kcancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
@@ -273,7 +280,11 @@ func (p *Podman) create(ctx context.Context, spec RunSpec) (string, error) {
 		Name string `json:"Name"`
 		Dest string `json:"Dest"`
 	}
+	// The container is named, so that it can be removed even when the
+	// engine's answer does not give its id.
+	name := "outpost-run-" + uuid.NewString()
 	body := map[string]any{
+		"name":    name,
 		"image":   spec.Image,
 		"command": spec.Cmd,
 		"labels":  map[string]string{"dev.outpost.run": "true"},
@@ -311,6 +322,9 @@ func (p *Podman) create(ctx context.Context, spec RunSpec) (string, error) {
 		ID string `json:"Id"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		_ = p.call(cctx, http.MethodDelete, "/containers/"+url.PathEscape(name), url.Values{"force": {"true"}}, nil)
 		return "", fmt.Errorf("creating the container: the engine answered no id (%v)", err)
 	}
 	return created.ID, nil

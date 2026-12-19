@@ -115,12 +115,16 @@ func (g *git) FollowsOrigin(ctx context.Context, branch string) error {
 // CloneURL is the repository URL.
 func (g *git) CloneURL() string { return g.spec.Repo }
 
+// DefaultCredentialUser is the user name of a plain Git credential when
+// none is given.
+const DefaultCredentialUser = "git"
+
 // CloneEnv gives git the credential as HTTP Basic with credential_user,
-// git by default; nothing without a credential.
+// DefaultCredentialUser by default; nothing without a credential.
 func (g *git) CloneEnv() map[string]string {
 	user := g.spec.CredentialUser
 	if user == "" {
-		user = "git"
+		user = DefaultCredentialUser
 	}
 	return basicHeaderEnv(user, g.spec.Credential)
 }

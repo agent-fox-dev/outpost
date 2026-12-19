@@ -151,6 +151,15 @@ func removeRules(ctx context.Context, hb hub.Hub, names []string) {
 	}
 }
 
+// restoreRule writes back into the hub's policy a rule Outpost removed
+// from it but could not remove from the store; a hub that refuses is
+// logged, since the caller's answer is the store's.
+func restoreRule(ctx context.Context, hb hub.Hub, rule hub.Rule) {
+	if err := hb.WriteRule(context.WithoutCancel(ctx), rule); err != nil {
+		slog.Warn("restoring a rule Outpost removed from the hub's policy", "hub", hb.Name(), "rule", rule.Name, "error", err)
+	}
+}
+
 // createdBy is the created_by of a row the caller writes: their user id,
 // NULL for the admin token.
 func createdBy(c echo.Context) any {
@@ -313,9 +322,15 @@ func (h *Handlers) unprotect(c echo.Context) error {
 	if glob == "" {
 		return bad(MsgGlobRequired)
 	}
-	var id string
+	var (
+		id       string
+		approver sql.NullString
+		rule     = ProtectRule{Glob: glob}
+	)
 	err = h.DB.SqlDB.QueryRowContext(ctx,
-		`SELECT id FROM outpost_protected_paths WHERE workspace_id = ? AND glob = ?`, w.ID, glob).Scan(&id)
+		`SELECT id, approver_id, block FROM outpost_protected_paths WHERE workspace_id = ? AND glob = ?`,
+		w.ID, glob).Scan(&id, &approver, &rule.Block)
+	rule.ApproverID = approver.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.NewHTTPError(http.StatusNotFound, msgNoOutpostRule(glob))
 	}
@@ -323,11 +338,13 @@ func (h *Handlers) unprotect(c echo.Context) error {
 		return err
 	}
 
-	var pol hub.Policy
+	var (
+		pol hub.Policy
+		hb  hub.Hub
+	)
 	parley := w.Hub == hub.KindParley
 	if parley {
-		hb, err := h.hubOf(w)
-		if err != nil {
+		if hb, err = h.hubOf(w); err != nil {
 			return err
 		}
 		if pol, err = hb.Policy(ctx); err != nil {
@@ -350,6 +367,10 @@ func (h *Handlers) unprotect(c echo.Context) error {
 		return nil
 	})
 	if err != nil {
+		if parley {
+			// The rule is kept, so the hub's policy holds it again.
+			restoreRule(ctx, hb, hubRule(id, rule))
+		}
 		return err
 	}
 	return c.NoContent(http.StatusNoContent)

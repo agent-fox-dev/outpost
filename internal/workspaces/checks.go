@@ -32,6 +32,10 @@ const Mount = "/workspace"
 // check, or clone, reports.
 const healthLines = 20
 
+// ReasonProtectionUnreadable begins the reason work items wait on a
+// GitHub repository whose branch protection the hub refused to answer.
+const ReasonProtectionUnreadable = "branch protection could not be read: "
+
 // ReasonPolicyLacksChecks is the reason of a Parley policy check that
 // fails: the policy's default or a rule that does not block lacks one of
 // Outpost's checks.
@@ -185,16 +189,15 @@ func policy(ctx context.Context, t target) (itemsPolicy, error) {
 		if errors.Is(err, hub.ErrUnreachable) {
 			return itemsPolicy{}, err
 		}
-		if err != nil {
-			// What the protection requires cannot be read, so it is not
-			// known to require the checks.
-			slog.Warn("reading the branch protection", "hub", t.hub.Name(), "error", err)
-		}
 		switch {
 		case err == nil && len(p.Missing()) == 0:
 			return allowed, nil
 		case t.acceptWeak:
 			return itemsPolicy{allowed: true, reason: ReasonWeakPolicyAccepted, weakPolicy: true}, nil
+		case err != nil:
+			// What the protection requires cannot be read, so it is not
+			// known to require the checks; the hub's answer says why.
+			return itemsPolicy{allowed: false, reason: ReasonProtectionUnreadable + err.Error()}, nil
 		}
 		return itemsPolicy{allowed: false, reason: ReasonWeakPolicy}, nil
 	}

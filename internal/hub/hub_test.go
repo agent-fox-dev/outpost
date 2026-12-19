@@ -5,15 +5,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -802,5 +807,107 @@ func TestCloneEnv_ClonesFromEachHub(t *testing.T) {
 				t.Fatalf("the clone's configuration keeps the credential:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestParley_EachCallHasItsOwnDeadline(t *testing.T) {
+	restore := hub.SetTimeouts(400*time.Millisecond, 400*time.Millisecond)
+	defer restore()
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "docs")
+	p.AddIssue("docs", fakeparley.Issue{Number: 1, Title: "one", State: "open"})
+	p.AddIssue("docs", fakeparley.Issue{Number: 2, Title: "two", State: "open"})
+	p.SetIssuePageSize(1)
+	// Each page answers within the deadline; the two together do not.
+	p.SetDelay(fakeparley.RouteIssues, 250*time.Millisecond)
+	issues, err := parleyHub(t, p, "docs").Issues(ctx())
+	if err != nil {
+		t.Fatalf("Issues over two pages each answered in time: %v", err)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("Issues = %+v, want both issues", issues)
+	}
+}
+
+func TestHub_ErrorMessageIsOneShortLine(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html>\n" + long + "\n</html>"))
+	}))
+	t.Cleanup(srv.Close)
+	for _, spec := range []hub.Spec{
+		{Kind: hub.KindParley, Repo: "docs", HubURL: srv.URL, Credential: []byte("t")},
+		{Kind: hub.KindGitHub, Repo: "acme/api", HubURL: srv.URL, Credential: []byte("t")},
+	} {
+		err := open(t, spec).Reachable(ctx())
+		var se *hub.StatusError
+		if !errors.As(err, &se) {
+			t.Fatalf("%s: Reachable = %v, want a status error", spec.Kind, err)
+		}
+		if len(se.Message) > 200 || strings.Contains(se.Message, "\n") {
+			t.Fatalf("%s: the error message is %d bytes over several lines, want one line of at most 200: %.80q", spec.Kind, len(se.Message), se.Message)
+		}
+	}
+}
+
+func TestHub_CancelledCallIsNotUnreachable(t *testing.T) {
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "docs")
+	g := fakegithub.New(t)
+	g.AddRepo(t, "acme/api")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, h := range map[string]hub.Hub{"parley": parleyHub(t, p, "docs"), "github": githubHub(t, g, "acme/api")} {
+		err := h.Reachable(cancelled)
+		if !errors.Is(err, context.Canceled) || errors.Is(err, hub.ErrUnreachable) {
+			t.Fatalf("%s: Reachable with a cancelled context = %v, want context.Canceled and not unreachable", name, err)
+		}
+	}
+}
+
+func TestParley_WriteRuleRetriesARevisionMismatch(t *testing.T) {
+	var mu sync.Mutex
+	revision, puts, raced := 1, 0, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = fmt.Fprintf(w, `{"revision":%d,"default":{"checks":[]},"rules":[]}`, revision)
+			if !raced {
+				// Another writer replaces the policy after this read.
+				raced = true
+				revision++
+			}
+		case http.MethodPut:
+			puts++
+			if r.Header.Get("If-Match") != strconv.Itoa(revision) {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = io.WriteString(w, `{"error":{"code":412,"message":"revision mismatch","error_type":"revision_mismatch"}}`)
+				return
+			}
+			revision++
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h := open(t, hub.Spec{Kind: hub.KindParley, Repo: "docs", HubURL: srv.URL, Credential: []byte("t")})
+	rule := hub.Rule{Name: "outpost-1", Paths: []string{"db/**"}, Require: hub.Requirement{Checks: hub.Checks, FreshChecks: true}}
+	if err := h.WriteRule(ctx(), rule); err != nil {
+		t.Fatalf("WriteRule after another writer changed the policy: %v", err)
+	}
+	if puts != 2 {
+		t.Fatalf("the hub received %d PUTs, want the refused one and its retry", puts)
+	}
+}
+
+func TestGitHub_ProtectionUnanswerableIsUnreachable(t *testing.T) {
+	g := fakegithub.New(t)
+	g.AddRepo(t, "acme/api")
+	g.SetError(fakegithub.RouteRequiredChecks, http.StatusBadGateway, "Server Error")
+	_, err := githubHub(t, g, "acme/api").Policy(ctx())
+	if !errors.Is(err, hub.ErrUnreachable) {
+		t.Fatalf("Policy when GitHub answers 502 = %v, want unreachable", err)
 	}
 }

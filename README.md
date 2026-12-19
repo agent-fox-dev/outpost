@@ -199,7 +199,9 @@ rechecking and protecting need the Admin role and, of a token,
     Basic with `credential_user`, default `git`). `gitlab` and anything else
     answer 400 `hub must be parley, github or git`;
   - `health_timeout_s` is 1 to 3600, default 600; `image` must hold `git`
-    and `sh`.
+    and `sh`;
+  - neither `hub_url` nor a `repo` URL may hold a credential (400 `<field>
+    must not hold a credential; send it as credential`).
 
   Every field is checked before any hub or the engine is called. Then four
   checks run in order and the first that fails answers 400 `check <name>
@@ -243,7 +245,9 @@ rechecking and protecting need the Admin role and, of a token,
   (`items_allowed` false, `items_reason` `branch protection does not require
   Outpost's checks`, `required_checks` the three), unless the Admin
   registers with `accept_weak_policy`, which is recorded as the audit entry
-  `workspace.accept_weak_policy` and shown as `weak_policy`. On plain Git
+  `workspace.accept_weak_policy` and shown as `weak_policy`. A protection
+  GitHub refuses to show is treated the same way, its `items_reason`
+  `branch protection could not be read: <hub's answer>`. On plain Git
   the policy is Outpost's own. The `guarantee` says who can land without
   Outpost's checks: Parley `nobody can bypass the policy`, GitHub `people
   with admin rights can bypass it`, plain Git `anyone with push rights can
@@ -267,7 +271,9 @@ rechecking and protecting need the Admin role and, of a token,
   check's message when `reachable`, `default_branch` or `health` fails,
   `held` when a Parley policy no longer requires the checks, else `green`.
   On GitHub it recomputes `items_allowed` from the branch protection,
-  keeping an accepted weak policy; a GitHub workspace is never `held`.
+  keeping an accepted weak policy; a GitHub workspace is never `held`. A
+  recheck whose settings were changed while it ran answers 409 `workspace
+  changed during the recheck; recheck it again` and stores nothing.
 - **Capabilities and issues.** `capabilities` maps `issues`, `ci` and
   `forks` to `{available, reason}`: everything on Parley; on GitHub forks
   are unavailable (`this hub has no forks; task branches are used`); on

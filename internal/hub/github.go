@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -59,8 +60,6 @@ func (g *gitHub) url(path string) string {
 // Reachable reads the repository, and keeps its clone_url and
 // default_branch.
 func (g *gitHub) Reachable(ctx context.Context) error {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	return g.readRepo(ctx)
 }
 
@@ -81,8 +80,6 @@ func (g *gitHub) readRepo(ctx context.Context) error {
 // FollowsOrigin checks that the branch exists: on GitHub the repository is
 // origin.
 func (g *gitHub) FollowsOrigin(ctx context.Context, branch string) error {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	_, err := g.call.do(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)), nil, nil)
 	var se *StatusError
 	if errors.As(err, &se) && se.Status == http.StatusNotFound {
@@ -113,8 +110,6 @@ func (g *gitHub) CloneEnv() map[string]string {
 // requirement. An unprotected branch, which GitHub answers 404, requires
 // none.
 func (g *gitHub) Policy(ctx context.Context) (Policy, error) {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	branch := g.spec.DefaultBranch
 	if branch == "" {
 		g.mu.Lock()
@@ -137,20 +132,21 @@ func (g *gitHub) Policy(ctx context.Context) (Policy, error) {
 	}
 	_, err := g.call.json(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)+"/protection/required_status_checks"), nil, nil, &required)
 	var se *StatusError
-	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+	switch {
+	case errors.As(err, &se) && se.Status == http.StatusNotFound:
 		return Policy{}, nil
-	}
-	if err != nil {
+	case errors.As(err, &se) && se.Status >= 500:
+		// GitHub could not answer: what the protection requires is not
+		// known, and nothing is to be concluded from it.
+		return Policy{}, &UnreachableError{Name: g.Name(), Reason: se.Error()}
+	case err != nil:
 		return Policy{}, err
 	}
 	var checks []string
 	add := func(c string) {
-		for _, have := range checks {
-			if have == c {
-				return
-			}
+		if !slices.Contains(checks, c) {
+			checks = append(checks, c)
 		}
-		checks = append(checks, c)
 	}
 	for _, c := range required.Contexts {
 		add(c)
@@ -174,8 +170,6 @@ func (g *gitHub) RemoveRule(context.Context, string) error { return nil }
 // Issues reads every page of the open issues, following the Link header's
 // rel="next", and leaves out the pull requests among them.
 func (g *gitHub) Issues(ctx context.Context) ([]Issue, error) {
-	ctx, cancel := withDeadline(ctx, callTimeout)
-	defer cancel()
 	next := g.url("/issues") + "?state=open&per_page=100"
 	var out []Issue
 	for range maxPages {

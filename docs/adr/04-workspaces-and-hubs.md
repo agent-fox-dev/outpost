@@ -30,9 +30,18 @@ the specification said something else or nothing, with where it lives.
   before the insert's transaction, so SQLite's write lock is not held across
   hub calls; a refused write removes the rules already written and stores
   nothing, as does a failed transaction.
-- GitHub's policy check never fails: an error status reading the required
-  status checks, other than 404, is logged and read as protection that does
-  not require Outpost's checks.
+- A `hub_url` or an http(s) `repo` with a user in it, or any `repo` URL with a
+  password, is refused with 400 `<field> must not hold a credential; send it
+  as credential`, so no credential is stored or shown unsealed.
+- `models` refuses an unknown role first (`unknown role <role>`, the first in
+  sort order), then checks the roles in the order planner, implementer,
+  reviewer, at registration as in a settings change.
+- GitHub's policy check never fails. An error status reading the required
+  status checks, other than 404 and 5xx, means the protection is not known to
+  require Outpost's checks: with `accept_weak_policy` the weak policy is
+  accepted, otherwise `items_allowed` is false with `items_reason` `branch
+  protection could not be read: <hub's answer>`. A 5xx is the hub not
+  answering: 503, and nothing is stored.
 - `hub.Spec` carries `DefaultBranch`, the branch whose protection GitHub's
   `Policy` reads.
 
@@ -49,6 +58,27 @@ the specification said something else or nothing, with where it lives.
   its issues answers 502 `hub answered <status>: <message>`. Protect and
   unprotect read the Parley policy before writing it.
 - `DELETE .../protected` without a glob answers 400 `glob is required`.
+- An unprotect whose store is refused after the Parley hub removed the rule
+  writes the rule back into the hub's policy; a hub that refuses that is
+  logged.
+- A recheck whose workspace's `health_command`, `health_timeout_s`, `image` or
+  accepted weak policy changed while its checks ran stores nothing and answers
+  409 `workspace changed during the recheck; recheck it again`.
+
+## Hub and engine calls
+
+- Each hub call has its own deadline (10 s, a Parley sync 150 s), so a hub method
+  that makes several calls gives each its time.
+- A hub's error message is its first non-blank line, at most 200 bytes.
+- A call cancelled by its caller answers the cancellation, not `unreachable`,
+  for hubs and the engine alike.
+- A Parley policy write that meets a revision mismatch (412) reads the policy
+  again and retries, three attempts in all.
+- A Podman container is created with the name `outpost-run-<uuid>`; one whose
+  create answer cannot be read is removed by that name.
+- A workspace named like a UUID is accepted; a ref resolves by id before name.
+- The warning `no path is protected` counts the hub's own rules as protected
+  paths, as the contract lists them.
 
 ## Settings and secrets
 
@@ -64,12 +94,16 @@ the specification said something else or nothing, with where it lives.
 - `outpost team secrets set --workspace` is built in the shared `secretsCmd`
   (`internal/cli/secrets.go`), for the team variant only.
 - `unprotect` encodes the glob with `url.Values` (`glob=db%2F%2A%2A`).
-- `recheck` waits 600 + 120 s, or `--health-timeout S` + 120 s.
+- `recheck` waits 600 + 120 s, or `--health-timeout S` + 120 s, as the
+  contract gives; a clone that takes longer than the margin outlasts the CLI,
+  and the server still stores its result.
 - An empty `--credential-file` exits 2 `<file>: empty file`.
 
 ## Tests
 
 - The fake libpod API of the serve and Podman tests listens on a unix socket
   and falls back to loopback TCP when the bind is refused (in a sandbox).
+- `internal/server/engine_test.go` keeps the tests of `servertest`'s engine
+  options, which the workspace tests rely on.
 - The Podman path's smoke test is behind the build tag `podman`; `speca`
   runs it only with `GOFLAGS=-tags=podman` and a reachable Podman socket.

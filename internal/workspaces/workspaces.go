@@ -211,11 +211,23 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// byRef selects the workspace a ref names, by id, else by name; the
+// columns selected come first.
+const byRef = ` FROM outpost_workspaces WHERE id = ?1 OR name = ?1 ORDER BY id = ?1 DESC LIMIT 1`
+
+// containers is the engine the health checks run on: Engine, else one
+// whose every call is unreachable.
+func (h *Handlers) containers() engine.Engine {
+	if h.Engine == nil {
+		return engine.Unavailable
+	}
+	return h.Engine
+}
+
 // find reads the workspace ref names, by id, else by name; none answers
 // 404 MsgNotFound.
 func find(ctx context.Context, q rowQuerier, ref string) (*workspace, error) {
-	w, err := scan(q.QueryRowContext(ctx,
-		`SELECT `+columns+` FROM outpost_workspaces WHERE id = ?1 OR name = ?1 ORDER BY id = ?1 DESC LIMIT 1`, ref))
+	w, err := scan(q.QueryRowContext(ctx, `SELECT `+columns+byRef, ref))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, echo.NewHTTPError(http.StatusNotFound, MsgNotFound)
 	}

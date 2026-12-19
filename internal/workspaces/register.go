@@ -35,6 +35,8 @@ const (
 	MsgImageRequired      = "image is required"
 	MsgHubURLRequired     = "hub_url is required for parley"
 	MsgHubURLApplies      = "hub_url applies to parley and github"
+	MsgHubURLCredential   = "hub_url must not hold a credential; send it as credential"
+	MsgRepoCredential     = "repo must not hold a credential; send it as credential"
 	MsgBadHubURL          = "hub_url must be an http or https URL"
 	MsgBadCredential      = "credential must be a string"
 	MsgCredentialUserOnly = "credential_user applies to git"
@@ -75,8 +77,8 @@ const DefaultHealthTimeoutS = 600
 const maxHealthTimeoutS = 3600
 
 // DefaultCredentialUser is the user name of a plain Git credential when the
-// registration names none.
-const DefaultCredentialUser = "git"
+// registration gives none.
+const DefaultCredentialUser = hub.DefaultCredentialUser
 
 // The roles a workspace's models are given for.
 var roles = []string{"planner", "implementer", "reviewer"}
@@ -158,6 +160,9 @@ func (h *Handlers) readRegistration(c echo.Context) (*registration, error) {
 			return nil, bad(f.msg)
 		}
 	}
+	if holdsCredential(r.repo) {
+		return nil, bad(MsgRepoCredential)
+	}
 	r.healthTimeoutS = DefaultHealthTimeoutS
 	if raw, found := fields["health_timeout_s"]; found && string(raw) != "null" {
 		if json.Unmarshal(raw, &r.healthTimeoutS) != nil || r.healthTimeoutS < 1 || r.healthTimeoutS > maxHealthTimeoutS {
@@ -218,8 +223,23 @@ func (r *registration) readHubURL(fields map[string]json.RawMessage) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return bad(MsgBadHubURL)
 	}
+	if u.User != nil {
+		return bad(MsgHubURLCredential)
+	}
 	r.hubURL = v
 	return nil
+}
+
+// holdsCredential reports whether the URL repo holds a credential: any
+// user of an http or https URL, which Git sends as a token, or a password.
+// A credential sent in a URL would be stored and shown unsealed.
+func holdsCredential(repo string) bool {
+	u, err := url.Parse(repo)
+	if err != nil || u.User == nil {
+		return false
+	}
+	_, password := u.User.Password()
+	return password || u.Scheme == "http" || u.Scheme == "https"
 }
 
 // readCredential reads the credential, required on Parley and GitHub, and
@@ -331,32 +351,54 @@ func readModels(raw json.RawMessage) (map[string]Model, error) {
 	if raw == nil || string(raw) == "null" {
 		return models, nil
 	}
+	changes, err := readModelChanges(raw)
+	if err != nil {
+		return nil, err
+	}
+	for role, m := range changes {
+		if m != nil {
+			models[role] = *m
+		}
+	}
+	return models, nil
+}
+
+// modelsByRole reads the roles of a models object. An unknown role is
+// refused first, the first of them in sort order.
+func modelsByRole(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	var byRole map[string]json.RawMessage
 	if json.Unmarshal(raw, &byRole) != nil || byRole == nil {
 		return nil, bad(MsgBadModels)
 	}
-	for role, m := range byRole {
+	var unknown []string
+	for role := range byRole {
 		if !slices.Contains(roles, role) {
-			return nil, bad(MsgBadModels)
+			unknown = append(unknown, role)
 		}
-		if string(m) == "null" {
-			continue
-		}
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(m, &fields) != nil || fields == nil {
-			return nil, bad(MsgBadModels)
-		}
-		model, _, ok := text(fields, "model")
-		if n := utf8.RuneCountInString(model); !ok || n < 1 || n > 128 {
-			return nil, bad("models." + role + ".model must be 1 to 128 characters")
-		}
-		provider, present, ok := text(fields, "provider")
-		if n := utf8.RuneCountInString(provider); present && (!ok || n < 1 || n > 64) {
-			return nil, bad("models." + role + ".provider must be 1 to 64 characters")
-		}
-		models[role] = Model{Model: model, Provider: provider}
 	}
-	return models, nil
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return nil, bad(msgUnknownRole(unknown[0]))
+	}
+	return byRole, nil
+}
+
+// readModel reads the model of one role: {model of 1 to 128 characters,
+// provider of 1 to 64 characters or absent}.
+func readModel(role string, raw json.RawMessage) (Model, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return Model{}, bad(MsgBadModels)
+	}
+	model, _, ok := text(fields, "model")
+	if n := utf8.RuneCountInString(model); !ok || n < 1 || n > 128 {
+		return Model{}, bad("models." + role + ".model must be 1 to 128 characters")
+	}
+	provider, present, ok := text(fields, "provider")
+	if n := utf8.RuneCountInString(provider); present && (!ok || n < 1 || n > 64) {
+		return Model{}, bad("models." + role + ".provider must be 1 to 64 characters")
+	}
+	return Model{Model: model, Provider: provider}, nil
 }
 
 // register serves POST /workspaces: it checks the body, refuses a name
@@ -389,11 +431,7 @@ func (h *Handlers) register(c echo.Context) error {
 	}
 	hb := watchPolicy(opened)
 
-	eng := h.Engine
-	if eng == nil {
-		eng = engine.Unavailable
-	}
-	items, err := runChecks(ctx, eng, target{
+	items, err := runChecks(ctx, h.containers(), target{
 		hub: hb, kind: r.kind, defaultBranch: r.defaultBranch, image: r.image,
 		healthCommand: r.healthCommand, healthTimeout: time.Duration(r.healthTimeoutS) * time.Second,
 		adoptPolicy: r.adoptPolicy, acceptWeak: r.acceptWeak,
@@ -408,34 +446,47 @@ func (h *Handlers) register(c echo.Context) error {
 	}
 
 	// The hub accepts the rules before they are stored.
-	ruleIDs := make([]string, len(r.protected))
-	var written []string
-	for i, p := range r.protected {
-		ruleIDs[i] = uuid.NewString()
-		if r.kind != hub.KindParley {
-			continue
-		}
-		rule := hubRule(ruleIDs[i], p)
-		if err := hb.WriteRule(ctx, rule); err != nil {
-			removeRules(ctx, hb, written)
-			return answerHub(err)
-		}
-		written = append(written, rule.Name)
+	ruleIDs, written, err := writeRules(ctx, hb, r)
+	if err != nil {
+		return answerHub(err)
 	}
 
+	id, err := h.insert(c, r, items, hubRules, ruleIDs)
+	if err != nil {
+		removeRules(ctx, hb, written)
+		return err
+	}
+	w, err := find(ctx, h.DB.SqlDB, id)
+	if err != nil {
+		return err
+	}
+	v, err := h.view(ctx, h.DB.SqlDB, w)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusCreated, v)
+}
+
+// insert stores the registered workspace, with its credential sealed, its
+// protected rules under ids and the hub's own rules, in one transaction
+// that holds while the caller is still an Admin, and answers its id. A
+// name taken meanwhile answers 409.
+func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, hubRules []byte, ruleIDs []string) (string, error) {
+	ctx := c.Request().Context()
 	var sealed []byte
 	if len(r.credential) > 0 {
+		var err error
 		if sealed, err = h.Vault.Seal(r.credential); err != nil {
-			return err
+			return "", err
 		}
 	}
 	models, err := json.Marshal(r.models)
 	if err != nil {
-		return err
+		return "", err
 	}
 	by := createdBy(c)
 	id := uuid.NewString()
-	err = h.DB.WithTx(ctx, func(tx *sql.Tx) error {
+	return id, h.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
 			return err
 		}
@@ -473,19 +524,26 @@ func (h *Handlers) register(c echo.Context) error {
 		}
 		return nil
 	})
-	if err != nil {
-		removeRules(ctx, hb, written)
-		return err
+}
+
+// writeRules gives each protected rule of the registration its id and,
+// on a Parley hub, writes it into the hub's policy, answering the names
+// written. A rule the hub refuses removes those already written.
+func writeRules(ctx context.Context, hb hub.Hub, r *registration) (ids, written []string, err error) {
+	ids = make([]string, len(r.protected))
+	for i, p := range r.protected {
+		ids[i] = uuid.NewString()
+		if r.kind != hub.KindParley {
+			continue
+		}
+		rule := hubRule(ids[i], p)
+		if err := hb.WriteRule(ctx, rule); err != nil {
+			removeRules(ctx, hb, written)
+			return nil, nil, err
+		}
+		written = append(written, rule.Name)
 	}
-	w, err := find(ctx, h.DB.SqlDB, id)
-	if err != nil {
-		return err
-	}
-	v, err := h.view(ctx, h.DB.SqlDB, w)
-	if err != nil {
-		return err
-	}
-	return c.JSON(http.StatusCreated, v)
+	return ids, written, nil
 }
 
 // answerCheck answers the error of the checks: a failed check 400 with its

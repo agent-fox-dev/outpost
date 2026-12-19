@@ -48,7 +48,8 @@ type fakeLibpod struct {
 	hang      bool
 	killed    map[string]chan struct{}
 	removed   []string
-	createErr int // a status to answer containers/create with
+	createErr int  // a status to answer containers/create with
+	createBad bool // answer containers/create with a body that is not JSON
 }
 
 // frame is one write of a container: stream 1 is stdout, 2 is stderr.
@@ -212,6 +213,11 @@ func (f *fakeLibpod) createContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.created = append(f.created, spec)
+	if f.createBad {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, "created")
+		return
+	}
 	id := "c" + strconv.Itoa(len(f.created))
 	f.killed[id] = make(chan struct{})
 	w.Header().Set("Content-Type", "application/json")
@@ -511,4 +517,34 @@ func TestPodman_EngineErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPodman_RunRemovesAContainerWhoseIDItCannotRead(t *testing.T) {
+	f := startFakeLibpod(t)
+	f.images["outpost-test-git"] = true
+	f.createBad = true
+	_, err := engine.NewPodman(f.url).Run(context.Background(), engine.RunSpec{Image: "outpost-test-git", Cmd: []string{"true"}})
+	if err == nil {
+		t.Fatal("Run succeeded although the engine answered no container id")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.created) != 1 {
+		t.Fatalf("%d containers created, want 1", len(f.created))
+	}
+	name, _ := f.created[0]["name"].(string)
+	if name == "" || !slices.Contains(f.removed, name) {
+		t.Fatalf("the container created as %q was not removed (removed: %v)", name, f.removed)
+	}
+}
+
+func TestPodman_CancelledRunIsNotUnreachable(t *testing.T) {
+	f := startFakeLibpod(t)
+	f.images["outpost-test-git"] = true
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := engine.NewPodman(f.url).Run(cancelled, engine.RunSpec{Image: "outpost-test-git", Cmd: []string{"true"}})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, engine.ErrUnreachable) {
+		t.Fatalf("Run with a cancelled context = %v, want context.Canceled and not unreachable", err)
+	}
 }

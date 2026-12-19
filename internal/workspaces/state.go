@@ -1,7 +1,6 @@
 package workspaces
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -12,10 +11,13 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
+
+// MsgRecheckRaced is the refusal of a recheck whose workspace's settings
+// changed while its checks ran.
+const MsgRecheckRaced = "workspace changed during the recheck; recheck it again"
 
 // SetState stores the state of the workspace id, StateGreen, StateRed or
 // StateHeld, and the reason it gives for it, in tx. An id that names no
@@ -57,11 +59,7 @@ func (h *Handlers) recheck(c echo.Context) error {
 		return err
 	}
 	hb := watchPolicy(opened)
-	eng := h.Engine
-	if eng == nil {
-		eng = engine.Unavailable
-	}
-	items, err := runChecks(ctx, eng, target{
+	items, err := runChecks(ctx, h.containers(), target{
 		hub: hb, kind: w.Hub, defaultBranch: w.DefaultBranch, image: w.Image,
 		healthCommand: w.HealthCommand, healthTimeout: time.Duration(w.HealthTimeoutS) * time.Second,
 		acceptWeak: w.WeakPolicy,
@@ -82,6 +80,16 @@ func (h *Handlers) recheck(c echo.Context) error {
 	err = h.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
 			return err
+		}
+		now, err := find(ctx, tx, w.ID)
+		if err != nil {
+			return err
+		}
+		if now.HealthCommand != w.HealthCommand || now.HealthTimeoutS != w.HealthTimeoutS ||
+			now.Image != w.Image || now.WeakPolicy != w.WeakPolicy {
+			// The checks ran on settings that are no longer the stored
+			// ones, so their state is not the workspace's.
+			return echo.NewHTTPError(http.StatusConflict, MsgRecheckRaced)
 		}
 		if err := SetState(ctx, tx, w.ID, state, reason); err != nil {
 			return err
@@ -139,7 +147,6 @@ func (h *Handlers) issues(c echo.Context) error {
 	if list == nil {
 		list = []hub.Issue{}
 	}
-	slices.SortFunc(list, func(a, b hub.Issue) int { return cmp.Compare(a.Number, b.Number) })
 	return c.JSON(http.StatusOK, map[string][]hub.Issue{"issues": list})
 }
 

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
@@ -378,5 +379,34 @@ func TestRegister_RefusedRuleWriteStoresNothing(t *testing.T) {
 	}
 	if names := ruleNames(p.Policy("refused-rule")); len(names) != 0 {
 		t.Errorf("the hub's policy holds the rules %v, want none", names)
+	}
+}
+
+func TestUnprotect_RefusedStoreRestoresTheHubRule(t *testing.T) {
+	f := newFixture(t)
+	id := f.mustRegister(t, parleyBody(t, f.parley, "restore"))["id"].(string)
+	db := f.mustProtect(t, id, map[string]any{"glob": "db/**", "block": true})
+
+	// The Admin is demoted while the hub removes the rule, so the store
+	// that follows is refused.
+	f.parley.SetDelay(fakeparley.RoutePutPolicy, 400*time.Millisecond)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if _, err := f.s.DB().SqlDB.Exec(`UPDATE users SET role = 'member' WHERE id = ?`, f.adminID); err != nil {
+			t.Error(err)
+		}
+	}()
+	status, message, _ := f.unprotect(t, id, "db/**")
+	if status != http.StatusForbidden {
+		t.Fatalf("got %d %q, want 403 once the caller is no longer an Admin", status, message)
+	}
+	if _, err := f.s.DB().SqlDB.Exec(`UPDATE users SET role = 'admin' WHERE id = ?`, f.adminID); err != nil {
+		t.Fatal(err)
+	}
+	if listed := outpostPaths(f.protectedPaths(t, id)); len(listed) != 1 || listed[0].ID != db.ID {
+		t.Fatalf("the workspace lists %+v, want the rule kept", listed)
+	}
+	if names := ruleNames(f.parley.Policy("restore")); !slices.Contains(names, "outpost-"+db.ID) {
+		t.Fatalf("the hub's policy lost outpost-%s although the rule is kept: %v", db.ID, names)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
@@ -278,6 +279,36 @@ func TestPolicy_PlainGit(t *testing.T) {
 			if e.Action == weakAction {
 				t.Errorf("audited %+v for a policy that requires the checks", e)
 			}
+		}
+	})
+}
+
+func TestWeakPolicy_GitHubProtectionUnreadable(t *testing.T) {
+	f := newFixture(t)
+	t.Run("a refusal is the reason work items wait", func(t *testing.T) {
+		b, _ := githubBody(t, f.github, "forbidden")
+		g := fakegithub.New(t)
+		g.AddRepo(t, "acme/forbidden")
+		g.SetError(fakegithub.RouteRequiredChecks, http.StatusForbidden, "Resource not accessible by integration")
+		b["hub_url"], b["credential"] = g.URL(), g.Token()
+		v := f.mustRegister(t, b)
+		want := "branch protection could not be read: hub answered 403: Resource not accessible by integration"
+		if v["items_allowed"] != false || v["items_reason"] != want {
+			t.Fatalf("items_allowed %v, items_reason %q, want false with %q", v["items_allowed"], v["items_reason"], want)
+		}
+	})
+	t.Run("a hub that cannot answer stores nothing", func(t *testing.T) {
+		b, _ := githubBody(t, f.github, "broken")
+		g := fakegithub.New(t)
+		g.AddRepo(t, "acme/broken")
+		g.SetError(fakegithub.RouteRequiredChecks, http.StatusBadGateway, "Server Error")
+		b["hub_url"], b["credential"] = g.URL(), g.Token()
+		r := f.register(t, b)
+		if r.Status != http.StatusServiceUnavailable || !strings.HasPrefix(r.ErrorMessage(), "hub "+g.URL()+" unreachable: ") {
+			t.Fatalf("got %d %q, want 503 naming the hub", r.Status, r.ErrorMessage())
+		}
+		if f.rows(t, "broken") != 0 {
+			t.Fatal("a registration whose protection could not be read stored the workspace")
 		}
 	})
 }

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The kinds of hub.
@@ -197,7 +198,7 @@ type Spec struct {
 	// Credential is the token the hub is called with; optional for Git.
 	Credential []byte
 	// CredentialUser is the user name of Git's HTTP Basic credential;
-	// "git" when empty.
+	// DefaultCredentialUser when empty.
 	CredentialUser string
 	// DefaultBranch is the branch whose protection a GitHub Policy reads;
 	// empty means the repository's default branch.
@@ -316,6 +317,14 @@ type answer struct {
 // ctx's deadline ends, is an *UnreachableError; an error status a
 // *StatusError.
 func (c caller) do(ctx context.Context, method, url string, body any, header http.Header) (answer, error) {
+	// Each call has its own deadline: callTimeout, or the one the caller's
+	// withDeadline named (Parley's sync).
+	d := callTimeout
+	if v, ok := ctx.Value(deadlineKey{}).(time.Duration); ok {
+		d = v
+	}
+	ctx, cancel := withDeadline(ctx, d)
+	defer cancel()
 	var rd io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -347,7 +356,7 @@ func (c caller) do(ctx context.Context, method, url string, body any, header htt
 		return answer{}, c.unreachable(ctx, err)
 	}
 	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(c.message(data))
+		msg := oneLine(c.message(data))
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
@@ -370,9 +379,36 @@ func (c caller) json(ctx context.Context, method, url string, body any, header h
 	return a, nil
 }
 
+// maxMessage bounds the hub's error message Outpost repeats.
+const maxMessage = 200
+
+// oneLine is the first line of a hub's error message that is not blank, cut
+// to maxMessage bytes: a page of HTML is not an answer to repeat.
+func oneLine(msg string) string {
+	for line := range strings.Lines(msg) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) > maxMessage {
+			cut := maxMessage
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut] + "…"
+		}
+		return line
+	}
+	return ""
+}
+
 // unreachable is the error of a call that got no answer: the deadline that
-// ended it, or why it could not connect.
+// ended it, or why it could not connect. A call its caller cancelled is
+// not the hub's fault: its error is the context's.
 func (c caller) unreachable(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &UnreachableError{Name: c.name, Reason: noAnswer(ctx)}
 	}

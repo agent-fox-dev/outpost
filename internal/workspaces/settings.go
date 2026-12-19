@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -14,16 +13,15 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
-// msgUnknownRole is the refusal of a settings change naming a role that is
-// not planner, implementer or reviewer.
+// msgUnknownRole is the refusal of models naming a role that is not
+// planner, implementer or reviewer.
 func msgUnknownRole(role string) string { return "unknown role " + role }
 
 // IDOf is the id of the workspace ref names, by id, else by name, read
 // with q (a *sql.DB or a *sql.Tx); ErrNotFound when it names none.
 func IDOf(ctx context.Context, q rowQuerier, ref string) (string, error) {
 	var id string
-	err := q.QueryRowContext(ctx,
-		`SELECT id FROM outpost_workspaces WHERE id = ?1 OR name = ?1 ORDER BY id = ?1 DESC LIMIT 1`, ref).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id`+byRef, ref).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -101,19 +99,9 @@ func readSettings(c echo.Context) (*settings, error) {
 // unknown role is refused first, then the roles are checked in the order
 // planner, implementer, reviewer.
 func readModelChanges(raw json.RawMessage) (map[string]*Model, error) {
-	var byRole map[string]json.RawMessage
-	if json.Unmarshal(raw, &byRole) != nil || byRole == nil {
-		return nil, bad(MsgBadModels)
-	}
-	var unknown []string
-	for role := range byRole {
-		if !slices.Contains(roles, role) {
-			unknown = append(unknown, role)
-		}
-	}
-	if len(unknown) > 0 {
-		slices.Sort(unknown)
-		return nil, bad(msgUnknownRole(unknown[0]))
+	byRole, err := modelsByRole(raw)
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]*Model{}
 	for _, role := range roles {
@@ -125,15 +113,10 @@ func readModelChanges(raw json.RawMessage) (map[string]*Model, error) {
 			out[role] = nil
 			continue
 		}
-		one, err := json.Marshal(map[string]json.RawMessage{role: m})
+		model, err := readModel(role, m)
 		if err != nil {
 			return nil, err
 		}
-		read, err := readModels(one)
-		if err != nil {
-			return nil, err
-		}
-		model := read[role]
 		out[role] = &model
 	}
 	return out, nil

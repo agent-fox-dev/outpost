@@ -227,6 +227,18 @@ func TestRegister_RejectsBadFields(t *testing.T) {
 			b["protected"] = []any{map[string]any{"glob": "a/**"}}
 		}, "protected[0]: give either approver or block"},
 		{"credential_user on github", "bad-cred-user", "github", func(b map[string]any) { b["credential_user"] = "deploy" }, "credential_user applies to git"},
+		{"a hub_url holding a credential", "bad-hub-url-userinfo", "parley", func(b map[string]any) {
+			b["hub_url"] = strings.Replace(b["hub_url"].(string), "http://", "http://x:secret@", 1)
+		}, "hub_url must not hold a credential; send it as credential"},
+		{"a model for an unknown role", "bad-models-1", "parley", func(b map[string]any) {
+			b["models"] = map[string]any{"tester": map[string]any{"model": "m"}, "planner": map[string]any{"model": "m"}}
+		}, "unknown role tester"},
+		{"an empty model", "bad-models-2", "parley", func(b map[string]any) {
+			b["models"] = map[string]any{"planner": map[string]any{"model": ""}}
+		}, "models.planner.model must be 1 to 128 characters"},
+		{"an empty provider", "bad-models-3", "parley", func(b map[string]any) {
+			b["models"] = map[string]any{"reviewer": map[string]any{"model": "m", "provider": ""}}
+		}, "models.reviewer.provider must be 1 to 64 characters"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,10 +254,11 @@ func TestRegister_RejectsBadFields(t *testing.T) {
 			if f.rows(t, name) != 0 || f.rows(t, tc.slug) != 0 {
 				t.Errorf("a refused registration stored a workspace")
 			}
-			if reqs := requestsFor(f.parley, tc.slug); len(reqs) != 0 {
+			// No case of this test calls a hub, so any request is one.
+			if reqs := f.parley.Requests(); len(reqs) != 0 {
 				t.Errorf("the Parley hub was called: %v", routesOf(reqs))
 			}
-			if reqs := githubRequestsFor(f.github, tc.slug); len(reqs) != 0 {
+			if reqs := f.github.Requests(); len(reqs) != 0 {
 				t.Errorf("the GitHub API was called %d times", len(reqs))
 			}
 			if runs := f.runs(imageOf(tc.slug)); len(runs) != 0 {
@@ -265,10 +278,28 @@ func TestRegister_RejectsBadFields(t *testing.T) {
 		}
 	})
 
+	// Not parallel: it runs before the parallel cases, so the whole
+	// database, the hubs and the engine are its to observe.
 	t.Run("a body that is not JSON", func(t *testing.T) {
-		t.Parallel()
 		r := f.s.DoRaw(t, http.MethodPost, "/api/v1/workspaces", f.adminKey, []byte("not json"))
 		wantError(t, r, http.StatusBadRequest, "body must be a JSON object")
+		var n int
+		if err := f.s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_workspaces`).Scan(&n); err != nil || n != 0 {
+			t.Errorf("a refused registration stored %d workspaces (%v)", n, err)
+		}
+		if len(f.parley.Requests()) != 0 || len(f.github.Requests()) != 0 || len(f.engine.Runs()) != 0 {
+			t.Errorf("a refused registration called a hub or the engine")
+		}
+	})
+
+	t.Run("a git repo URL holding a credential", func(t *testing.T) {
+		t.Parallel()
+		silent := gitrepo.SilentListener(t, "127.0.0.1:0")
+		b := baseBody("bad-git-userinfo", "git", "http://x:secret@"+silent.Addr+"/repo.git")
+		wantError(t, f.register(t, b), http.StatusBadRequest, "repo must not hold a credential; send it as credential")
+		if silent.Connections() != 0 || len(f.runs(imageOf("bad-git-userinfo"))) != 0 || f.rows(t, "bad-git-userinfo") != 0 {
+			t.Errorf("a refused registration called the hub or the engine, or stored the workspace")
+		}
 	})
 
 	// The passing sides of the bounds.

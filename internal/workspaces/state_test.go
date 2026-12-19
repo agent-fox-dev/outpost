@@ -559,3 +559,25 @@ func TestEngineUnreachable(t *testing.T) {
 	wantPrefix(t, f.recheck(t, "engine-away"), http.StatusServiceUnavailable, unreachable)
 	wantState(t, f.workspace(t, "engine-away"), "red", before["state_reason"].(string), false)
 }
+
+func TestRecheck_RefusesWhenTheSettingsChangedMeanwhile(t *testing.T) {
+	f := newFixture(t)
+	b, _, _ := gitBody(t, "moving")
+	id := f.mustRegister(t, b)["id"].(string)
+	if r := f.s.Do(t, http.MethodPatch, "/api/v1/workspaces/"+id, f.adminKey, map[string]any{"health_command": "sleep 1; exit 1"}); r.Status != http.StatusOK {
+		t.Fatalf("PATCH: %d %s", r.Status, r.Body)
+	}
+
+	done := make(chan *servertest.Response, 1)
+	go func() { done <- f.recheck(t, id) }()
+	time.Sleep(300 * time.Millisecond)
+	// The health command is put right while the recheck runs the old one.
+	if r := f.s.Do(t, http.MethodPatch, "/api/v1/workspaces/"+id, f.adminKey, map[string]any{"health_command": "true"}); r.Status != http.StatusOK {
+		t.Fatalf("PATCH during the recheck: %d %s", r.Status, r.Body)
+	}
+	r := <-done
+	wantError(t, r, http.StatusConflict, "workspace changed during the recheck; recheck it again")
+	if w := f.workspace(t, id); w["state"] != "green" || w["state_reason"] != "" {
+		t.Fatalf("the workspace is %v (%v), want it green as before the recheck", w["state"], w["state_reason"])
+	}
+}
