@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -246,10 +247,18 @@ func TestServe_FirstStartCreatesTeamAndPrintsTokenOnce(t *testing.T) {
 		{"environment", nil, []string{"OUTPOST_ADMIN_EMAIL=admin@example.com", "OUTPOST_TEAM_NAME=crew"}, "crew"},
 		{"default team name", []string{"--admin-email", "admin@example.com"}, nil, "team"},
 	}
+	var keys [][]byte
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newInstallDirs(t)
 			s := startServe(t, d, tc.args, tc.env...)
+			key := secretKey(t, d)
+			for _, k := range keys {
+				if bytes.Equal(k, key) {
+					t.Fatalf("a first start in another configuration directory wrote the same secret key %x", key)
+				}
+			}
+			keys = append(keys, key)
 			tokens := adminTokenPattern.FindAllString(s.stdout.String(), -1)
 			if len(tokens) != 1 {
 				t.Fatalf("stdout holds %d admin tokens, want 1:\n%s", len(tokens), s.stdout)
@@ -275,6 +284,7 @@ func TestServe_RestartKeepsTeamAndPrintsNoToken(t *testing.T) {
 		t.Fatalf("first start printed no admin token:\n%s", first.stdout)
 	}
 	first.stop(t)
+	key := secretKey(t, d)
 
 	later := []struct {
 		name string
@@ -295,6 +305,183 @@ func TestServe_RestartKeepsTeamAndPrintsNoToken(t *testing.T) {
 				t.Fatalf("organizations = %v, want [acme]", got)
 			}
 			s.stop(t)
+			if got := secretKey(t, d); !bytes.Equal(got, key) {
+				t.Fatalf("the restart changed the secret key from %x to %x", key, got)
+			}
+		})
+	}
+}
+
+// secretKey returns the install's secret key file, failing the test unless
+// it is 32 bytes, not all zero, with permission bits 0600.
+func secretKey(t *testing.T, d installDirs) []byte {
+	t.Helper()
+	path := filepath.Join(d.config, "secret.key")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("secret key file: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("secret key file mode = %#o, want 0600", mode)
+	}
+	key, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(key) != 32 {
+		t.Fatalf("secret key file is %d bytes, want 32", len(key))
+	}
+	if bytes.Equal(key, make([]byte, 32)) {
+		t.Fatal("secret key file is 32 zero bytes")
+	}
+	return key
+}
+
+// freePort returns a loopback TCP port nothing listened on a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	return port
+}
+
+// seedSealedRow inserts one row holding a sealed value into table, through
+// the install's database file.
+func seedSealedRow(t *testing.T, d installDirs, table string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.data, "apikit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sealed := bytes.Repeat([]byte{0xa5}, 40)
+	at := "2026-01-02T03:04:05.000Z"
+	switch table {
+	case "outpost_secrets":
+		_, err = db.Exec(`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at, updated_by)
+			VALUES ('7f9c2ba4-e88f-4e6c-9b51-1a2b3c4d5e6f', 'team', '', 'NPM_TOKEN', ?, ?, NULL)`, sealed, at)
+	case "outpost_agent_accounts":
+		_, err = db.Exec(`INSERT INTO outpost_agent_accounts (id, owner_id, agent, kind, name, sealed, created_at, created_by)
+			VALUES ('0d6a3f1e-5b7c-4d2e-8f90-a1b2c3d4e5f6', '', 'codex', 'api_key', 'ci', ?, ?, NULL)`, sealed, at)
+	default:
+		t.Fatalf("no seed for table %q", table)
+	}
+	if err != nil {
+		t.Fatalf("seeding %s: %v", table, err)
+	}
+}
+
+// dialer tries to connect to addr every 20 ms until stopped, and reports
+// whether any attempt connected.
+type dialer struct {
+	stop      chan struct{}
+	done      chan struct{}
+	connected bool
+}
+
+func startDialer(addr string) *dialer {
+	d := &dialer{stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		for {
+			if conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
+				conn.Close()
+				d.connected = true
+			}
+			select {
+			case <-d.stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}()
+	return d
+}
+
+// connectedAny stops the dialer and reports whether it ever connected.
+func (d *dialer) connectedAny() bool {
+	close(d.stop)
+	<-d.done
+	return d.connected
+}
+
+func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
+	type keyState struct {
+		name   string
+		change func(key []byte) []byte // nil deletes the file
+	}
+	deleted := keyState{"secret.key deleted", nil}
+	short := keyState{"secret.key truncated to 31 bytes", func(k []byte) []byte { return k[:31] }}
+	long := keyState{"secret.key extended to 33 bytes", func(k []byte) []byte { return append(k, 0x5a) }}
+
+	type tc struct {
+		seed  string // the table holding a sealed row, or "" for none
+		state keyState
+	}
+	var cases []tc
+	for _, seed := range []string{"outpost_secrets", "outpost_agent_accounts"} {
+		for _, st := range []keyState{deleted, short, long} {
+			cases = append(cases, tc{seed, st})
+		}
+	}
+	cases = append(cases, tc{"", short}, tc{"", long})
+
+	for _, c := range cases {
+		seedName := "no sealed row"
+		if c.seed != "" {
+			seedName = "sealed row in " + c.seed
+		}
+		t.Run(seedName+", "+c.state.name, func(t *testing.T) {
+			d := installDirs{config: t.TempDir(), data: t.TempDir()}
+			port := freePort(t)
+			writeConfig(t, d, fmt.Sprintf("[server]\nport = %d\nbind = \"127.0.0.1\"\n", port))
+			first := startServe(t, d, []string{"--admin-email", "admin@example.com"})
+			first.stop(t)
+
+			path := filepath.Join(d.config, "secret.key")
+			key := secretKey(t, d)
+			if c.seed != "" {
+				seedSealedRow(t, d, c.seed)
+			}
+			var want string
+			var changed []byte
+			if c.state.change == nil {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				want = "secret key missing: " + path
+			} else {
+				changed = c.state.change(bytes.Clone(key))
+				if err := os.WriteFile(path, changed, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want = "secret key " + path + " is not 32 bytes"
+			}
+
+			dial := startDialer(fmt.Sprintf("127.0.0.1:%d", port))
+			code, stdout, stderr := runServe(t, d, nil)
+			if dial.connectedAny() {
+				t.Errorf("a connection to port %d succeeded while the refused start ran", port)
+			}
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("stderr does not hold %q:\n%s", want, stderr)
+			}
+			got, err := os.ReadFile(path)
+			switch {
+			case changed == nil && !os.IsNotExist(err):
+				t.Fatalf("the refused start wrote a secret key file (read error %v)", err)
+			case changed != nil && err != nil:
+				t.Fatalf("reading the key file after the refused start: %v", err)
+			case changed != nil && !bytes.Equal(got, changed):
+				t.Fatalf("the refused start rewrote the key file: %x, want %x", got, changed)
+			}
 		})
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
+	"github.com/agent-fox-dev/outpost/internal/vault"
 )
 
 // MountPoint is where the API is served, whatever config.toml says: apikit's
@@ -52,6 +53,7 @@ type Server struct {
 	api    *apikit.Server
 	db     *apikit.DB
 	teamID string
+	vault  *vault.Vault
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -112,6 +114,12 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if err := store.Migrate(ctx, db.SqlDB); err != nil {
 		return nil, err
 	}
+	// The secret key is loaded before anything listens: a start whose key
+	// cannot open the values already sealed serves nothing.
+	v, err := loadVault(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	teamID, err := team.EnsureTeam(ctx, db, opts.TeamName)
 	if err != nil {
 		return nil, err
@@ -148,7 +156,19 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	members := &team.Members{DB: db, TeamID: teamID}
 	members.Register(teamGroup)
 
-	return &Server{api: api, db: db, teamID: teamID}, nil
+	return &Server{api: api, db: db, teamID: teamID, vault: v}, nil
+}
+
+// loadVault loads the secret key from apikit's configuration directory,
+// creating it only while no sealed value is stored.
+func loadVault(ctx context.Context, db *apikit.DB) (*vault.Vault, error) {
+	var sealed int
+	if err := db.SqlDB.QueryRowContext(ctx,
+		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)`,
+	).Scan(&sealed); err != nil {
+		return nil, fmt.Errorf("counting the sealed values: %w", err)
+	}
+	return vault.Load(apikit.ConfigDir(), sealed > 0)
 }
 
 // printAdminToken writes the token apikit's bootstrap left in the admin_token
@@ -192,3 +212,6 @@ func (s *Server) DB() *apikit.DB { return s.db }
 
 // TeamID is the id of the team's organization.
 func (s *Server) TeamID() string { return s.teamID }
+
+// Vault seals and opens values under the server's secret key.
+func (s *Server) Vault() *vault.Vault { return s.vault }

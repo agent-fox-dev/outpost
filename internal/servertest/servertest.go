@@ -26,6 +26,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
+	"github.com/agent-fox-dev/outpost/internal/vault"
 )
 
 // AdminEmail is the bootstrap admin email every test server starts with.
@@ -190,6 +191,10 @@ func (s *Server) TeamID() string { return s.srv.TeamID() }
 
 // DB is the database the server opened.
 func (s *Server) DB() *apikit.DB { return s.srv.DB() }
+
+// Vault is the server's vault, under the secret key in its configuration
+// directory.
+func (s *Server) Vault() *vault.Vault { return s.srv.Vault() }
 
 // Response is one answer of the server.
 type Response struct {

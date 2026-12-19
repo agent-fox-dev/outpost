@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "agent_accounts_secrets_and_audit",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-19T20:46:28Z",
   "activation": {
     "profile": "full",
     "intent_hash": "6514767b1a135655a3f1e2af82f7e6b26db982e37db912cf427b80bd10772ca2",
@@ -15,7 +15,120 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_FirstStartCreatesTeamAndPrintsTokenOnce",
+              "failed": {
+                "at": "2026-12-19T20:45:00Z",
+                "tree": "fe58efbe50779fa9db0825109e88d6f1c328879d",
+                "commit": "fc4dfcd14c4ec872eb8f040b3b040564e66b539e",
+                "patch": "6428489df63dfaff50d7e1090b25ad34283fb5e922370864393da9ae59c8a448"
+              },
+              "passed": {
+                "at": "2026-12-19T20:46:26Z",
+                "tree": "0893cab363aa8307cf00be479f001339c96acf5a"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestServe_RestartKeepsTeamAndPrintsNoToken",
+              "failed": {
+                "at": "2026-12-19T20:45:00Z",
+                "tree": "fe58efbe50779fa9db0825109e88d6f1c328879d",
+                "commit": "fc4dfcd14c4ec872eb8f040b3b040564e66b539e",
+                "patch": "6428489df63dfaff50d7e1090b25ad34283fb5e922370864393da9ae59c8a448"
+              },
+              "passed": {
+                "at": "2026-12-19T20:46:26Z",
+                "tree": "0893cab363aa8307cf00be479f001339c96acf5a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "0d110b7fd02d31dfbd3635599f178366aa5f234d67e04a270f39dece5107cd2f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_SecretKeyMissingOrBroken",
+              "failed": {
+                "at": "2026-12-19T20:45:00Z",
+                "tree": "fe58efbe50779fa9db0825109e88d6f1c328879d",
+                "commit": "fc4dfcd14c4ec872eb8f040b3b040564e66b539e",
+                "patch": "6428489df63dfaff50d7e1090b25ad34283fb5e922370864393da9ae59c8a448"
+              },
+              "passed": {
+                "at": "2026-12-19T20:46:26Z",
+                "tree": "0893cab363aa8307cf00be479f001339c96acf5a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "0d110b7fd02d31dfbd3635599f178366aa5f234d67e04a270f39dece5107cd2f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/vault:TestSeal_IsAESGCMUnderTheKeyFile",
+              "failed": {
+                "at": "2026-12-19T20:45:00Z",
+                "tree": "fe58efbe50779fa9db0825109e88d6f1c328879d",
+                "commit": "fc4dfcd14c4ec872eb8f040b3b040564e66b539e",
+                "patch": "6428489df63dfaff50d7e1090b25ad34283fb5e922370864393da9ae59c8a448"
+              },
+              "passed": {
+                "at": "2026-12-19T20:46:26Z",
+                "tree": "0893cab363aa8307cf00be479f001339c96acf5a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/vault/vault_test.go",
+              "red": "b453b6638a233406280a5148df84d0a9ff85f5db62e8725de734079eacbf54eb"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "0d110b7fd02d31dfbd3635599f178366aa5f234d67e04a270f39dece5107cd2f"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "21efc29544a74bac1bf4fc240e14eedb28ec319f737d6c8d355e5e45df986f60"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "03203ca1c5d060e8ce94a0b2c8d909642da76c311ed3730844ce2c10cd1e7d0e"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "f466393d0a067beebc1707442a9c546d7437f10ccbac59b2e71be0d618cb9327"
+        },
+        {
+          "path": "internal/vault/vault.go",
+          "sha256": "ab8b55353e5afe76cda8fe2fd3a1261080ab597a164edf685cde6dea3a21c5bb"
+        },
+        {
+          "path": "internal/vault/vault_test.go",
+          "sha256": "b453b6638a233406280a5148df84d0a9ff85f5db62e8725de734079eacbf54eb"
+        }
+      ]
     },
     {
       "id": 2,
