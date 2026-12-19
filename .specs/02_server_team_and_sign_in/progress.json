@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "server_team_and_sign_in",
   "schema_version": 3,
-  "updated_at": "2026-12-19T13:23:04Z",
+  "updated_at": "2026-12-19T13:24:31Z",
   "activation": {
     "profile": "full",
     "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
@@ -1088,7 +1088,59 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_InvitedPersonJoins",
+              "passed": {
+                "at": "2026-12-19T13:24:30Z",
+                "tree": "25ec8282691e9aa6f3add0adaf48e8e8d00b208d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "8d0485ac0fd0cf35e7a9d01f87a36ae3e5736390564f6bff3e353fc5bef80480"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_RemoveMemberKeepsLastAdmin",
+              "passed": {
+                "at": "2026-12-19T13:24:30Z",
+                "tree": "25ec8282691e9aa6f3add0adaf48e8e8d00b208d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "8d0485ac0fd0cf35e7a9d01f87a36ae3e5736390564f6bff3e353fc5bef80480"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./test/compose:TestComposeFile_DeclaresTheInstall"
+            }
+          ],
+          "files": [
+            {
+              "path": "test/compose/install_test.go",
+              "red": "42674a45f4994f0fc7ff14f30dcc65153f3977530d94e8e50d5898629a44def7"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
