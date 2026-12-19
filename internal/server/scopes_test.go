@@ -88,8 +88,22 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 		id, _ := s.MakeMember(t, "scoped-"+string(rune('a'+n)))
 		return id
 	}
+	newAccount := func(t *testing.T) string { return created(t, s, "/api/v1/me/accounts", adminKey, "subscription") }
+	newTeamKey := func(t *testing.T) string { return created(t, s, "/api/v1/team/keys", adminKey, "api_key") }
+	accountBody := map[string]any{"agent": "codex", "kind": "api_key", "name": "scoped", "credential": "sk-scoped"}
+	keyBody := map[string]any{"agent": "codex", "name": "scoped", "credential": "sk-scoped"}
 	endpoints := []endpoint{
 		{"list the team", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team" }, nil},
+		{"connect an account", "me:manage", http.MethodPost, func(*testing.T) string { return "/api/v1/me/accounts" }, accountBody},
+		{"list own accounts", "me:manage", http.MethodGet, func(*testing.T) string { return "/api/v1/me/accounts" }, nil},
+		{"remove an own account", "me:manage", http.MethodDelete, func(t *testing.T) string { return "/api/v1/me/accounts/" + newAccount(t) }, nil},
+		{"preview a session", "me:manage", http.MethodGet, func(t *testing.T) string {
+			newAccount(t)
+			return "/api/v1/me/session-preview?agent=codex"
+		}, nil},
+		{"add a team key", "team:admin", http.MethodPost, func(*testing.T) string { return "/api/v1/team/keys" }, keyBody},
+		{"list team keys", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team/keys" }, nil},
+		{"remove a team key", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/keys/" + newTeamKey(t) }, nil},
 		{"create an invite", "team:admin", http.MethodPost, func(*testing.T) string { return "/api/v1/team/invites" }, map[string]any{}},
 		{"list invites", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/invites" }, nil},
 		{"revoke an invite", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/invites/" + newInvite(t) }, nil},
@@ -101,12 +115,16 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 			path := e.path(t)
 			without := s.CreatePAT(t, adminKey, servertest.ScopesBut(e.scope)...)
 			invites, members := snapshot(t, s)
+			accounts := storedAccounts(t, s)
 			r := s.Do(t, e.method, path, without, e.body)
 			if r.Status != http.StatusForbidden || r.ErrorMessage() != "insufficient permissions" {
 				t.Fatalf("without %s: got %d %q, want 403 insufficient permissions", e.scope, r.Status, r.ErrorMessage())
 			}
 			if i, m := snapshot(t, s); i != invites || m != members {
 				t.Fatal("the refused call changed the invites or the members")
+			}
+			if a := storedAccounts(t, s); a != accounts {
+				t.Fatal("the refused call changed the accounts or the team keys")
 			}
 			with := s.CreatePAT(t, adminKey, e.scope)
 			if r := s.Do(t, e.method, path, with, e.body); r.Status < 200 || r.Status >= 300 {
@@ -116,11 +134,55 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 	}
 }
 
+// created adds an account or a team key with the kind through the
+// credential and returns its id.
+func created(t *testing.T, s *servertest.Server, path, credential, kind string) string {
+	t.Helper()
+	r := s.Do(t, http.MethodPost, path, credential, map[string]any{
+		"agent": "codex", "kind": kind, "name": "fixture", "credential": "sk-fixture",
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("POST %s: status %d: %s", path, r.Status, r.Body)
+	}
+	var a struct {
+		ID string `json:"id"`
+	}
+	r.JSON(t, &a)
+	return a.ID
+}
+
+// storedAccounts renders every stored account and team key, without their
+// sealed credentials.
+func storedAccounts(t *testing.T, s *servertest.Server) string {
+	t.Helper()
+	rows, err := s.DB().SqlDB.Query(`SELECT id, owner_id, agent, kind, name FROM outpost_agent_accounts ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var id, owner, agent, kind, name string
+		if err := rows.Scan(&id, &owner, &agent, &kind, &name); err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString(strings.Join([]string{id, owner, agent, kind, name}, "|") + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
 func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 	s := servertest.New(t)
 	_, adminKey := s.AdminKey(t)
-	targetID, _ := s.MakeMember(t, "target")
+	targetID, targetKey := s.MakeMember(t, "target")
 	pending := s.CreateInvite(t, adminKey, "member")
+	accountID := created(t, s, "/api/v1/me/accounts", targetKey, "api_key")
+	teamKeyID := created(t, s, "/api/v1/team/keys", adminKey, "api_key")
+	accountBody := map[string]any{"agent": "codex", "kind": "api_key", "name": "x", "credential": "sk-x"}
+	keyBody := map[string]any{"agent": "codex", "name": "x", "credential": "sk-x"}
 
 	// A revoked API key: signing in again revokes the earlier key.
 	_, revokedKey := s.SignIn(t, "rev", "rev@example.com")
@@ -158,11 +220,19 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 		{http.MethodPost, "/api/v1/invites/" + pending.Token + "/accept", nil},
 		{http.MethodPatch, "/api/v1/team/members/" + targetID, map[string]any{"role": "admin"}},
 		{http.MethodDelete, "/api/v1/team/members/" + targetID, nil},
+		{http.MethodPost, "/api/v1/me/accounts", accountBody},
+		{http.MethodGet, "/api/v1/me/accounts", nil},
+		{http.MethodDelete, "/api/v1/me/accounts/" + accountID, nil},
+		{http.MethodGet, "/api/v1/me/session-preview?agent=codex", nil},
+		{http.MethodPost, "/api/v1/team/keys", keyBody},
+		{http.MethodGet, "/api/v1/team/keys", nil},
+		{http.MethodDelete, "/api/v1/team/keys/" + teamKeyID, nil},
 	}
 	for _, c := range credentials {
 		for _, rt := range routes {
 			t.Run(c.name+" "+rt.method+" "+rt.path, func(t *testing.T) {
 				invites, members := snapshot(t, s)
+				accounts := storedAccounts(t, s)
 				r := s.Do(t, rt.method, rt.path, c.credential, rt.body)
 				var env struct {
 					Error struct {
@@ -175,6 +245,9 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 				}
 				if i, m := snapshot(t, s); i != invites || m != members {
 					t.Fatal("the refused call changed the invites or the members")
+				}
+				if a := storedAccounts(t, s); a != accounts {
+					t.Fatal("the refused call changed the accounts or the team keys")
 				}
 			})
 		}

@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "agent_accounts_secrets_and_audit",
   "schema_version": 3,
-  "updated_at": "2026-12-19T20:46:28Z",
+  "updated_at": "2026-12-19T20:53:51Z",
   "activation": {
     "profile": "full",
     "intent_hash": "6514767b1a135655a3f1e2af82f7e6b26db982e37db912cf427b80bd10772ca2",
@@ -132,7 +132,299 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestConnectAccount_StoresAndHidesCredential",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestConnectAccount_RejectsBadFields",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestListAccounts_OnlyTheCallersOwn",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestRemoveAccount",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestTeamKeys_AddListRemove",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/teamkeys_test.go",
+              "red": "76647b96131b818ef5ec8133e18369695a65d270f811bcb1f1a43008862a6a6d"
+            },
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestTeamKeys_RejectsSubscriptionsAndNonAdmins",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/teamkeys_test.go",
+              "red": "76647b96131b818ef5ec8133e18369695a65d270f811bcb1f1a43008862a6a6d"
+            },
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestResolve_ChoosesOwnThenTeamNeverOthers",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/resolve_test.go",
+              "red": "0a5593c4f54d4dcfea62a0230479ef1f8064618d9108d3a594068c6b371fb408"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestSessionPreview_Account",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/preview_test.go",
+              "red": "680391d5fc8be1c7bdd7283c634f35c33c20ca6101c89191969abf5cc74b09cd"
+            },
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            },
+            {
+              "path": "internal/accounts/teamkeys_test.go",
+              "red": "76647b96131b818ef5ec8133e18369695a65d270f811bcb1f1a43008862a6a6d"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestSessionPreview_NoAccount",
+              "failed": {
+                "at": "2026-12-19T20:50:25Z",
+                "tree": "0d4423fd4df07db45b0553ceb5430ac685c6e1b0",
+                "commit": "d2cdfd2df2c9eb610b3917613e599787c6275c58",
+                "patch": "da308c724287468620c08c060834b8d9908468f349e5543b60da208f75b35f56"
+              },
+              "passed": {
+                "at": "2026-12-19T20:53:51Z",
+                "tree": "16683fc231a2a69d0abb2dfb9d4c92ddbea90f7f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/preview_test.go",
+              "red": "680391d5fc8be1c7bdd7283c634f35c33c20ca6101c89191969abf5cc74b09cd"
+            },
+            {
+              "path": "internal/accounts/accounts_test.go",
+              "red": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "436a55400692692e2ffa87db4b0e0f58ddea776d42b200e5ae9a32ccd658a417"
+        },
+        {
+          "path": "internal/accounts/accounts.go",
+          "sha256": "7371e82bd74a534d4e8a0e10971c7d2b871f8efea88ff8a4fce92843ea1bbf91"
+        },
+        {
+          "path": "internal/accounts/accounts_test.go",
+          "sha256": "28ba4ae8cd4d81801fb21a1325c307a3f2fe451fec89d485ed978ebe65d6565c"
+        },
+        {
+          "path": "internal/accounts/preview.go",
+          "absent": true
+        },
+        {
+          "path": "internal/accounts/preview_test.go",
+          "sha256": "680391d5fc8be1c7bdd7283c634f35c33c20ca6101c89191969abf5cc74b09cd"
+        },
+        {
+          "path": "internal/accounts/resolve.go",
+          "sha256": "f30182496053fb52e193862f116f672a6e4c7a255a02a31f4d02bb77c84dd49c"
+        },
+        {
+          "path": "internal/accounts/resolve_test.go",
+          "sha256": "0a5593c4f54d4dcfea62a0230479ef1f8064618d9108d3a594068c6b371fb408"
+        },
+        {
+          "path": "internal/accounts/teamkeys_test.go",
+          "sha256": "76647b96131b818ef5ec8133e18369695a65d270f811bcb1f1a43008862a6a6d"
+        },
+        {
+          "path": "internal/server/scopes.go",
+          "sha256": "3563fe9bd5c1000286e4cd067c20e8f78d844096af78d0116b820403d0994352"
+        },
+        {
+          "path": "internal/server/scopes_test.go",
+          "sha256": "a77372cda18a12367666386548094473db818ed4a6dc3371a7e754d5e939b439"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "e52c8984f390a643503bc3e0c8cc2427922589a5ff642cd9a1e01d989999b3c9"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "adb4538d484c60e0bf2782dde651176842d29a21c93dd9ab718ec4e1e9f099fb"
+        },
+        {
+          "path": "internal/team/personal.go",
+          "absent": true
+        }
+      ]
     },
     {
       "id": 3,

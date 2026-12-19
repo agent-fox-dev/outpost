@@ -4,7 +4,8 @@ info:
   version: "1"
   description: |
     The HTTP API of an Outpost server: apikit's sign-in, user, key, token and
-    organization endpoints, and Outpost's team, invite and member endpoints.
+    organization endpoints, and Outpost's team, invite, member, team key and
+    personal (agent account, session preview) endpoints.
     Every operation needs a bearer credential (the bootstrap admin token, an
     API key or a personal access token) unless it says `security: []`.
     Errors use one envelope: {"error": {"code": <status>, "message": <text>}}.
@@ -204,6 +205,161 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /team/keys:
+    post:
+      operationId: addTeamKey
+      summary: Add a team API key; the credential is never shown again
+      description: |
+        Admins only; a personal access token needs `team:admin`. The kind is
+        `api_key` or left out; `subscription` answers 400 "team keys are API
+        keys; a subscription belongs to its owner". The body's fields are
+        checked in order (a JSON object, agent, kind, name, credential) and
+        the first that fails is named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTeamKeyRequest"
+      responses:
+        "201":
+          description: The team key, without its credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listTeamKeys
+      summary: The team's API keys, oldest first, without their credentials
+      description: Open to members; a personal access token needs `team:read`.
+      responses:
+        "200":
+          description: The team keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /team/keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      operationId: removeTeamKey
+      summary: Remove a team API key
+      description: |
+        Admins only; a personal access token needs `team:admin`. An id that
+        is not a team key, a member's account included, answers 404 "team
+        key not found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me/accounts:
+    post:
+      operationId: connectAccount
+      summary: Connect one of the caller's agent accounts; the credential is never shown again
+      description: |
+        A member's own credential; the admin token answers 403 "the admin
+        token has no personal accounts or secrets", and a personal access
+        token needs `me:manage`. The body's fields are checked in order (a
+        JSON object, agent, kind, name, credential) and the first that fails
+        is named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConnectAccountRequest"
+      responses:
+        "201":
+          description: The account, without its credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listOwnAccounts
+      summary: The caller's agent accounts, oldest first, without their credentials
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+      responses:
+        "200":
+          description: The caller's accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts]
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/accounts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      operationId: removeOwnAccount
+      summary: Remove one of the caller's agent accounts
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+        An id that is not the caller's own account, a team key's included,
+        answers 404 "account not found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me/session-preview:
+    get:
+      operationId: previewSession
+      summary: The account a session for the agent would run on, and the secrets it would receive
+      description: |
+        A member's own credential; a personal access token needs `me:manage`.
+        The caller's own account for the agent (a subscription before an API
+        key, within a kind the one connected last), else the team's key for
+        the agent added first. With neither, 409 "connect an account for
+        <agent>". Shows names only, never a credential or a value, and
+        records nothing.
+      parameters:
+        - name: agent
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [claude-code, codex]
+      responses:
+        "200":
+          description: The preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionPreview"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /user:
     get:
       operationId: getOwnProfile
@@ -300,7 +456,8 @@ paths:
         orgs:write, keys:read, keys:manage, tokens:read, tokens:manage,
         tokens:write) and Outpost's (tasks:read, tasks:drive, items:read,
         items:write, decisions:answer, workspaces:admin, team:admin,
-        team:read); any other answers 400 "unknown permission: <scope>".
+        team:read, me:manage); any other answers 400 "unknown permission:
+        <scope>".
       requestBody:
         required: true
         content:
@@ -1026,3 +1183,50 @@ components:
       required: [role]
       properties:
         role: { type: string, enum: [admin, member] }
+
+    Account:
+      type: object
+      description: An agent account or a team key; never its credential.
+      required: [id, agent, kind, name, created_at]
+      properties:
+        id: { type: string }
+        agent: { type: string, enum: [claude-code, codex] }
+        kind: { type: string, enum: [subscription, api_key] }
+        name: { type: string }
+        created_at: { type: string, description: RFC 3339 UTC with milliseconds }
+
+    ConnectAccountRequest:
+      type: object
+      required: [agent, kind, name, credential]
+      properties:
+        agent: { type: string, enum: [claude-code, codex] }
+        kind: { type: string, enum: [subscription, api_key] }
+        name: { type: string, minLength: 1, maxLength: 64, description: 1 to 64 characters (Unicode code points) }
+        credential: { type: string, description: 1 to 16384 bytes }
+
+    AddTeamKeyRequest:
+      type: object
+      required: [agent, name, credential]
+      properties:
+        agent: { type: string, enum: [claude-code, codex] }
+        kind: { type: string, enum: [api_key] }
+        name: { type: string, minLength: 1, maxLength: 64, description: 1 to 64 characters (Unicode code points) }
+        credential: { type: string, description: 1 to 16384 bytes }
+
+    SessionPreview:
+      type: object
+      required: [account, secrets]
+      properties:
+        account:
+          type: object
+          required: [source, id, agent, kind, name]
+          properties:
+            source: { type: string, enum: [own, team] }
+            id: { type: string }
+            agent: { type: string, enum: [claude-code, codex] }
+            kind: { type: string, enum: [subscription, api_key] }
+            name: { type: string }
+        secrets:
+          type: array
+          description: The names of the secrets the session would receive.
+          items: { type: string }

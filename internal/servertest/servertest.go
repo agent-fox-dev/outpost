@@ -84,11 +84,12 @@ func WithLogLevel(level string) Option {
 	return func(c *config) { c.logLevel = level }
 }
 
-// OutpostScopes are the eight scopes Outpost registers for personal access
+// OutpostScopes are the nine scopes Outpost registers for personal access
 // tokens.
 var OutpostScopes = []string{
 	"tasks:read", "tasks:drive", "items:read", "items:write",
 	"decisions:answer", "workspaces:admin", "team:admin", "team:read",
+	"me:manage",
 }
 
 // ScopesBut returns every Outpost scope except the one named.
@@ -226,13 +227,24 @@ func (r *Response) ErrorMessage() string {
 // (none when nil), and returns the answer.
 func (s *Server) Do(t testing.TB, method, path, credential string, body any) *Response {
 	t.Helper()
+	if body == nil {
+		return s.DoRaw(t, method, path, credential, nil)
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.DoRaw(t, method, path, credential, b)
+}
+
+// DoRaw sends a request with the credential (none when empty) and the body
+// bytes as they are, typed as JSON (no body when nil), and returns the
+// answer. It sends bodies that are not JSON, or not a JSON object.
+func (s *Server) DoRaw(t testing.TB, method, path, credential string, body []byte) *Response {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader = bytes.NewReader(b)
+		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequest(method, s.URL+path, reader)
 	if err != nil {

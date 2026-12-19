@@ -1,0 +1,43 @@
+# 2026/12/19 21:50:16.689092 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw members: 4
+# 2026/12/19 21:50:16.689097 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw inserts: 4
+# 2026/12/19 21:50:16.689098 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw agent 0: "claude-code"
+# 2026/12/19 21:50:16.689100 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw team 0: true
+# 2026/12/19 21:50:16.689218 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw agent 1: "claude-code"
+# 2026/12/19 21:50:16.689220 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw team 1: false
+# 2026/12/19 21:50:16.689222 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw owner 1: "member-2"
+# 2026/12/19 21:50:16.689223 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw kind 1: "api_key"
+# 2026/12/19 21:50:16.689342 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw agent 2: "claude-code"
+# 2026/12/19 21:50:16.689343 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw team 2: true
+# 2026/12/19 21:50:16.689451 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw agent 3: "claude-code"
+# 2026/12/19 21:50:16.689452 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw team 3: false
+# 2026/12/19 21:50:16.689453 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw owner 3: "member-1"
+# 2026/12/19 21:50:16.689454 [TestResolve_ChoosesOwnThenTeamNeverOthers] [rapid] draw kind 3: "api_key"
+# 2026/12/19 21:50:16.689577 [TestResolve_ChoosesOwnThenTeamNeverOthers] Resolve(member-0, claude-code): not implemented; want row-9
+# 
+v0.4.8#10510564744177418666
+0x1946fdae928d0b
+0x1513b3df4ca812
+0x2
+0x1d30d126ade3de
+0x13fbae47d8cc3f
+0x4
+0x16966268014cae
+0x0
+0x1
+0x1716660ac93d4c
+0x0
+0x0
+0x1b3b12c787a913
+0x2
+0x1a3e29d2c13f52
+0x1
+0x194f392416ea1e
+0x0
+0x1
+0x1cad53ed3ab74a
+0x0
+0x0
+0x42468b34a035
+0x1
+0x1fe9ff398c0703
+0xffffffffffffffff

@@ -12,7 +12,7 @@ import (
 
 const adminTokenOnly = "only the admin token may call this endpoint"
 
-// everyScope is apikit's eight built-in scopes and Outpost's eight.
+// everyScope is apikit's eight built-in scopes and Outpost's nine.
 var everyScope = append([]string{
 	"users:read", "orgs:read", "orgs:write", "keys:read", "keys:manage", "tokens:read", "tokens:manage", "tokens:write",
 }, servertest.OutpostScopes...)

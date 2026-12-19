@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -156,7 +157,28 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	members := &team.Members{DB: db, TeamID: teamID}
 	members.Register(teamGroup)
 
+	// The personal endpoints serve a member's own accounts and secrets:
+	// membership, then a person rather than the admin token, then the PAT
+	// scope me:manage.
+	meGroup := api.APIGroup().Group("/me",
+		team.RequireMember(db.SqlDB, teamID), team.RequirePerson, requirePermission("me", "manage"))
+	agentAccounts := &accounts.Handlers{DB: db, Vault: v, TeamID: teamID}
+	agentAccounts.Register(meGroup, teamGroup)
+
 	return &Server{api: api, db: db, teamID: teamID, vault: v}, nil
+}
+
+// requirePermission is middleware that refuses a PAT without the permission
+// resource:action with apikit's 403 "insufficient permissions".
+func requirePermission(resource, action string) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if err := apikit.RequirePermission(c, resource, action); err != nil {
+				return err
+			}
+			return next(c)
+		}
+	}
 }
 
 // loadVault loads the secret key from apikit's configuration directory,
