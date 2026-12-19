@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -157,4 +158,131 @@ func JoinBootstrapAdmin(teamID string) apikit.AfterUserCreateFunc {
 		_, err = tx.ExecContext(ctx, `UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?`, now, userID)
 		return err
 	}
+}
+
+// The refusals of the member endpoints.
+const (
+	MsgLastAdmin      = "cannot remove the last admin"
+	MsgMemberNotFound = "member not found"
+	MsgBadRole        = "role must be admin or member"
+)
+
+// Members serves the team's member endpoints.
+type Members struct {
+	DB     *apikit.DB
+	TeamID string
+}
+
+// Register adds the member endpoints to the team's group, behind the Admin
+// check.
+func (ms *Members) Register(teamGroup *echo.Group) {
+	db := ms.DB.SqlDB
+	teamGroup.PATCH("/members/:id", adminOnly(db, ms.setRole))
+	teamGroup.DELETE("/members/:id", adminOnly(db, ms.remove))
+}
+
+// teamAdmins counts the users in the team's organization whose apikit role is
+// admin, never apikit admins outside the team.
+const teamAdmins = `(SELECT COUNT(*) FROM org_members m JOIN users u ON u.id = m.user_id
+                      WHERE m.org_id = ? AND u.role = 'admin')`
+
+func (ms *Members) setRole(c echo.Context) error {
+	var req struct {
+		Role *string `json:"role"`
+	}
+	if err := json.NewDecoder(c.Request().Body).Decode(&req); err != nil || req.Role == nil ||
+		(*req.Role != "admin" && *req.Role != "member") {
+		return apikit.WriteAPIError(c, http.StatusBadRequest, MsgBadRole)
+	}
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	var answer Member
+	err := ms.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		member, err := IsMember(ctx, tx, ms.TeamID, id)
+		if err != nil {
+			return err
+		}
+		if !member {
+			return &refusal{http.StatusNotFound, MsgMemberNotFound}
+		}
+		now := apikit.NowUTC()
+		if *req.Role == "admin" {
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET role = 'admin', updated_at = ? WHERE id = ? AND role <> 'admin'`, now, id); err != nil {
+				return err
+			}
+		} else {
+			// The guard is the first write: it demotes an Admin only while
+			// another Admin remains in the team.
+			res, err := tx.ExecContext(ctx,
+				`UPDATE users SET role = 'user', updated_at = ?
+				  WHERE id = ? AND role = 'admin' AND `+teamAdmins+` > 1`,
+				now, id, ms.TeamID,
+			)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				var role string
+				if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, id).Scan(&role); err != nil {
+					return err
+				}
+				if role == "admin" {
+					return &refusal{http.StatusConflict, MsgLastAdmin}
+				}
+			}
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT id, username, email, role FROM users WHERE id = ?`, id).
+			Scan(&answer.ID, &answer.Username, &answer.Email, &answer.Role); err != nil {
+			return err
+		}
+		answer.Role = TeamRole(answer.Role)
+		return nil
+	})
+	if err != nil {
+		return answerRefusal(c, err)
+	}
+	return c.JSON(http.StatusOK, answer)
+}
+
+func (ms *Members) remove(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	err := ms.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		member, err := IsMember(ctx, tx, ms.TeamID, id)
+		if err != nil {
+			return err
+		}
+		if !member {
+			return &refusal{http.StatusNotFound, MsgMemberNotFound}
+		}
+		// The guard is the first write: it removes an Admin only while
+		// another Admin remains in the team.
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM org_members
+			  WHERE org_id = ? AND user_id = ?
+			    AND ((SELECT role FROM users WHERE id = ?) <> 'admin' OR `+teamAdmins+` > 1)`,
+			ms.TeamID, id, id, ms.TeamID,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return &refusal{http.StatusConflict, MsgLastAdmin}
+		}
+		now := apikit.NowUTC()
+		for _, stmt := range []string{
+			`UPDATE users SET role = 'user', updated_at = ? WHERE id = ?`,
+			`UPDATE api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+			`UPDATE pats SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+		} {
+			if _, err := tx.ExecContext(ctx, stmt, now, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return answerRefusal(c, err)
+	}
+	return c.NoContent(http.StatusNoContent)
 }

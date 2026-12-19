@@ -125,6 +125,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		providers = append(providers, p.Name)
 	}
 	e.Pre(unknownProvider(MountPoint+"/auth/callback", providers, cfg.Server.MaxBodyBytes()))
+	e.Pre(adminTokenOnly(db))
 
 	// apikit captures the hook when the handlers are mounted.
 	api.OnAfterUserCreate(team.JoinBootstrapAdmin(teamID))
@@ -138,6 +139,8 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	teamGroup.GET("", team.GetTeam(db.SqlDB, teamID))
 	invites := &team.Invites{DB: db, TeamID: teamID, ExternalURL: cfg.Server.ExternalURL}
 	invites.Register(teamGroup, api.APIGroup())
+	members := &team.Members{DB: db, TeamID: teamID}
+	members.Register(teamGroup)
 
 	return &Server{api: api, db: db, teamID: teamID}, nil
 }

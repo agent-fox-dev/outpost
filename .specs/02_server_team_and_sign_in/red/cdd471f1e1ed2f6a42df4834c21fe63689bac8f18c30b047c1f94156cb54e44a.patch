@@ -1,0 +1,786 @@
+diff --git a/internal/server/apikit_admin_test.go b/internal/server/apikit_admin_test.go
+new file mode 100644
+index 0000000..60602b0
+--- /dev/null
++++ b/internal/server/apikit_admin_test.go
+@@ -0,0 +1,157 @@
++package server_test
++
++import (
++	"database/sql"
++	"fmt"
++	"net/http"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++const adminTokenOnly = "only the admin token may call this endpoint"
++
++var everyScope = []string{
++	"users:read", "orgs:read", "orgs:write", "keys:read", "keys:manage", "tokens:read", "tokens:manage", "tokens:write",
++	"tasks:read", "tasks:drive", "items:read", "items:write", "decisions:answer", "workspaces:admin", "team:admin", "team:read",
++}
++
++// dumpTables renders every row of apikit's users, orgs and org_members.
++func dumpTables(t *testing.T, db *sql.DB) string {
++	t.Helper()
++	var b strings.Builder
++	for _, q := range []string{
++		`SELECT id, username, email, role, status, updated_at FROM users ORDER BY id`,
++		`SELECT id, name, slug, status, updated_at FROM orgs ORDER BY id`,
++		`SELECT org_id, user_id FROM org_members ORDER BY org_id, user_id`,
++	} {
++		rows, err := db.Query(q)
++		if err != nil {
++			t.Fatal(err)
++		}
++		cols, _ := rows.Columns()
++		for rows.Next() {
++			vals := make([]sql.NullString, len(cols))
++			ptrs := make([]any, len(cols))
++			for i := range vals {
++				ptrs[i] = &vals[i]
++			}
++			if err := rows.Scan(ptrs...); err != nil {
++				t.Fatal(err)
++			}
++			fmt.Fprintln(&b, vals)
++		}
++		rows.Close()
++	}
++	return b.String()
++}
++
++type route struct{ method, path string }
++
++func apikitAdminRoutes(userID, keyID, tokenID, orgID, teamID, nonMemberID string) []route {
++	u := "/api/v1/users/" + userID
++	o := "/api/v1/orgs/" + orgID
++	return []route{
++		{http.MethodPost, "/api/v1/users"},
++		{http.MethodGet, "/api/v1/users"},
++		{http.MethodGet, u},
++		{http.MethodPatch, u},
++		{http.MethodPost, u + "/promote"},
++		{http.MethodPost, u + "/demote"},
++		{http.MethodPost, u + "/block"},
++		{http.MethodPost, u + "/unblock"},
++		{http.MethodGet, u + "/keys"},
++		{http.MethodDelete, u + "/keys/" + keyID},
++		{http.MethodGet, u + "/tokens"},
++		{http.MethodPost, u + "/tokens"},
++		{http.MethodDelete, u + "/tokens/" + tokenID},
++		{http.MethodPost, "/api/v1/orgs"},
++		{http.MethodGet, "/api/v1/orgs"},
++		{http.MethodPatch, o},
++		{http.MethodPost, o + "/block"},
++		{http.MethodPost, o + "/unblock"},
++		{http.MethodPut, "/api/v1/orgs/" + teamID + "/members/" + nonMemberID},
++		{http.MethodDelete, o + "/members/" + userID},
++		{http.MethodDelete, o},
++		{http.MethodDelete, u},
++	}
++}
++
++func TestApikitAdminRoutes_AdminTokenOnly(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	_, memberKey := s.MakeMember(t, "mem")
++
++	// The users and the organization the routes name.
++	scratchID, scratchKey := s.SignIn(t, "scratch", "scratch@example.com")
++	s.CreatePAT(t, scratchKey, "users:read")
++	var keyID, tokenID string
++	if err := s.DB().SqlDB.QueryRow(`SELECT key_id FROM api_keys WHERE user_id = ? AND revoked_at IS NULL`, scratchID).Scan(&keyID); err != nil {
++		t.Fatal(err)
++	}
++	if err := s.DB().SqlDB.QueryRow(`SELECT token_id FROM pats WHERE user_id = ?`, scratchID).Scan(&tokenID); err != nil {
++		t.Fatal(err)
++	}
++	created := s.Do(t, http.MethodPost, "/api/v1/orgs", s.AdminToken, map[string]any{"name": "scratch", "slug": "scratch"})
++	if created.Status != http.StatusCreated {
++		t.Fatalf("creating a scratch organization: status %d: %s", created.Status, created.Body)
++	}
++	var org struct {
++		ID string `json:"id"`
++	}
++	created.JSON(t, &org)
++	nonMemberID, _ := s.SignIn(t, "joiner", "joiner@example.com")
++	routes := apikitAdminRoutes(scratchID, keyID, tokenID, org.ID, s.TeamID(), nonMemberID)
++
++	callers := []struct{ name, credential string }{
++		{"an Admin's API key", adminKey},
++		{"a Member's API key", memberKey},
++		{"an Admin's PAT with every scope", s.CreatePAT(t, adminKey, everyScope...)},
++		{"a Member's PAT", s.CreatePAT(t, memberKey, everyScope...)},
++	}
++	for _, c := range callers {
++		for _, r := range routes {
++			before := dumpTables(t, s.DB().SqlDB)
++			got := s.Do(t, r.method, r.path, c.credential, map[string]any{})
++			if got.Status != http.StatusForbidden || got.ErrorMessage() != adminTokenOnly {
++				t.Fatalf("%s %s with %s: got %d %q, want 403 %q", r.method, r.path, c.name, got.Status, got.ErrorMessage(), adminTokenOnly)
++			}
++			if after := dumpTables(t, s.DB().SqlDB); after != before {
++				t.Fatalf("%s %s with %s changed users, orgs or memberships", r.method, r.path, c.name)
++			}
++		}
++	}
++	for _, r := range routes {
++		if got := s.Do(t, r.method, r.path, "", map[string]any{}); got.Status != http.StatusUnauthorized {
++			t.Fatalf("%s %s with no credential: status %d, want 401", r.method, r.path, got.Status)
++		}
++	}
++
++	if got := s.Do(t, http.MethodGet, "/api/v1/orgs/"+s.TeamID(), memberKey, nil); got.Status != http.StatusOK {
++		t.Fatalf("a Member reading the team's organization: status %d: %s", got.Status, got.Body)
++	}
++	if got := s.Do(t, http.MethodGet, "/api/v1/orgs/"+s.TeamID()+"/members", memberKey, nil); got.Status != http.StatusOK {
++		t.Fatalf("a Member listing the organization's members: status %d: %s", got.Status, got.Body)
++	}
++
++	for _, r := range routes {
++		got := s.Do(t, r.method, r.path, s.AdminToken, map[string]any{})
++		if got.ErrorMessage() == adminTokenOnly {
++			t.Fatalf("%s %s with the admin token was refused", r.method, r.path)
++		}
++		switch {
++		case r.method == http.MethodGet && r.path == "/api/v1/users" && got.Status != http.StatusOK:
++			t.Fatalf("GET /api/v1/users with the admin token: status %d: %s", got.Status, got.Body)
++		case r.method == http.MethodPut && (got.Status < 200 || got.Status >= 300):
++			t.Fatalf("adding a non-member to the team with the admin token: status %d: %s", got.Status, got.Body)
++		}
++	}
++	listed := false
++	for _, m := range getTeam(t, s, s.AdminToken).Members {
++		listed = listed || m.ID == nonMemberID
++	}
++	if !listed {
++		t.Fatal("the user the admin token added to the team's organization is not listed by GET /api/v1/team")
++	}
++}
+diff --git a/internal/server/signin_test.go b/internal/server/signin_test.go
+index 0cc7d32..dd398c4 100644
+--- a/internal/server/signin_test.go
++++ b/internal/server/signin_test.go
+@@ -127,3 +127,81 @@ func TestSignIn_BootstrapAdminEmailJoinsAsAdmin(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// snapshot is the team's invites and members as the admin token sees them.
++func snapshot(t *testing.T, s *servertest.Server) (string, string) {
++	t.Helper()
++	invites := s.Do(t, http.MethodGet, "/api/v1/team/invites", s.AdminToken, nil)
++	team := s.Do(t, http.MethodGet, "/api/v1/team", s.AdminToken, nil)
++	if invites.Status != http.StatusOK || team.Status != http.StatusOK {
++		t.Fatalf("reading the team as the admin token: %d %d", invites.Status, team.Status)
++	}
++	return string(invites.Body), string(team.Body)
++}
++
++func TestSignIn_NonMemberIsRefusedTeamEndpoints(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	pending := s.CreateInvite(t, adminKey, "member")
++	targetID, _ := s.MakeMember(t, "target")
++
++	nonMembers := []struct {
++		name string
++		key  func(t *testing.T) string
++	}{
++		{"first sign-in with another email", func(t *testing.T) string {
++			_, key := s.SignIn(t, "newcomer", "newcomer@example.com")
++			return key
++		}},
++		{"a removed former Admin who signed in again", func(t *testing.T) string {
++			id, _ := s.MakeAdmin(t, "former")
++			if r := s.Do(t, http.MethodDelete, "/api/v1/team/members/"+id, adminKey, nil); r.Status != http.StatusNoContent {
++				t.Fatalf("removing the former Admin: status %d: %s", r.Status, r.Body)
++			}
++			_, key := s.SignIn(t, "former", "former@example.com")
++			return key
++		}},
++		{"a non-member the admin token promoted to apikit admin", func(t *testing.T) string {
++			id, key := s.SignIn(t, "outsider", "outsider@example.com")
++			if r := s.Do(t, http.MethodPost, "/api/v1/users/"+id+"/promote", s.AdminToken, nil); r.Status >= 300 {
++				t.Fatalf("promoting: status %d: %s", r.Status, r.Body)
++			}
++			return key
++		}},
++	}
++	endpoints := []struct {
++		method, path string
++		body         any
++	}{
++		{http.MethodGet, "/api/v1/team", nil},
++		{http.MethodPost, "/api/v1/team/invites", map[string]any{}},
++		{http.MethodGet, "/api/v1/team/invites", nil},
++		{http.MethodDelete, "/api/v1/team/invites/" + pending.ID, nil},
++		{http.MethodPatch, "/api/v1/team/members/" + targetID, map[string]any{"role": "admin"}},
++		{http.MethodDelete, "/api/v1/team/members/" + targetID, nil},
++	}
++	for _, nm := range nonMembers {
++		t.Run(nm.name, func(t *testing.T) {
++			key := nm.key(t)
++			for _, e := range endpoints {
++				invites, members := snapshot(t, s)
++				r := s.Do(t, e.method, e.path, key, e.body)
++				if r.Status != http.StatusForbidden || r.ErrorMessage() != "not a member of the team" {
++					t.Fatalf("%s %s: got %d %q, want 403 not a member of the team", e.method, e.path, r.Status, r.ErrorMessage())
++				}
++				if i, m := snapshot(t, s); i != invites || m != members {
++					t.Fatalf("%s %s changed the invites or the members", e.method, e.path)
++				}
++			}
++			for _, path := range []string{"/api/v1/user", "/api/v1/user/keys", "/api/v1/user/tokens"} {
++				if r := s.Do(t, http.MethodGet, path, key, nil); r.Status != http.StatusOK {
++					t.Fatalf("GET %s: status %d: %s", path, r.Status, r.Body)
++				}
++			}
++			r := s.Do(t, http.MethodPost, "/api/v1/user/tokens", key, map[string]any{"name": "t", "permissions": []string{"users:read"}})
++			if r.Status != http.StatusCreated {
++				t.Fatalf("POST /api/v1/user/tokens: status %d: %s", r.Status, r.Body)
++			}
++		})
++	}
++}
+diff --git a/internal/team/members_test.go b/internal/team/members_test.go
+new file mode 100644
+index 0000000..cebe0bb
+--- /dev/null
++++ b/internal/team/members_test.go
+@@ -0,0 +1,474 @@
++package team_test
++
++import (
++	"fmt"
++	"maps"
++	"net/http"
++	"reflect"
++	"slices"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// outpostScopesBut returns every scope Outpost registers except the one named.
++func outpostScopesBut(except string) []string {
++	var scopes []string
++	for _, s := range []string{"tasks:read", "tasks:drive", "items:read", "items:write", "decisions:answer", "workspaces:admin", "team:admin", "team:read"} {
++		if s != except {
++			scopes = append(scopes, s)
++		}
++	}
++	return scopes
++}
++
++func usernames(ms []member) []string {
++	var out []string
++	for _, m := range ms {
++		out = append(out, m.Username)
++	}
++	return out
++}
++
++func roles(ms []member) []string {
++	var out []string
++	for _, m := range ms {
++		out = append(out, m.Role)
++	}
++	return out
++}
++
++func userStatus(t *testing.T, s *servertest.Server, credential string) int {
++	t.Helper()
++	return s.Do(t, http.MethodGet, "/api/v1/user", credential, nil).Status
++}
++
++func apikitRole(t *testing.T, s *servertest.Server, userID string) string {
++	t.Helper()
++	r := s.Do(t, http.MethodGet, "/api/v1/users/"+userID, s.AdminToken, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET /api/v1/users/%s: status %d: %s", userID, r.Status, r.Body)
++	}
++	var u struct {
++		Role string `json:"role"`
++	}
++	r.JSON(t, &u)
++	return u.Role
++}
++
++func promoteNonMember(t *testing.T, s *servertest.Server, login string) string {
++	t.Helper()
++	id, _ := s.SignIn(t, login, login+"@example.com")
++	if r := s.Do(t, http.MethodPost, "/api/v1/users/"+id+"/promote", s.AdminToken, nil); r.Status >= 300 {
++		t.Fatalf("promoting %s: status %d: %s", login, r.Status, r.Body)
++	}
++	return id
++}
++
++func TestGetTeam_ListsMembersInJoinOrder(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	_, amyKey := s.SignIn(t, "amy", "amy@example.com")
++	zedID, zedKey := s.SignIn(t, "zed", "zed@example.com")
++	forAmy := s.CreateInvite(t, adminKey, "member")
++	forZed := s.CreateInvite(t, adminKey, "member")
++	if r := s.Accept(t, zedKey, forZed.Token); r.Status != http.StatusOK {
++		t.Fatalf("zed accepting: status %d: %s", r.Status, r.Body)
++	}
++	if r := s.Accept(t, amyKey, forAmy.Token); r.Status != http.StatusOK {
++		t.Fatalf("amy accepting: status %d: %s", r.Status, r.Body)
++	}
++
++	r := s.Do(t, http.MethodGet, "/api/v1/team", amyKey, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET /api/v1/team as a member: status %d: %s", r.Status, r.Body)
++	}
++	var team struct {
++		Name    string   `json:"name"`
++		Members []member `json:"members"`
++	}
++	r.JSON(t, &team)
++	if team.Name != servertest.TeamName {
++		t.Fatalf("name %q, want %q", team.Name, servertest.TeamName)
++	}
++	if got := usernames(team.Members); !reflect.DeepEqual(got, []string{"admin", "zed", "amy"}) {
++		t.Fatalf("members %v, want [admin zed amy]", got)
++	}
++	if got := roles(team.Members); !reflect.DeepEqual(got, []string{"admin", "member", "member"}) {
++		t.Fatalf("roles %v, want [admin member member]", got)
++	}
++	for _, m := range team.Members {
++		if m.ID == "" || m.Email == "" {
++			t.Fatalf("a member lacks id or email: %+v", m)
++		}
++	}
++
++	if r := s.Do(t, http.MethodDelete, "/api/v1/team/members/"+zedID, adminKey, nil); r.Status != http.StatusNoContent {
++		t.Fatalf("removing zed: status %d: %s", r.Status, r.Body)
++	}
++	_, zedKey = s.SignIn(t, "zed", "zed@example.com")
++	again := s.CreateInvite(t, adminKey, "member")
++	if r := s.Accept(t, zedKey, again.Token); r.Status != http.StatusOK {
++		t.Fatalf("zed accepting again: status %d: %s", r.Status, r.Body)
++	}
++	if got := usernames(teamMembers(t, s)); !reflect.DeepEqual(got, []string{"admin", "amy", "zed"}) {
++		t.Fatalf("members after zed rejoined %v, want [admin amy zed]", got)
++	}
++}
++
++func TestSetRole(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	id, key := s.MakeMember(t, "pat")
++
++	setRole := func(role string) {
++		t.Helper()
++		r := s.Do(t, http.MethodPatch, "/api/v1/team/members/"+id, adminKey, map[string]any{"role": role})
++		if r.Status != http.StatusOK {
++			t.Fatalf("setting role %s: status %d: %s", role, r.Status, r.Body)
++		}
++		var m member
++		r.JSON(t, &m)
++		if m.Role != role || m.ID != id || m.Username == "" || m.Email == "" {
++			t.Fatalf("answer %s, want the member with role %s", r.Body, role)
++		}
++		if got := roleOf(t, s, id); got != role {
++			t.Fatalf("the team lists role %q, want %q", got, role)
++		}
++	}
++
++	setRole("admin")
++	if r := s.Do(t, http.MethodPost, "/api/v1/team/invites", key, map[string]any{}); r.Status != http.StatusCreated {
++		t.Fatalf("the promoted member creating an invite: status %d: %s", r.Status, r.Body)
++	}
++	setRole("member")
++	if r := s.Do(t, http.MethodPost, "/api/v1/team/invites", key, map[string]any{}); r.Status != http.StatusForbidden {
++		t.Fatalf("the demoted member creating an invite: status %d, want 403", r.Status)
++	}
++}
++
++func TestRemoveMember_RevokesCredentials(t *testing.T) {
++	for _, role := range []string{"member", "admin"} {
++		t.Run(role, func(t *testing.T) {
++			s := servertest.New(t)
++			_, adminKey := s.AdminKey(t)
++			id, key := s.MakeMember(t, "leaver")
++			if role == "admin" {
++				id, key = s.MakeAdmin(t, "leaver-admin")
++			}
++			pat1 := s.CreatePAT(t, key, "team:read")
++			pat2 := s.CreatePAT(t, key, "users:read")
++			if r := s.Do(t, http.MethodDelete, "/api/v1/team/members/"+id, adminKey, nil); r.Status != http.StatusNoContent {
++				t.Fatalf("removing: status %d: %s", r.Status, r.Body)
++			}
++			if got := roleOf(t, s, id); got != "" {
++				t.Fatalf("the removed member is still listed with role %q", got)
++			}
++			for name, cred := range map[string]string{"API key": key, "first PAT": pat1, "second PAT": pat2} {
++				if got := userStatus(t, s, cred); got != http.StatusUnauthorized {
++					t.Fatalf("the %s answers %d on GET /api/v1/user, want 401", name, got)
++				}
++			}
++			if got := apikitRole(t, s, id); got != "user" {
++				t.Fatalf("apikit role %q, want user", got)
++			}
++		})
++	}
++}
++
++func TestLastAdminIsKept(t *testing.T) {
++	cases := []struct {
++		name   string
++		method string
++		body   any
++	}{
++		{"remove", http.MethodDelete, nil},
++		{"demote", http.MethodPatch, map[string]any{"role": "member"}},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			s := servertest.New(t)
++			adminID, adminKey := s.AdminKey(t)
++			adminPAT := s.CreatePAT(t, adminKey, "team:admin", "team:read")
++			promoteNonMember(t, s, "outside-admin")
++
++			r := s.Do(t, tc.method, "/api/v1/team/members/"+adminID, adminKey, tc.body)
++			if r.Status != http.StatusConflict || r.ErrorMessage() != "cannot remove the last admin" {
++				t.Fatalf("got %d %q, want 409 cannot remove the last admin", r.Status, r.ErrorMessage())
++			}
++			if got := userStatus(t, s, adminKey); got != http.StatusOK {
++				t.Fatalf("the Admin's API key answers %d, want 200", got)
++			}
++			if got := userStatus(t, s, adminPAT); got != http.StatusOK {
++				t.Fatalf("the Admin's PAT answers %d, want 200", got)
++			}
++			if got := roleOf(t, s, adminID); got != "admin" {
++				t.Fatalf("the Admin is listed with role %q, want admin", got)
++			}
++		})
++	}
++}
++
++func TestAdminEndpoints_RefuseNonAdmins(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	_, memberKey := s.MakeMember(t, "mo")
++	targetID, _ := s.MakeMember(t, "target")
++	pending := s.CreateInvite(t, adminKey, "member")
++
++	type endpoint struct {
++		method, path string
++		body         any
++	}
++	endpoints := []endpoint{
++		{http.MethodPost, "/api/v1/team/invites", map[string]any{}},
++		{http.MethodGet, "/api/v1/team/invites", nil},
++		{http.MethodDelete, "/api/v1/team/invites/" + pending.ID, nil},
++		{http.MethodPatch, "/api/v1/team/members/" + targetID, map[string]any{"role": "admin"}},
++		{http.MethodDelete, "/api/v1/team/members/" + targetID, nil},
++	}
++	callers := []struct {
++		name       string
++		credential string
++		want       string
++	}{
++		{"a Member's API key", memberKey, "forbidden"},
++		{"an Admin's PAT without team:admin", s.CreatePAT(t, adminKey, outpostScopesBut("team:admin")...), "insufficient permissions"},
++		{"a Member's PAT without team:admin", s.CreatePAT(t, memberKey, outpostScopesBut("team:admin")...), "insufficient permissions"},
++		{"a Member's PAT with team:admin", s.CreatePAT(t, memberKey, "team:admin"), "forbidden"},
++	}
++	for _, c := range callers {
++		for _, e := range endpoints {
++			t.Run(c.name+" "+e.method+" "+e.path, func(t *testing.T) {
++				invites, members := listedInvites(t, s), teamMembers(t, s)
++				r := s.Do(t, e.method, e.path, c.credential, e.body)
++				if r.Status != http.StatusForbidden || r.ErrorMessage() != c.want {
++					t.Fatalf("got %d %q, want 403 %q", r.Status, r.ErrorMessage(), c.want)
++				}
++				if after := listedInvites(t, s); !reflect.DeepEqual(after, invites) {
++					t.Fatalf("the invites changed")
++				}
++				if after := teamMembers(t, s); !reflect.DeepEqual(after, members) {
++					t.Fatalf("the members changed from %v to %v", members, after)
++				}
++			})
++		}
++	}
++
++	t.Run("an Admin's PAT with team:admin", func(t *testing.T) {
++		adminPAT := s.CreatePAT(t, adminKey, "team:admin")
++		for _, e := range endpoints {
++			if r := s.Do(t, e.method, e.path, adminPAT, e.body); r.Status < 200 || r.Status >= 300 {
++				t.Fatalf("%s %s: status %d: %s", e.method, e.path, r.Status, r.Body)
++			}
++		}
++	})
++}
++
++func TestMemberEndpoints_RejectBadInput(t *testing.T) {
++	s := servertest.New(t)
++	_, adminKey := s.AdminKey(t)
++	memberID, _ := s.MakeMember(t, "mel")
++	outsiderID, _ := s.SignIn(t, "outsider", "outsider@example.com")
++	cases := []struct {
++		name   string
++		method string
++		id     string
++		body   any
++		status int
++		field  string
++	}{
++		{"role owner", http.MethodPatch, memberID, map[string]any{"role": "owner"}, http.StatusBadRequest, "role"},
++		{"empty role", http.MethodPatch, memberID, map[string]any{"role": ""}, http.StatusBadRequest, "role"},
++		{"unknown id", http.MethodPatch, "no-such-user", map[string]any{"role": "admin"}, http.StatusNotFound, ""},
++		{"role change of a non-member", http.MethodPatch, outsiderID, map[string]any{"role": "admin"}, http.StatusNotFound, ""},
++		{"removal of a non-member", http.MethodDelete, outsiderID, nil, http.StatusNotFound, ""},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			before := teamMembers(t, s)
++			r := s.Do(t, tc.method, "/api/v1/team/members/"+tc.id, adminKey, tc.body)
++			if r.Status != tc.status {
++				t.Fatalf("status %d, want %d: %s", r.Status, tc.status, r.Body)
++			}
++			if tc.field != "" && !strings.Contains(r.ErrorMessage(), tc.field) {
++				t.Fatalf("message %q does not name %s", r.ErrorMessage(), tc.field)
++			}
++			if after := teamMembers(t, s); !reflect.DeepEqual(after, before) {
++				t.Fatalf("the members changed from %v to %v", before, after)
++			}
++			if got := apikitRole(t, s, outsiderID); got != "user" {
++				t.Fatalf("the non-member's apikit role is %q, want user", got)
++			}
++		})
++	}
++}
++
++// teamModel is the team as the member endpoints should leave it: each
++// member's id and role.
++type teamModel map[string]string
++
++type memberOp struct {
++	kind string // promote, demote or remove
++	id   string
++}
++
++type opAnswer struct {
++	status  int
++	message string
++}
++
++const lastAdminMessage = "cannot remove the last admin"
++
++func (m teamModel) admins() int {
++	n := 0
++	for _, r := range m {
++		if r == "admin" {
++			n++
++		}
++	}
++	return n
++}
++
++// apply runs one operation on the model and returns the answer it should get.
++func (m teamModel) apply(op memberOp) opAnswer {
++	role, member := m[op.id]
++	if !member {
++		return opAnswer{status: http.StatusNotFound}
++	}
++	switch op.kind {
++	case "promote":
++		m[op.id] = "admin"
++		return opAnswer{status: http.StatusOK}
++	case "demote":
++		if role == "admin" && m.admins() == 1 {
++			return opAnswer{http.StatusConflict, lastAdminMessage}
++		}
++		m[op.id] = "member"
++		return opAnswer{status: http.StatusOK}
++	default:
++		if role == "admin" && m.admins() == 1 {
++			return opAnswer{http.StatusConflict, lastAdminMessage}
++		}
++		delete(m, op.id)
++		return opAnswer{status: http.StatusNoContent}
++	}
++}
++
++// permutations returns every order of the indexes 0..n-1.
++func permutations(n int) [][]int {
++	if n == 0 {
++		return [][]int{{}}
++	}
++	var out [][]int
++	for _, p := range permutations(n - 1) {
++		for i := 0; i <= len(p); i++ {
++			q := append(append(append([]int{}, p[:i]...), n-1), p[i:]...)
++			out = append(out, q)
++		}
++	}
++	return out
++}
++
++func TestAdminCount_NeverReachesZero(t *testing.T) {
++	s := servertest.New(t)
++	var people atomic.Int64
++	newLogin := func() string { return fmt.Sprintf("person-%d", people.Add(1)) }
++
++	rapid.Check(t, func(rt *rapid.T) {
++		// Start every run from an empty team.
++		if _, err := s.DB().SqlDB.Exec(`DELETE FROM org_members WHERE org_id = ?`, s.TeamID()); err != nil {
++			t.Fatal(err)
++		}
++		if _, err := s.DB().SqlDB.Exec(`UPDATE users SET role = 'user'`); err != nil {
++			t.Fatal(err)
++		}
++
++		size := rapid.IntRange(2, 6).Draw(rt, "members")
++		admins := rapid.IntRange(1, min(3, size)).Draw(rt, "admins")
++		model := teamModel{}
++		for i := range size {
++			if i < admins {
++				id, _ := s.MakeAdmin(t, newLogin())
++				model[id] = "admin"
++			} else {
++				id, _ := s.MakeMember(t, newLogin())
++				model[id] = "member"
++			}
++		}
++		for range rapid.IntRange(0, 2).Draw(rt, "outside admins") {
++			promoteNonMember(t, s, newLogin())
++		}
++
++		batches := rapid.IntRange(1, 20).Draw(rt, "batches")
++		for b := range batches {
++			ids := make([]string, 0, len(model))
++			for id := range model {
++				ids = append(ids, id)
++			}
++			slices.Sort(ids)
++			n := rapid.IntRange(1, 4).Draw(rt, fmt.Sprintf("batch %d size", b))
++			ops := make([]memberOp, n)
++			for i := range ops {
++				ops[i] = memberOp{
++					kind: rapid.SampledFrom([]string{"promote", "demote", "remove"}).Draw(rt, fmt.Sprintf("batch %d op %d", b, i)),
++					id:   rapid.SampledFrom(ids).Draw(rt, fmt.Sprintf("batch %d target %d", b, i)),
++				}
++			}
++
++			answers := make([]opAnswer, n)
++			var wg sync.WaitGroup
++			for i, op := range ops {
++				wg.Add(1)
++				go func() {
++					defer wg.Done()
++					var r *servertest.Response
++					switch op.kind {
++					case "promote":
++						r = s.Do(t, http.MethodPatch, "/api/v1/team/members/"+op.id, s.AdminToken, map[string]any{"role": "admin"})
++					case "demote":
++						r = s.Do(t, http.MethodPatch, "/api/v1/team/members/"+op.id, s.AdminToken, map[string]any{"role": "member"})
++					default:
++						r = s.Do(t, http.MethodDelete, "/api/v1/team/members/"+op.id, s.AdminToken, nil)
++					}
++					a := opAnswer{status: r.Status}
++					if r.Status == http.StatusConflict {
++						a.message = r.ErrorMessage()
++					}
++					answers[i] = a
++				}()
++			}
++			wg.Wait()
++
++			observed := teamModel{}
++			for _, m := range teamMembers(t, s) {
++				observed[m.ID] = m.Role
++			}
++			if observed.admins() < 1 {
++				rt.Fatalf("the team has no Admin after batch %d", b)
++			}
++
++			var matched teamModel
++			for _, order := range permutations(n) {
++				trial := maps.Clone(model)
++				want := make([]opAnswer, n)
++				for _, i := range order {
++					want[i] = trial.apply(ops[i])
++				}
++				if reflect.DeepEqual(want, answers) && maps.Equal(trial, observed) {
++					matched = trial
++					break
++				}
++			}
++			if matched == nil {
++				rt.Fatalf("batch %d %v answered %v leaving %v, which no serial order of the batch gives from %v", b, ops, answers, observed, model)
++			}
++			model = matched
++		}
++	})
++}
+diff --git a/internal/team/testdata/rapid/TestAdminCount_NeverReachesZero/TestAdminCount_NeverReachesZero-20261219141258-62575.fail b/internal/team/testdata/rapid/TestAdminCount_NeverReachesZero/TestAdminCount_NeverReachesZero-20261219141258-62575.fail
+new file mode 100644
+index 0000000..54b7e9e
+--- /dev/null
++++ b/internal/team/testdata/rapid/TestAdminCount_NeverReachesZero/TestAdminCount_NeverReachesZero-20261219141258-62575.fail
+@@ -0,0 +1,50 @@
++# 2026/12/19 14:12:58.525394 [TestAdminCount_NeverReachesZero] [rapid] draw members: 4
++# 2026/12/19 14:12:58.525397 [TestAdminCount_NeverReachesZero] [rapid] draw admins: 3
++# 2026/12/19 14:12:58.528763 [TestAdminCount_NeverReachesZero] [rapid] draw outside admins: 0
++# 2026/12/19 14:12:58.528765 [TestAdminCount_NeverReachesZero] [rapid] draw batches: 15
++# 2026/12/19 14:12:58.528766 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 size: 4
++# 2026/12/19 14:12:58.528768 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 op 0: "remove"
++# 2026/12/19 14:12:58.528769 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 target 0: "37c9fbec-01e3-47d4-8c48-e47eed917fd3"
++# 2026/12/19 14:12:58.528769 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 op 1: "remove"
++# 2026/12/19 14:12:58.528770 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 target 1: "cada15d2-1417-4fb8-81d7-cd02bce01233"
++# 2026/12/19 14:12:58.528771 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 op 2: "remove"
++# 2026/12/19 14:12:58.528772 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 target 2: "cada15d2-1417-4fb8-81d7-cd02bce01233"
++# 2026/12/19 14:12:58.528772 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 op 3: "promote"
++# 2026/12/19 14:12:58.528773 [TestAdminCount_NeverReachesZero] [rapid] draw batch 0 target 3: "cada15d2-1417-4fb8-81d7-cd02bce01233"
++# 2026/12/19 14:12:58.529144 [TestAdminCount_NeverReachesZero] batch 0 [{remove 37c9fbec-01e3-47d4-8c48-e47eed917fd3} {remove cada15d2-1417-4fb8-81d7-cd02bce01233} {remove cada15d2-1417-4fb8-81d7-cd02bce01233} {promote cada15d2-1417-4fb8-81d7-cd02bce01233}] answered [{404 } {404 } {404 } {404 }] leaving map[1008d1c3-953a-458f-97b6-3d04fa88eb6a:admin 37c9fbec-01e3-47d4-8c48-e47eed917fd3:admin 8978228a-97f1-4255-9574-10ec89eecb6a:admin cada15d2-1417-4fb8-81d7-cd02bce01233:member], which no serial order of the batch gives from map[1008d1c3-953a-458f-97b6-3d04fa88eb6a:admin 37c9fbec-01e3-47d4-8c48-e47eed917fd3:admin 8978228a-97f1-4255-9574-10ec89eecb6a:admin cada15d2-1417-4fb8-81d7-cd02bce01233:member]
++# 
++v0.4.8#890564954883968343
++0x1af4367fec5ad7
++0xa74d7ad659597
++0x6
++0x2
++0x5f7996f589fce
++0xe6f3473cdb1ad
++0x2
++0x34e02944c0bb6
++0x2e3d67baea8e8
++0x0
++0x1e7296393c901c
++0x1315b45f9501bd
++0x1e
++0x15
++0xe
++0x3543f245a7c7
++0x1a778370268909
++0x3
++0x1e5dd2e15d933c
++0x2
++0x6cd913d9fba26
++0x1
++0xd627b6bd27e40
++0x2
++0x59fc400c913c5
++0x3
++0x1984652d883aa1
++0x2
++0x1f56151ca8ade1
++0xffffffffffffffff
++0x1e6111b493f565
++0x0
++0x162323d2a015e5
++0x3
+\ No newline at end of file

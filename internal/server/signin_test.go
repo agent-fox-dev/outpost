@@ -127,3 +127,81 @@ func TestSignIn_BootstrapAdminEmailJoinsAsAdmin(t *testing.T) {
 		})
 	}
 }
+
+// snapshot is the team's invites and members as the admin token sees them.
+func snapshot(t *testing.T, s *servertest.Server) (string, string) {
+	t.Helper()
+	invites := s.Do(t, http.MethodGet, "/api/v1/team/invites", s.AdminToken, nil)
+	team := s.Do(t, http.MethodGet, "/api/v1/team", s.AdminToken, nil)
+	if invites.Status != http.StatusOK || team.Status != http.StatusOK {
+		t.Fatalf("reading the team as the admin token: %d %d", invites.Status, team.Status)
+	}
+	return string(invites.Body), string(team.Body)
+}
+
+func TestSignIn_NonMemberIsRefusedTeamEndpoints(t *testing.T) {
+	s := servertest.New(t)
+	_, adminKey := s.AdminKey(t)
+	pending := s.CreateInvite(t, adminKey, "member")
+	targetID, _ := s.MakeMember(t, "target")
+
+	nonMembers := []struct {
+		name string
+		key  func(t *testing.T) string
+	}{
+		{"first sign-in with another email", func(t *testing.T) string {
+			_, key := s.SignIn(t, "newcomer", "newcomer@example.com")
+			return key
+		}},
+		{"a removed former Admin who signed in again", func(t *testing.T) string {
+			id, _ := s.MakeAdmin(t, "former")
+			if r := s.Do(t, http.MethodDelete, "/api/v1/team/members/"+id, adminKey, nil); r.Status != http.StatusNoContent {
+				t.Fatalf("removing the former Admin: status %d: %s", r.Status, r.Body)
+			}
+			_, key := s.SignIn(t, "former", "former@example.com")
+			return key
+		}},
+		{"a non-member the admin token promoted to apikit admin", func(t *testing.T) string {
+			id, key := s.SignIn(t, "outsider", "outsider@example.com")
+			if r := s.Do(t, http.MethodPost, "/api/v1/users/"+id+"/promote", s.AdminToken, nil); r.Status >= 300 {
+				t.Fatalf("promoting: status %d: %s", r.Status, r.Body)
+			}
+			return key
+		}},
+	}
+	endpoints := []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/v1/team", nil},
+		{http.MethodPost, "/api/v1/team/invites", map[string]any{}},
+		{http.MethodGet, "/api/v1/team/invites", nil},
+		{http.MethodDelete, "/api/v1/team/invites/" + pending.ID, nil},
+		{http.MethodPatch, "/api/v1/team/members/" + targetID, map[string]any{"role": "admin"}},
+		{http.MethodDelete, "/api/v1/team/members/" + targetID, nil},
+	}
+	for _, nm := range nonMembers {
+		t.Run(nm.name, func(t *testing.T) {
+			key := nm.key(t)
+			for _, e := range endpoints {
+				invites, members := snapshot(t, s)
+				r := s.Do(t, e.method, e.path, key, e.body)
+				if r.Status != http.StatusForbidden || r.ErrorMessage() != "not a member of the team" {
+					t.Fatalf("%s %s: got %d %q, want 403 not a member of the team", e.method, e.path, r.Status, r.ErrorMessage())
+				}
+				if i, m := snapshot(t, s); i != invites || m != members {
+					t.Fatalf("%s %s changed the invites or the members", e.method, e.path)
+				}
+			}
+			for _, path := range []string{"/api/v1/user", "/api/v1/user/keys", "/api/v1/user/tokens"} {
+				if r := s.Do(t, http.MethodGet, path, key, nil); r.Status != http.StatusOK {
+					t.Fatalf("GET %s: status %d: %s", path, r.Status, r.Body)
+				}
+			}
+			r := s.Do(t, http.MethodPost, "/api/v1/user/tokens", key, map[string]any{"name": "t", "permissions": []string{"users:read"}})
+			if r.Status != http.StatusCreated {
+				t.Fatalf("POST /api/v1/user/tokens: status %d: %s", r.Status, r.Body)
+			}
+		})
+	}
+}

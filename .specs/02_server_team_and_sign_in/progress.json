@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "server_team_and_sign_in",
   "schema_version": 3,
-  "updated_at": "2026-12-19T13:10:17Z",
+  "updated_at": "2026-12-19T13:14:48Z",
   "activation": {
     "profile": "full",
     "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
@@ -498,7 +498,281 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/server:TestSignIn_NonMemberIsRefusedTeamEndpoints",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/server/signin_test.go",
+              "red": "4770072b18ddf0042f93aabc6005571e0bed253756d3113b327e2e0e556bded7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "this test is unchanged; its file changed only in TestLastAdminIsKept, whose Admin PAT now also carries users:read",
+          "tests": [
+            {
+              "test": "./internal/team:TestGetTeam_ListsMembersInJoinOrder",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "this test is unchanged; its file changed only in TestLastAdminIsKept, whose Admin PAT now also carries users:read",
+          "tests": [
+            {
+              "test": "./internal/team:TestSetRole",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "this test is unchanged; its file changed only in TestLastAdminIsKept, whose Admin PAT now also carries users:read",
+          "tests": [
+            {
+              "test": "./internal/team:TestRemoveMember_RevokesCredentials",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "changed_after_red": "the Admin's PAT now also carries users:read: GET /api/v1/user, which the test uses to show the PAT still authenticates, requires that scope of a PAT, so without it the check answered 403 whatever the guard did",
+          "tests": [
+            {
+              "test": "./internal/team:TestLastAdminIsKept",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "changed_after_red": "this test is unchanged; its file changed only in TestLastAdminIsKept, whose Admin PAT now also carries users:read",
+          "tests": [
+            {
+              "test": "./internal/team:TestAdminEndpoints_RefuseNonAdmins",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "changed_after_red": "this test is unchanged; its file changed only in TestLastAdminIsKept, whose Admin PAT now also carries users:read",
+          "tests": [
+            {
+              "test": "./internal/team:TestMemberEndpoints_RejectBadInput",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "changed_after_red": "this test is unchanged; its file changed only in TestLastAdminIsKept, whose Admin PAT now also carries users:read",
+          "tests": [
+            {
+              "test": "./internal/team:TestAdminCount_NeverReachesZero",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/team/members_test.go",
+              "red": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618",
+              "green": "5818240410c44be1e7b46963152fba7e07772c59b19cc6ca629f81dcb9f490f6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/server:TestApikitAdminRoutes_AdminTokenOnly",
+              "failed": {
+                "at": "2026-12-19T13:13:07Z",
+                "tree": "d217ae53d5ca8ffd794de0f07be50e83f05dfab6",
+                "commit": "1208af5f44b1afbb48e3f443d78f4482e8611996",
+                "patch": "cdd471f1e1ed2f6a42df4834c21fe63689bac8f18c30b047c1f94156cb54e44a"
+              },
+              "passed": {
+                "at": "2026-12-19T13:14:45Z",
+                "tree": "5e79472bbd0d07fe9c1ad664cb26b89a20a2ccef"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/server/apikit_admin_test.go",
+              "red": "a4f609327115f44b915bd7f732961244afd234db2dc0ad2972e021ffcef432c1"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "go.mod",
+          "sha256": "b10408b75d79b5790133537702a5958b00003a4295ac0050461223b147a89098"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "b4260798f675e7cff2fd9669d147813c64fed8d54f460178fe620d981f75d37f"
+        },
+        {
+          "path": "internal/server/apikit_admin.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/apikit_admin_test.go",
+          "sha256": "a4f609327115f44b915bd7f732961244afd234db2dc0ad2972e021ffcef432c1"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "c1d70210946973f83f1e9b32afa3cfae812d51366582858f340b7c8d8f8901dd"
+        },
+        {
+          "path": "internal/server/signin_test.go",
+          "sha256": "4770072b18ddf0042f93aabc6005571e0bed253756d3113b327e2e0e556bded7"
+        },
+        {
+          "path": "internal/team/admin.go",
+          "sha256": "23f2affc731f6034e44e124738de8561d93e8fc09fc31168cb80c6153d5d5f93"
+        },
+        {
+          "path": "internal/team/members.go",
+          "sha256": "0f37497daa4ceb7e74be88680357bffa94a9dc4f2a58a6daa7bea9e7ffb23244"
+        },
+        {
+          "path": "internal/team/members_test.go",
+          "sha256": "4d9a38e1fa9d085e8639ed2524014a40b2d23df9ff38add1d70778e7b77e9618"
+        },
+        {
+          "path": "internal/team/store.go",
+          "sha256": "6a3cec982356534c9128e2472881dec2e5fdef4314fa0eecb83a40f059335478"
+        }
+      ]
     },
     {
       "id": 5,
