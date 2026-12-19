@@ -40,18 +40,20 @@ under `/api/v1`, whatever `mount_point` says. Sign-in providers are
 answers, and `GET /api/v1/openapi.yaml` serves the API's OpenAPI 3.1 document
 without a credential.
 
-### With docker compose
+### With podman compose
 
 ```sh
-OUTPOST_ADMIN_EMAIL=you@example.com docker compose up -d --build
-docker compose logs outpost      # holds the bootstrap admin token, once
+OUTPOST_ADMIN_EMAIL=you@example.com podman compose up -d --build
+podman compose logs outpost      # holds the bootstrap admin token, once
 ```
 
 The image runs `outpost serve` as a non-root user with its configuration in
 `/data/config` and its database in `/data/data`, on the named volume
-`outpost-data`, and publishes port 8080. `docker compose restart`, and
-`docker compose down` followed by `up`, keep the team and the token; only
-`docker compose down -v` removes them.
+`outpost-data`, and publishes port 8080. `podman compose restart`, and
+`podman compose down` followed by `up`, keep the team and the token; only
+`podman compose down -v` removes them. `podman compose` runs
+[podman-compose](https://github.com/containers/podman-compose); the image is
+built from `Containerfile`.
 
 ## The team
 
@@ -113,5 +115,5 @@ cannot be reached or the command is wrong.
 ```sh
 go test ./... -count=1
 go vet ./...
-go test -tags docker ./test/compose/... -count=1   # needs Docker Engine and Compose
+go test -tags podman ./test/compose/... -count=1   # needs Podman and podman-compose
 ```

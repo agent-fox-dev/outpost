@@ -1,7 +1,8 @@
-//go:build docker
+//go:build podman
 
-// Package compose tests the docker compose install. It needs Docker Engine
-// and Docker Compose: go test -tags docker ./test/compose/...
+// Package compose tests the podman compose install. It needs Podman, with a
+// running machine where Podman runs in one, and podman-compose:
+// go test -tags podman ./test/compose/...
 package compose
 
 import (
@@ -26,25 +27,45 @@ type project struct {
 	dir  string
 }
 
+func (p *project) command(args ...string) *exec.Cmd {
+	cmd := exec.Command("podman", append([]string{"compose", "-p", p.name}, args...)...)
+	cmd.Dir = p.dir
+	cmd.Env = append(os.Environ(),
+		"OUTPOST_ADMIN_EMAIL=admin@example.com", "OUTPOST_TEAM_NAME=team",
+		// podman compose names the provider it runs on stderr otherwise.
+		"PODMAN_COMPOSE_WARNING_LOGS=false")
+	return cmd
+}
+
+// compose runs podman compose and returns its stdout and stderr together, as
+// the container's log comes on both.
 func (p *project) compose(args ...string) string {
 	p.t.Helper()
-	cmd := exec.Command("docker", append([]string{"compose", "-p", p.name}, args...)...)
-	cmd.Dir = p.dir
-	cmd.Env = append(os.Environ(), "OUTPOST_ADMIN_EMAIL=admin@example.com", "OUTPOST_TEAM_NAME=team")
-	out, err := cmd.CombinedOutput()
+	out, err := p.command(args...).CombinedOutput()
 	if err != nil {
-		p.t.Fatalf("docker compose %s: %v\n%s", strings.Join(args, " "), err, out)
+		p.t.Fatalf("podman compose %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return string(out)
 }
 
-func (p *project) logsSince(since string) string {
+// output runs podman compose and returns its stdout alone.
+func (p *project) output(args ...string) string {
 	p.t.Helper()
-	args := []string{"logs", "--no-log-prefix"}
-	if since != "" {
-		args = append(args, "--since", since)
+	var stderr strings.Builder
+	cmd := p.command(args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		p.t.Fatalf("podman compose %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
 	}
-	return p.compose(args...)
+	return string(out)
+}
+
+// logs is the whole log of the service's current container: a restart keeps
+// the container and its log, down and up make a new one.
+func (p *project) logs() string {
+	p.t.Helper()
+	return p.compose("logs", "--no-log-prefix")
 }
 
 func waitHealthy(t *testing.T) {
@@ -78,14 +99,12 @@ func teamStatus(t *testing.T, token string) int {
 func TestCompose_UpRestartKeepsTeam(t *testing.T) {
 	p := &project{t: t, name: fmt.Sprintf("outposttest%d", time.Now().UnixNano()), dir: checkout(t)}
 	t.Cleanup(func() {
-		cmd := exec.Command("docker", "compose", "-p", p.name, "down", "-v")
-		cmd.Dir = p.dir
-		_ = cmd.Run()
+		_ = p.command("down", "-v", "--rmi", "local").Run()
 	})
 
 	p.compose("up", "-d", "--build")
 	waitHealthy(t)
-	first := p.logsSince("")
+	first := p.logs()
 	tokens := adminTokenPattern.FindAllString(first, -1)
 	if len(tokens) != 1 {
 		t.Fatalf("the first start logged %d admin tokens, want 1:\n%s", len(tokens), first)
@@ -95,34 +114,38 @@ func TestCompose_UpRestartKeepsTeam(t *testing.T) {
 		t.Fatalf("GET /api/v1/team after the first start: status %d", got)
 	}
 
-	t1 := time.Now().UTC().Format(time.RFC3339)
 	p.compose("restart")
 	waitHealthy(t)
-	second := p.logsSince(t1)
+	second := p.logs()
 	if got := teamStatus(t, token); got != http.StatusOK {
 		t.Fatalf("GET /api/v1/team after the restart: status %d", got)
 	}
 
-	t2 := time.Now().UTC().Format(time.RFC3339)
+	// The restarted container's log holds the first start's token and no
+	// other.
+	if again := adminTokenPattern.FindAllString(second, -1); len(again) != 1 || again[0] != token {
+		t.Fatalf("after the restart the log holds admin tokens %d, want only the first start's:\n%s", len(again), second)
+	}
+
 	p.compose("down")
 	p.compose("up", "-d")
 	waitHealthy(t)
-	third := p.logsSince(t2)
+	third := p.logs()
 	if got := teamStatus(t, token); got != http.StatusOK {
 		t.Fatalf("GET /api/v1/team after down and up: status %d", got)
 	}
-	if adminTokenPattern.MatchString(second) || adminTokenPattern.MatchString(third) {
-		t.Fatal("a later start logged another admin token")
+	if adminTokenPattern.MatchString(third) {
+		t.Fatalf("the start after down and up logged an admin token:\n%s", third)
 	}
 
 	volume := p.name + "_outpost-data"
-	if out, err := exec.Command("docker", "volume", "inspect", volume).CombinedOutput(); err != nil {
-		t.Fatalf("docker volume inspect %s: %v\n%s", volume, err, out)
+	if out, err := exec.Command("podman", "volume", "inspect", volume).CombinedOutput(); err != nil {
+		t.Fatalf("podman volume inspect %s: %v\n%s", volume, err, out)
 	}
-	id := strings.TrimSpace(p.compose("ps", "-q", "outpost"))
-	out, err := exec.Command("docker", "inspect", "--format", "{{json .Mounts}}", id).Output()
+	id := strings.TrimSpace(p.output("ps", "-q"))
+	out, err := exec.Command("podman", "inspect", "--format", "{{json .Mounts}}", id).Output()
 	if err != nil {
-		t.Fatalf("docker inspect: %v", err)
+		t.Fatalf("podman inspect %s: %v", id, err)
 	}
 	var mounts []struct {
 		Type        string `json:"Type"`

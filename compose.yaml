@@ -1,9 +1,11 @@
 # Outpost with its configuration and data on the named volume outpost-data.
 # The first start needs OUTPOST_ADMIN_EMAIL and prints the bootstrap admin
-# token once to the container log: docker compose logs outpost
+# token once to the container log: podman compose logs outpost
 services:
   outpost:
-    build: .
+    build:
+      context: .
+      dockerfile: Containerfile
     ports:
       - "8080:8080"
     environment:

@@ -6,5 +6,5 @@ test
 data
 *.db
 *.db-*
-Dockerfile
+Containerfile
 compose.yaml
