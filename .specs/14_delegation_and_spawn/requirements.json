@@ -1,0 +1,345 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "14",
+  "spec_name": "delegation_and_spawn",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Hand over",
+      "rationale": "Work changes hands only when the receiver says yes.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "the owner sends POST /api/v1/tasks/{n}/offer or /items/{n}/offer with to",
+          "action": "create an open offer and a request to that member \"Accept task <n> '<title>' from <username>?\" (or item) with the source offer:<id>, and answer the offer",
+          "contract": "201 {id, kind, ref, from, to, state: \"open\", created_at}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/offer_test.go, TestOffer_Create: POST /api/v1/tasks/1/offer {to: 'b'} as A -> 201 {id, kind: task, ref: 1, from: {id, username: a}, to: {id, username: b}, state: open, created_at}; B's inbox needs_you holds the request with that question; the same for POST /api/v1/items/1/offer; audit holds offer.create"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "the offer is to the owner or a non-member, another offer is open, or the caller is not the owner",
+          "action": "refuse the offer and store nothing",
+          "contract": "400, 403 or 409 with the message; nothing stored",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/offer_test.go, TestOffer_Rejects: to 'a' (oneself) -> 400 \"cannot offer to yourself\"; to 'nobody' and to a member removed from the team -> 400 \"member not found\"; a second open offer -> 409 \"an offer is already open\"; as B (a Driver) -> 403 \"only the owner can change this\"; an archived task -> 409 \"task is archived\"; assert count(outpost_offers) and the count of every member's requests unchanged; with task 1's session token on POST /tasks/1/offer and PATCH /tasks/1 {owner} -> 403 \"a session cannot do this\", and on /offers/{id}/withdraw and /items/1/offer -> 403 \"this token is limited to task 1\" (06's middleware); after the first offer is declined, and after another is withdrawn, a new offer of the same task -> 201"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "the member answers yes to an offer",
+          "action": "make the member the owner, give the previous owner of a task a driver grant, restart the agent before the next turn on the new owner's account, personal secrets and Git author identity, offer every open child of the work to the same member, and record offer.accept",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/offer_test.go, TestOffer_Accept: B answers yes -> GET /api/v1/tasks/1 owner b; tasks.Role of A is driver; a running turn finishes on A's account; the next turn run on the owner's account (a note of A's delivered as a turn) holds B's credential and B's personal secrets and not A's in its exec Env, the agent was restarted with --resume before that turn, and the turn's commits are authored by b with b's email, set by `git config user.name` and `user.email` in /outpost/repo at the restart (Git credentials are the workspace's and do not change); task 1's open child task 3 and open child item 4 each get an open offer to B (audit offer.create for each, task.grant for A's driver grant and offer.accept); item 1's open split child item 8 gets one when item 1 is accepted; a child already holding an open offer, and a child owned by someone other than A, get none; its archived child task 5, done child item 6 and abandoned child item 7 none (children made by setting parent_kind and parent in the test); the item's owner is b and its next session uses B's account; open requests and decisions of task 1 addressed to A are re-addressed to B; the task's services are restarted with B's secrets; for a codex task the next exec carries B's credential through SetCredential and B's secrets in its Env; with a trigger rejecting the insert of offer.accept only, B's yes leaves the owner a, the offer open and a new confirm request to B 'the offer was not applied; answer again'"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "the member answers no, or the owner sends POST /api/v1/offers/{id}/withdraw",
+          "action": "mark the offer declined or withdrawn, cancel its request, keep the owner, and record offer.decline or offer.withdraw",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/offer_test.go, TestOffer_DeclineWithdraw: B answers no -> the offer declined, owner a, A's answer notification; POST /api/v1/offers/{id}/withdraw as A on an open offer -> 200 withdrawn and B's request cancelled; withdrawing an answered offer -> 409 \"offer is declined\"; the request is created with kind confirm and cancelled through asks.Cancel(ctx, tx, id); withdrawing the offer of a task created for B archives it with the notice \"offer withdrawn by a\", of an item leaves it new; withdraw as B (the receiver) or a Driver -> 403 \"only the owner can change this\"; archiving task 1, or abandoning an offered item, withdraws its open offer and cancels its request"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Assign at creation",
+      "rationale": "Work made for someone waits for them.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a member creates a task or item with for naming another member",
+          "action": "create the task or item owned by the caller, offer it to the member at once, and start no session and no planning until they accept",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/assign_test.go, TestAssign_Waits: POST /api/v1/tasks {workspace: w, agent: claude-code, prompt: 'hi', for: 'b'} as A -> 201 {state: offered, owner: a}; no container started after s.Tasks().Admit(ctx) has run 5 times (Admit skips the state offered); B accepts -> owner b, the task starts on B's account and runs the prompt; POST /api/v1/items {..., for: 'b'} -> new and not planning until B accepts, then planning; for 'a' -> 400 \"cannot offer to yourself\"; while offered, POST /api/v1/tasks/{n}/messages -> 409 \"task is offered\", and POST /api/v1/items/{n}/plan -> 409 \"item is offered\"; an item created for B with plan false stays new after B accepts; no account check is made for the creator, and the receiver's account is resolved when the work starts"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "the member declines work created for them",
+          "action": "archive the task with the notice \"declined by <username>\", or keep the item new with its creator",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/assign_test.go, TestAssign_Declined: B answers no -> the task is archived with the notice and never started; the item stays new, owner a"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Reassign",
+      "rationale": "Work does not stay stuck with someone who left.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends PATCH /api/v1/tasks/{n} with owner for a task whose owner left the team",
+          "action": "make the given member the owner, record task.reassign with the Admin as actor, and run the next session on the new owner's account",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/reassign_test.go, TestReassign: A removed from the team (DELETE /api/v1/team/members/{A} of internal/team/members.go) with task 1 idle -> PATCH /api/v1/tasks/1 {owner: 'b'} as the Admin -> 200 owner b; audit holds task.reassign {actor admin, subject task 1, details {from a, to b}}; the next turn runs on B's account and B's personal secrets, and a check-in falling due afterwards (an outpost message) runs on B's account too; the Admin has no role on task 1 and is not refused with 404: an owner field is checked before 10's role check; PATCH {owner: <a removed member>} -> 400 \"member not found\"; PATCH /api/v1/items/1 {owner: 'b'} as the Admin records item.reassign; after the reassign the agent restarts with --resume, B's account and secrets before the next turn, as an accept does"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "the task has a turn running or a session starting, or its owner is a member",
+          "action": "refuse and change nothing",
+          "contract": "409 \"task is running\" or \"the owner is still a member; offer it instead\"; 403 for a non-Admin",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/reassign_test.go, TestReassign_Rejects: A removed and task 1 working -> 409 \"task is running\"; A removed and task starting -> the same; A still a member, even with a turn running -> 409 \"the owner is still a member; offer it instead\" (checked first); owner C without an account -> 200 (the next turn answers connect an account); as B -> 403 \"only an Admin can reassign\"; after each refusal the task's owner and GET /api/v1/team/audit are unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Spawn",
+      "rationale": "An agent can split off work, but never with more power than it has.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a task's agent calls spawn_task with its task number, a brief and optional workspace, agent, model and mode",
+          "action": "create a child from the task branch's pushed head in the parent's workspace or another workspace of the same repository: an item from the brief (kind change, title the brief's first line cut to 200 characters, queued for planning) on a workspace with a spec root, else a task on a new branch from that commit, owned by the parent's owner at spawn time, with parent set, and answer the child",
+          "contract": "201 {kind, number, parent, owner, base_sha}",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/spawn_test.go, TestSpawn_Child: the fake agent of task 1 (on w) commits and pushes outpost/1 at h1, then 'mcp spawn_task {\"number\":1,\"brief\":\"do y\"}' -> {kind: task, number: 3, parent: {kind: task, number: 1}, owner: a, base_sha: h1}; task 3's branch outpost/3 starts at h1, its base branch, agent and model are task 1's, its mode is auto and its prompt is 'do y'; task 2 on s (full) does the same -> {kind: item, number: 2} of kind change, title 'do y' (the brief's first line cut to 200 characters), whose branch item-2 starts at h1 and which is queued for planning; after task 1 is handed to B (B owner, A driver), a spawn from task 1 -> owner b; on pw the child task's fork gets h1 fetched from the parent's fork and outpost/<m> pushed at it, and a child item's first session fetches h1 from the parent's fork before creating item-<m> at it; audit holds task.spawn {actor the parent task's owner, details {parent 1, child}}; a brief starting with blank lines titles the item with its first non-blank line; an unknown agent -> 400 \"unknown agent x\", a model of 129 characters -> 400 \"model must be 1 to 128 characters\", workspace 'nope' -> 404 \"workspace not found\" and a workspace not allowing items -> 409 with its items_reason, all checked after the caller and before the pushed commit; the ancestor check fetches origin's base branch in the parent's container first"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "unwanted",
+          "condition": "the branch has no pushed commit of its own, the caller is a child or not a session, the child would be more permissive than the parent, the workspace is of another repository, or the brief is empty or over 100000 bytes",
+          "action": "refuse the spawn and create nothing",
+          "contract": "400, 403 or 409 with the message; nothing created",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/spawn_test.go, TestSpawn_Rejects: no push -> 409 \"push a starting commit first\"; pushed head equal to main's head -> the same; from task 3 (a child) -> 403 \"a spawned task cannot spawn\"; with a person's PAT -> 403 \"only a session may spawn\"; agent codex from an auto parent -> 409 \"codex runs only in full; the parent is auto\"; brief '' and a brief of 100001 bytes, or of 50001 'é' (100002 bytes) -> 400 \"brief must be 1 to 100000 bytes\", one of 100000 bytes -> 201; an item child of an auto parent (task 1 naming workspace s, the same repository) -> 409 \"a work item runs in full mode; the parent is auto\"; workspace v of another repository -> 409 \"the starting commit is not in workspace v\"; number 2 with task 1's token -> 403 \"this token is limited to task 1\"; assert no task or item created; the refusals are checked in the order brief, caller, pushed commit, workspace's repository, mode, day's limit"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "ubiquitous",
+          "action": "for any parent mode and requested agent, kind and mode, give a child task auto when the parent is auto and otherwise the mode asked for or the agent's default, and refuse a child that would run in full (a codex task or any item) under an auto parent",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/spawn_test.go, TestSpawn_Mode, with rapid: draw the parent's mode among auto and full, the child's agent among claude-code and codex, its kind (task or item) and the asked mode among none, auto and full; assert the child's mode equals the reference, or the spawn is refused: an item child (always claude-code, full) under an auto parent -> 409 \"a work item runs in full mode; the parent is auto\", asking auto -> 400 \"items run in full mode\"; a codex task under an auto parent -> 409 \"codex runs only in full; the parent is auto\", a codex task asking auto under a full parent -> 400 \"auto mode needs claude-code; codex runs in full mode\"; the parent's mode rule (409) is checked before the agent's or the item's own mode rule (400), so an item child asking auto under an auto parent gets 409"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "event_driven",
+          "condition": "a child produces its first result",
+          "action": "send the parent \"Result of <task|item> <m>: <text>\" once as a message by outpost",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/spawn_test.go, TestSpawn_ResultOnce: child task 3's first turn result 'echo: do y' -> parent task 1 receives one turn 'Result of task 3: echo: do y' whose transcript author is outpost (tasks.SendSystem), waking it if asleep; a second turn of task 3 sends nothing; a child item reaching ready -> 'Result of item 2: ready'; a child item moving to ready and then done sends one message; a child item abandoned before ready -> 'Result of item 2: abandoned'"
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "unwanted",
+          "condition": "the team has spawned SpawnsPerDay children in the current UTC day",
+          "action": "answer 429 \"spawn limit reached; resets at <next UTC midnight>\" and create nothing",
+          "contract": "429 \"spawn limit reached; resets at <RFC 3339 time>\"; nothing created",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/spawn_test.go, TestSpawn_Limit: Options.SpawnsPerDay 3; three spawns on one UTC day -> 201; the 4th -> 429 with the reset at the next 00:00Z and count(outpost_tasks) and count(outpost_items) unchanged; advancing the clock past midnight -> 201; with the default, the 50th spawn of a day passes and the 51st answers 429; a spawn refused for its brief before the three valid ones takes no slot (all three answer 201)"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Audit",
+      "rationale": "Who changed hands or access must be answerable for a year.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "ubiquitous",
+          "action": "for any of the actions access change, grant, ungrant, offer, accept, decline, withdraw, reassign, take-over, give-back, spawn and decision answer, record one audit entry with its actor, subject and details in the action's transaction",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/delegation/audit_test.go, TestAudit_Actions, with rapid: draw a sequence of the actions through their endpoints (10's PUT /access and /grants, 14's offers, reassign and spawn, 10's and 12's takeovers and resumes or give-backs, 08's decision answers); assert GET /api/v1/team/audit, filtered to the actions listed here (request.answer, secret.use and team_account.use of earlier packages are not counted), holds exactly one entry per successful action, in order, with actions task.access, task.grant, task.ungrant, offer.create, offer.accept, offer.decline, offer.withdraw, task.reassign, task.takeover, item.takeover, task.resume, item.give_back, task.spawn and decision.answer, and none for a refused one; an entry 366 days old is pruned and one 365 days old kept (package 03's rule); each entry's actor, subject {kind, ref} and details equal the reference: task.access {task n, {general}}, task.grant {task n, {user, role}}, task.ungrant {task n, {user}}, offer.create|accept|decline|withdraw {offer id, {kind, ref, to}}, task.reassign and item.reassign {task|item n, {from, to}}, task.takeover and item.takeover {task|item n, {}}, task.resume and item.give_back {task|item n, {}}, task.spawn {task|item child, {parent: {kind, number}, child: {kind, number}}}, decision.answer {decision id, {option}}; one call counts as the entries it records (an accept: offer.accept, task.grant for a task, and offer.create per child offered); and with a trigger installed by the test rejecting inserts of one action at a time, each of a grant, an offer, a reassign and a spawn answers 500 and is not stored (the entry shares the action's transaction); a grant made by 10's mention_grant answer records task.grant"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "CLI and MCP",
+      "rationale": "Hand-overs and spawns are reachable from the terminal and by agents.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a member runs these commands, or an agent lists the MCP tools",
+          "system": "outpost CLI",
+          "action": "send the endpoint's one request and print its answer, as JSON with --json",
+          "contract": "exit code 0; with --json stdout is the endpoint's body",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/cli/delegation_test.go, TestDelegationCommands, using the recorder of internal/cli/team_test.go: {tasks offer 1 b -> POST /api/v1/tasks/1/offer {to: b}; items offer 1 b -> POST /api/v1/items/1/offer; offers withdraw OFFER -> POST /api/v1/offers/OFFER/withdraw; tasks reassign 1 b -> PATCH /api/v1/tasks/1 {owner: b}; tasks create --workspace w --prompt p --for b -> POST /api/v1/tasks {..., for: b}; items create s --kind change --title t --text-file f --for b -> POST /api/v1/items {..., for: b}}: assert one request each and stdout the body with --json; without --json offer prints 'offer <id> sent to b', withdraw 'offer <id> withdrawn', reassign 'task 1 is owned by b'; 05's tasks withdraw N ID still withdraws a message; and internal/mcp's TestMCP_ToolsList holds spawn_task {number integer, brief string, workspace? string, agent? string, model? string, mode? string} required [number, brief]"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint answers an error",
+          "system": "outpost CLI",
+          "action": "print the API's message and exit with code 1",
+          "contract": "exit code 1 and the envelope's message",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server with enginetest.Local, agenttest.Install and servertest.WithClock(clock); git workspaces w and s served by one gitrepo repository, s's spec_root set true by the test and w's false, a git workspace v of another repository and a parley workspace pw on fakeparley; members A and B with claude-code accounts, C without, and an Admin; A's claude-code task 1 on w in mode auto, A's claude-code task 2 on s in mode full, and A's item 1 on s"
+            ],
+            "pseudocode": "in internal/cli/delegation_test.go, TestDelegationCommands_Errors: each command of REQ-6.1 answered with an error envelope (offer 400 'cannot offer to yourself', items offer 409 'an offer is already open', offers withdraw 409 'offer is declined', reassign 409 'task is running', tasks create --for 400 'member not found', items create --for 400 'cannot offer to yourself') prints that message and exits 1"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A task is handed over",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "offers a task to another member"
+        },
+        {
+          "actor": "member",
+          "action": "accepts the offer in the inbox"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "runs the next turn on the new owner's account and keeps the previous owner as Driver"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "the fake agent",
+          "the in-process engine selected with OUTPOST_ENGINE=local"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)",
+          "two members with claude-code accounts"
+        ],
+        "end_state": [
+          "the task's owner is b",
+          "the next turn ran with B's personal secrets",
+          "a is a Driver"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_HandOver: runCLI(A, 'tasks offer 1 b'); runCLI(B, 'inbox --json') -> the request; runCLI(B, 'answer <id> yes');  runCLI(A, 'tasks send 1 more') exits 0 (A drives) and that turn's exec holds B's personal secret SECRET_B (secrets are the owner's whoever sends) and not A's"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "An agent spawns a child task and hears back once",
+      "steps": [
+        {
+          "actor": "Outpost server",
+          "action": "runs a task whose agent pushes a commit and calls spawn_task"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "starts the child from that commit"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "sends the child's first result to the parent once"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary (serve and CLI)",
+          "Outpost server",
+          "the fake agent",
+          "the in-process engine",
+          "gitrepo"
+        ],
+        "setup": [
+          "the built binary (build tag e2e_local)"
+        ],
+        "end_state": [
+          "task 2 exists with parent 1 and base_sha the pushed commit",
+          "task 1's transcript holds 'Result of task 2: ...' once"
+        ],
+        "pseudocode": "extends cmd/outpost/e2e_test.go with TestE2E_Spawn: a task whose fake prompt commits, pushes and calls 'mcp spawn_task {\"number\":1,\"brief\":\"say hi\"}'; poll until task 2 is idle and task 1 holds the result message; assert once; GET /api/v1/tasks/2 -> parent {kind: task, number: 1} and base_sha equal to the commit task 1 pushed"
+      }
+    }
+  ]
+}
