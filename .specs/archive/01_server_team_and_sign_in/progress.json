@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "01",
+  "spec_name": "server_team_and_sign_in",
+  "schema_version": 3,
+  "updated_at": "2026-12-19T12:56:48Z",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
+    "contract_hash": {
+      "requirements.json": "4814d59391dd09bdb1ac7b7766a487f7793329a2d6738cb030bf3aad8292ba5a",
+      "tasks.json": "af580b3c696518e59ecb248d0f626378eef52c90cbfe060543b00700560a397b"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "dropped"
+    },
+    {
+      "id": 2,
+      "state": "dropped"
+    },
+    {
+      "id": 3,
+      "state": "dropped"
+    },
+    {
+      "id": 4,
+      "state": "dropped"
+    },
+    {
+      "id": 5,
+      "state": "dropped"
+    },
+    {
+      "id": 6,
+      "state": "dropped"
+    },
+    {
+      "id": 7,
+      "state": "dropped"
+    }
+  ]
+}

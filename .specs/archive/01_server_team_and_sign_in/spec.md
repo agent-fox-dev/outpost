@@ -4,11 +4,13 @@
 
 - **Spec:** `01_server_team_and_sign_in` (id `01`, name `server_team_and_sign_in`)
 - **Title:** Start an Outpost server and admit its team
-- **Status:** active
+- **Status:** superseded
 - **Schema version:** 3
 - **Created:** 2026-12-19T11:13:58Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md
 - **Intent hash:** `9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624`
+
+> **DEPRECATED:** This specification has been superseded by spec 02. Refer to the replacement specification for current requirements.
 
 
 # Start an Outpost server and admit its team

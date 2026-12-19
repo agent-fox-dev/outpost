@@ -1,0 +1,787 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "02",
+  "spec_name": "server_team_and_sign_in",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Server start and first-start bootstrap",
+      "rationale": "An install that does not come up with a team and one credential to administer it cannot admit anyone.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "the operator runs `outpost serve` against an empty data directory with a bootstrap admin email given by `--admin-email` or `OUTPOST_ADMIN_EMAIL`",
+          "action": "create the team as one apikit organization named by `--team-name` (or `OUTPOST_TEAM_NAME`, default `team`), print the bootstrap admin token once on stdout, delete the `admin_token` file apikit wrote, and serve the API under `/api/v1`",
+          "contract": "stdout holds exactly one token of apikit's admin token format; GET /healthz answers 200; GET /api/v1/orgs with that token lists exactly one organization, named after `--team-name` or `team`; no `admin_token` file exists in the configuration directory",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the `outpost` binary is built once in TestMain",
+              "XDG_CONFIG_HOME and XDG_DATA_HOME point at a fresh t.TempDir(), with a config.toml whose port is 0"
+            ],
+            "pseudocode": "in cmd/outpost/serve_test.go, TestServe_FirstStartCreatesTeamAndPrintsTokenOnce, a table over {--admin-email with --team-name acme -> 'acme'; OUTPOST_ADMIN_EMAIL with OUTPOST_TEAM_NAME=crew -> 'crew'; --admin-email with neither -> 'team'}, each on fresh directories: start the binary; read the listening address from its log; assert count(tokens matching ak_admin_[0-9a-f]{64} in stdout) == 1; assert get('/healthz').status == 200; orgs = get('/api/v1/orgs', token).json; assert len(orgs) == 1 and orgs[0].name == expected name; assert not exists(configDir + '/admin_token')"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "the server starts on a data directory where the first start already completed, with any team name or none and with or without an admin email",
+          "action": "serve the team created on the first start, without printing an admin token and without creating or renaming a team, the token printed on the first start still authenticating",
+          "contract": "stdout holds no admin token; GET /api/v1/orgs with the first start's token answers 200 with exactly one organization, named as on the first start",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/outpost/serve_test.go, TestServe_RestartKeepsTeamAndPrintsNoToken: first start with --admin-email --team-name acme, keep its token, stop it with SIGTERM; then a table over later starts on the same directories {no flags and no environment; --team-name other; OUTPOST_TEAM_NAME=other with --admin-email someone@else}, each stopped before the next: assert no admin token in its stdout; assert [o.name for o in get('/api/v1/orgs', token).json] == ['acme']"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "the first start against an empty data directory has no bootstrap admin email, neither `--admin-email` nor `OUTPOST_ADMIN_EMAIL`",
+          "action": "exit without serving, without printing a token and without creating a team",
+          "contract": "exit code 1; stderr names `--admin-email`; stdout holds no admin token; no port is listened on; the database holds no organization; a following start with `--admin-email --team-name acme` behaves as a first start and creates exactly the team `acme`",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/outpost/serve_test.go, TestServe_FirstStartWithoutAdminEmailExits: run the binary with --team-name early and no admin email, OUTPOST_ADMIN_EMAIL unset; assert exit code == 1; assert '--admin-email' in stderr; assert no admin token in stdout; open the database file read-only, if it exists, and assert SELECT COUNT(*) FROM orgs == 0; then start it with --admin-email --team-name acme and assert count(admin tokens in stdout) == 1 and [o.name for o in get('/api/v1/orgs', token).json] == ['acme']"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "unwanted",
+          "condition": "apikit's LoadConfig refuses the configuration",
+          "action": "exit without serving and report apikit's message",
+          "contract": "exit code 1; stderr holds the error message LoadConfig returned for that configuration; no port is listened on; nothing is written to the data directory",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/outpost/serve_test.go, TestServe_RefusedConfigExits, a table over config.toml contents {port = 70000, unparsable TOML, an [[oauth.providers]] entry without client_id}: want = apikit.LoadConfig() error text for the same file; run the binary with --admin-email; assert exit code == 1; assert want in stderr; assert the data directory holds no database file"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Sign-in through the configured providers",
+      "rationale": "Members sign in with the identities the team already uses, and only members reach the team's work.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a person completes sign-in through an OAuth provider the configuration names, with POST /api/v1/auth/callback",
+          "action": "return the person's user record and a new API key, as apikit's callback does",
+          "contract": "HTTP 200 with body {user: {id, username, email, role}, api_key: {key, key_id, expires_at}}; GET /api/v1/user with that key answers 200",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a server built by internal/servertest through the same constructor `outpost serve` uses, on a temporary database with its first start completed, listening on port 0",
+              "a fake OAuth provider served by httptest, configured as the `github` provider with its authorize, token and userinfo URLs pointing at it"
+            ],
+            "pseudocode": "in internal/server/signin_test.go (package server_test), TestSignIn_ConfiguredProviderReturnsKey: r = post('/api/v1/auth/callback', {provider: 'github', code: fake code, redirect_uri: external url}); assert r.status == 200; assert r.json.api_key.key != ''; assert get('/api/v1/user', r.json.api_key.key).status == 200"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "a sign-in names a provider the configuration does not name",
+          "action": "refuse the sign-in and create no user",
+          "contract": "HTTP 404 with body {error: {code: 404, message: \"unknown provider: <name>\"}}; the number of users is unchanged",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server whose configuration names the `github` provider (the fake one) and an OpenID Connect provider named `corp` whose issuer points at a closed port"
+            ],
+            "pseudocode": "in internal/server/signin_test.go (package server_test), TestSignIn_UnknownProviderIs404, a table over provider names the configuration does not hold {'google', which apikit knows as a built-in type; 'gitlab'; 'keycloak'}: n = count(users); r = post('/api/v1/auth/callback', {provider: name, code: 'x', redirect_uri: external url}); assert r.status == 404; assert r.json.error.message == 'unknown provider: ' + name; assert count(users) == n; and for the configured but unreachable 'corp' assert r.status != 404 (apikit answers 503 'provider unavailable: corp')"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "event_driven",
+          "condition": "the first person whose provider-verified email equals the bootstrap admin email signs in",
+          "action": "make that person a member of the team with the role Admin, whatever role apikit gave them at sign-up",
+          "contract": "GET /api/v1/team with their new API key answers 200 and lists them with role \"admin\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/server/signin_test.go (package server_test), TestSignIn_BootstrapAdminEmailJoinsAsAdmin, a table over servers {fresh, with no apikit admin yet; one where the admin token first had someone accept an admin invite and promoted another signed-in user with POST /api/v1/users/{id}/promote}: the fake provider returns the bootstrap admin email in different letter case; key = post('/api/v1/auth/callback', ...).json.api_key.key; team = get('/api/v1/team', key).json; assert one member with that email and role == 'admin'"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "unwanted",
+          "condition": "a signed-in user who is not a member of the team calls a team endpoint",
+          "action": "refuse the call and change nothing, while leaving apikit's profile, key and token endpoints and the invite accept endpoint open to that user",
+          "contract": "HTTP 403 with body {error: {code: 403, message: \"not a member of the team\"}} from each of GET /api/v1/team, POST and GET /api/v1/team/invites, DELETE /api/v1/team/invites/{id}, PATCH and DELETE /api/v1/team/members/{id}, whatever the user's apikit role; GET /api/v1/user, GET /api/v1/user/keys and GET /api/v1/user/tokens answer 200 and POST /api/v1/user/tokens answers 201 with the same key",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/server/signin_test.go (package server_test), TestSignIn_NonMemberIsRefusedTeamEndpoints, a table over non-members {a person who signed in for the first time with an email that is not the bootstrap admin email; a former Admin whom an Admin removed from the team and who then signed in again; a non-member whom the admin token promoted to apikit role admin with POST /api/v1/users/{id}/promote} crossed with the six team endpoints (GET /api/v1/team, POST and GET /api/v1/team/invites, DELETE /api/v1/team/invites/{id}, PATCH and DELETE /api/v1/team/members/{id}): assert status 403 with message 'not a member of the team' and the invites and members unchanged; assert get('/api/v1/user', key), get('/api/v1/user/keys', key) and get('/api/v1/user/tokens', key) answer 200 and post('/api/v1/user/tokens', {name: 't', permissions: ['users:read']}, key) answers 201"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Invites",
+      "rationale": "An invite is the only way into the team, so it must be single-use, expiring and revocable.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "an Admin sends POST /api/v1/team/invites with an optional `role` (`member` or `admin`) and an optional `expires_days` (a whole number from 1 to 30)",
+          "action": "store the invite with the role (default `member`) and the expiry (default 7 days from now), keeping only the hash of its token, and return the token and its link once",
+          "contract": "HTTP 201 with body {id, role, expires_at, token, url}, token being 64 lowercase hex characters where url is `<external_url>/join/<token>`; GET /api/v1/team/invites lists the invite with id, role and expires_at and without token or url",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server and an Admin's API key"
+            ],
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestCreateInvite_StoresAndReturnsTokenOnce, a table over bodies {{} -> member, 7 days; {role: 'admin'} -> admin, 7 days; {expires_days: 1}; {expires_days: 30}}: r = post('/api/v1/team/invites', body); assert r.status == 201; assert r.json.role and r.json.expires_at match the expected role and now + days, within a minute; assert r.json.token matches ^[0-9a-f]{64}$; assert r.json.url == externalURL + '/join/' + r.json.token; listed = get('/api/v1/team/invites').json; assert the invite is listed and has neither token nor url; assert the stored outpost_invites row's token_hash == hex(sha256(r.json.token)) and no column of the row holds r.json.token"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "an invite request names a `role` other than `member` or `admin`, or an `expires_days` outside 1 to 30",
+          "action": "refuse the request and store nothing",
+          "contract": "HTTP 400 with an error message naming the field, `role` or `expires_days`; the number of invites is unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestCreateInvite_RejectsBadFields, a table over bodies {role: 'owner'; role: ''; expires_days: 0; expires_days: 31; expires_days: -1}: r = post('/api/v1/team/invites', body); assert r.status == 400; assert the field name is in r.json.error.message; assert count(invites) == 0"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a signed-in user who is not a member sends POST /api/v1/invites/{token}/accept with the token of a pending invite",
+          "action": "add the user to the team with the invite's role and mark the invite used",
+          "contract": "HTTP 200 with body {team: {id, name}, role} naming the team's organization id and name; GET /api/v1/team lists the user with that role; GET /api/v1/team/invites no longer lists the invite",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestAcceptInvite_JoinsWithRole, a table over invite roles {member, admin}: token = create invite; r = post('/api/v1/invites/' + token + '/accept', nonMemberKey); assert r.status == 200 and r.json.role == role and r.json.team == {id: servertest's team id, name: 'team'}; assert the user is in get('/api/v1/team').json.members with that role; assert the invite is not in get('/api/v1/team/invites').json"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "the accepted token belongs to an invite that has expired, was revoked, or was already used, or matches no invite",
+          "action": "refuse the acceptance and leave the team's membership unchanged, checking in the order: admin token, unknown token, revoked, used, expired, already a member",
+          "contract": "HTTP 410 with message \"invite expired\", \"invite revoked\" or \"invite already used\" for the first three; HTTP 404 for a token that matches no invite; the team's member list and the caller's apikit role are unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestAcceptInvite_RefusesUnusableInvites, a table over invites of role admin {one whose expires_at is one second in the past -> 410 'invite expired'; a revoked one -> 410 'invite revoked'; one another user accepted -> 410 'invite already used'; a random token -> 404}: members = get('/api/v1/team').json.members; r = post('/api/v1/invites/' + token + '/accept', nonMemberKey); assert r.status and message as listed; assert get('/api/v1/team').json.members == members; assert get('/api/v1/user', nonMemberKey).json.role == 'user'; and a table over overlapping cases {a member accepting an expired invite -> 410 'invite expired'; the admin token presenting a random token -> 403 'the admin token cannot join the team'; a revoked invite that has also expired -> 410 'invite revoked'}"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "unwanted",
+          "condition": "a user who is already a member of the team accepts a pending invite",
+          "action": "refuse the acceptance and leave the invite pending",
+          "contract": "HTTP 409 with message \"already a member of the team\"; the member's role is unchanged; GET /api/v1/team/invites still lists the invite",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestAcceptInvite_RefusesExistingMember: token = create invite with role admin; r = post('/api/v1/invites/' + token + '/accept', memberKey); assert r.status == 409 and r.json.error.message == 'already a member of the team'; assert the member's role is still 'member'; assert the invite is still listed"
+          }
+        },
+        {
+          "id": "REQ-3.6",
+          "pattern": "event_driven",
+          "condition": "an Admin sends DELETE /api/v1/team/invites/{id}",
+          "action": "revoke the invite when it is pending, refuse an invite that is used, revoked or expired, and refuse an id that names no invite",
+          "contract": "HTTP 204 for a pending invite, after which it is not listed and its token answers 410 \"invite revoked\"; HTTP 409 with message \"invite is not pending\" for an invite that is used, revoked or expired, which stays as it was; HTTP 404 for an id that names no invite",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestRevokeInvite: inv = create invite; assert delete('/api/v1/team/invites/' + inv.id).status == 204; assert inv not in get('/api/v1/team/invites').json; r = post('/api/v1/invites/' + inv.token + '/accept', nonMemberKey); assert r.status == 410 and r.json.error.message == 'invite revoked'; assert the stored row's revoked_at is set and expires_at is unchanged; then a table over {the invite just revoked; an invite another user accepted; an invite whose expires_at is in the past}: assert delete(...).status == 409 with message 'invite is not pending' and the invite's revoked_at and used_at unchanged; assert delete('/api/v1/team/invites/unknown-id').status == 404"
+          }
+        },
+        {
+          "id": "REQ-3.7",
+          "pattern": "ubiquitous",
+          "action": "for any number of concurrent acceptances of one pending invite by different non-members, admit exactly one of them to the team",
+          "contract": "exactly one acceptance answers 200; every other answers 410 \"invite already used\"; the team gains exactly one member",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestAcceptInvite_ConcurrentAcceptsAdmitOne, with pgregory.net/rapid drawing n from 2..16: create n non-members and one invite; accept it from all n concurrently; assert count(status == 200) == 1 and count(status == 410 with message 'invite already used') == n - 1; assert len(team members) grew by exactly 1 and the admitted user is the one whose answer was 200"
+          }
+        },
+        {
+          "id": "REQ-3.8",
+          "pattern": "unwanted",
+          "condition": "a request carrying the bootstrap admin token sends POST /api/v1/invites/{token}/accept",
+          "action": "refuse the acceptance and leave the invite pending",
+          "contract": "HTTP 403 with message \"the admin token cannot join the team\"; GET /api/v1/team/invites still lists the invite; the members are unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/invites_test.go (package team_test), TestAcceptInvite_RefusesAdminToken: inv = create invite with the admin token; assert the stored outpost_invites row's created_by is NULL; r = post('/api/v1/invites/' + inv.token + '/accept', adminToken); assert r.status == 403 and r.json.error.message == 'the admin token cannot join the team'; assert inv is still listed; assert the members are unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Team members and roles",
+      "rationale": "Admins shape the team, and the team can never lose its last Admin.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a member sends GET /api/v1/team",
+          "action": "return the team's name and its members, each with id, username, email and role, in the order they joined",
+          "contract": "HTTP 200 with body {name: string, members: [{id, username, email, role}]} where role is \"admin\" or \"member\"",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestGetTeam_ListsMembersInJoinOrder: with the Admin signed in as 'admin', sign up 'amy' first and 'zed' second, then have zed accept an invite before amy, both within one second; r = get('/api/v1/team', memberKey); assert r.status == 200; assert r.json.name == 'team'; assert [m.username for m in r.json.members] == ['admin', 'zed', 'amy'], which is neither sign-up order nor username order; assert the roles are ['admin', 'member', 'member']; then remove zed, have him accept a new invite, and assert he is listed last"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "an Admin sends PATCH /api/v1/team/members/{id} with `role` set to `admin` or `member`",
+          "action": "give the member that role",
+          "contract": "HTTP 200 with the member {id, username, email, role} carrying the new role; GET /api/v1/team shows the same role",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestSetRole: promote a member to admin; assert r.status == 200, r.json.role == 'admin' and get('/api/v1/team') agrees; assert post('/api/v1/team/invites', promotedKey).status == 201; demote them to member; assert r.status == 200, r.json.role == 'member' and get('/api/v1/team') agrees; assert post('/api/v1/team/invites', promotedKey).status == 403"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "an Admin sends DELETE /api/v1/team/members/{id} for a member who is not the last Admin",
+          "action": "remove the member from the team, set their apikit role to `user`, and revoke every API key and personal access token they hold, keeping their user record",
+          "contract": "HTTP 204; GET /api/v1/team no longer lists them; every API key and PAT they held answers 401 on GET /api/v1/user; GET /api/v1/users/{id} with the admin token answers 200 with role \"user\"",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestRemoveMember_RevokesCredentials, a table over the removed member's role {member, admin while another Admin remains}: give them an API key and two PATs; assert delete('/api/v1/team/members/' + id, adminKey).status == 204; assert id not in team members; assert get('/api/v1/user', apiKey).status == 401 and get('/api/v1/user', pat1).status == 401 and get('/api/v1/user', pat2).status == 401; u = get('/api/v1/users/' + id, adminToken); assert u.status == 200 and u.json.role == 'user'"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "unwanted",
+          "condition": "a request would remove or demote the team's last Admin",
+          "action": "refuse the request and change nothing",
+          "contract": "HTTP 409 with message \"cannot remove the last admin\"; the Admin is still listed with role \"admin\"; the Admin's API keys and PATs still authenticate",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a servertest server whose only team Admin is one person, and a non-member whom the admin token promoted to apikit role admin, so that apikit counts two admins while the team has one"
+            ],
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestLastAdminIsKept, a table over {DELETE /api/v1/team/members/{adminId}, PATCH /api/v1/team/members/{adminId} {role: 'member'}} sent with the only team Admin's API key, the Admin also holding a PAT: assert r.status == 409 and r.json.error.message == 'cannot remove the last admin'; assert get('/api/v1/user', adminKey).status == 200 and get('/api/v1/user', adminPAT).status == 200; assert the Admin is still listed with role 'admin'"
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "unwanted",
+          "condition": "a request that is not an Admin request calls POST /api/v1/team/invites, GET /api/v1/team/invites, DELETE /api/v1/team/invites/{id}, PATCH /api/v1/team/members/{id} or DELETE /api/v1/team/members/{id}, where an Admin request carries the admin token, an Admin's API key, or a PAT carrying `team:admin` whose user is an Admin",
+          "action": "refuse the call and change nothing",
+          "contract": "HTTP 403 in the error envelope, with message \"insufficient permissions\" for a PAT without `team:admin` and \"forbidden\" for a Member's API key or a non-Admin's PAT carrying `team:admin`; the invites and the members are unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestAdminEndpoints_RefuseNonAdmins, a table over callers {a Member's API key -> 'forbidden'; an Admin's PAT with every Outpost scope but team:admin -> 'insufficient permissions'; a Member's PAT with every Outpost scope but team:admin -> 'insufficient permissions'; a Member's PAT with team:admin -> 'forbidden'} crossed with the five endpoints: assert r.status == 403 and the message as listed; assert invites and members are unchanged; and assert an Admin's PAT with team:admin gets 2xx on each of the five"
+          }
+        },
+        {
+          "id": "REQ-4.6",
+          "pattern": "unwanted",
+          "condition": "a role change names a `role` other than `admin` or `member`, or either member endpoint names an id that is not a member of the team",
+          "action": "refuse the request and change nothing",
+          "contract": "HTTP 400 with a message naming `role` for a bad role; HTTP 404 for an id that is not a member; the members are unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestMemberEndpoints_RejectBadInput, a table over {PATCH with role 'owner' -> 400 naming role; PATCH with role '' -> 400 naming role; PATCH {role: 'admin'} on an unknown id -> 404; PATCH {role: 'admin'} on the id of a signed-in non-member -> 404; DELETE on the id of a signed-in non-member -> 404}: assert the status; assert members unchanged; assert get('/api/v1/users/' + nonMemberId, adminToken).json.role == 'user'"
+          }
+        },
+        {
+          "id": "REQ-4.7",
+          "pattern": "ubiquitous",
+          "action": "for any sequence of role changes and member removals sent to the team member endpoints, including requests sent concurrently, keep at least one Admin in the team and answer each request as some serial order of the requests would",
+          "contract": "after every batch the team lists at least one member with role \"admin\"; each request's answer, and the team's state after the batch, equal those of a model applying the batch's requests in one of their serial orders, in which a request that would leave no Admin answers 409 \"cannot remove the last admin\"",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/team/members_test.go (package team_test), TestAdminCount_NeverReachesZero, with pgregory.net/rapid: generate a team of 2..6 members with 1..3 Admins and 0..2 non-members whom the admin token promoted to apikit role admin and 1..20 batches of 1..4 operations {demote(x), promote(x), remove(x)} on current members, every request sent with the bootstrap admin token so no sender is revoked mid-batch; send each batch concurrently; assert some permutation of the batch, applied to an in-test model (roles, membership, last-admin rule), yields exactly the observed statuses and messages and the observed GET /api/v1/team; assert count(admin) >= 1 after every batch"
+          }
+        },
+        {
+          "id": "REQ-4.8",
+          "pattern": "unwanted",
+          "condition": "a request carrying a valid credential other than the bootstrap admin token (an API key or a PAT, of an Admin or of anyone else) calls one of apikit's admin-only routes: POST and GET /api/v1/users, GET, PATCH and DELETE /api/v1/users/{id}, POST /api/v1/users/{id}/promote, demote, block and unblock, GET /api/v1/users/{id}/keys, DELETE /api/v1/users/{id}/keys/{key_id}, GET and POST /api/v1/users/{id}/tokens, DELETE /api/v1/users/{id}/tokens/{token_id}, POST and GET /api/v1/orgs, PATCH and DELETE /api/v1/orgs/{id}, POST /api/v1/orgs/{id}/block and unblock, PUT and DELETE /api/v1/orgs/{id}/members/{user_id}",
+          "action": "refuse the call before apikit's handler runs and change nothing",
+          "contract": "HTTP 403 with message \"only the admin token may call this endpoint\"; users, roles, organizations and memberships are unchanged; the same call with the bootstrap admin token answers as apikit does",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/server/apikit_admin_test.go (package server_test), TestApikitAdminRoutes_AdminTokenOnly, a table over every route listed crossed with {an Admin's API key; a Member's API key; an Admin's PAT carrying every apikit and Outpost scope; a Member's PAT}: assert r.status == 403 and r.json.error.message == 'only the admin token may call this endpoint'; assert the users, orgs and org_members rows are unchanged; assert a request with no credential gets apikit's 401; then send every listed route with the admin token and assert none answers 'only the admin token may call this endpoint', GET /api/v1/users answers 200, and PUT /api/v1/orgs/{team id}/members/{non-member id} answers apikit's 2xx and the non-member is listed by GET /api/v1/team; and assert a Member's API key still gets 200 from GET /api/v1/orgs/{team id} and GET /api/v1/orgs/{team id}/members"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Scopes and the documented API",
+      "rationale": "Agents and tools reach Outpost with narrowly scoped tokens, and every client is built on one documented API.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a member sends POST /api/v1/user/tokens with permissions drawn from `tasks:read`, `tasks:drive`, `items:read`, `items:write`, `decisions:answer`, `workspaces:admin`, `team:admin` and `team:read`",
+          "action": "issue a personal access token carrying exactly those permissions",
+          "contract": "HTTP 201 with the token, whose permissions equal the requested list",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/server/scopes_test.go (package server_test), TestScopes_RegisteredOnTokens, a table with one row per Outpost scope and one row holding all eight: r = post('/api/v1/user/tokens', {name: 't', permissions: row}, memberKey); assert r.status == 201; assert sorted(r.json.permissions) == sorted(row)"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "a token request names a permission that neither apikit nor Outpost registers",
+          "action": "refuse the request and issue no token",
+          "contract": "HTTP 400 with message \"unknown permission: <scope>\"; the member's token count is unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/server/scopes_test.go (package server_test), TestScopes_UnknownScopeRefused, a table over {'tasks:write', 'team:delete', 'items:read' with 'teams:admin'}: n = len(get('/api/v1/user/tokens').json); r = post('/api/v1/user/tokens', {name: 't', permissions: row}); assert r.status == 400 and 'unknown permission: ' + the unknown scope in r.json.error.message; assert len(get('/api/v1/user/tokens').json) == n"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "unwanted",
+          "condition": "a personal access token without the scope an Outpost endpoint names calls that endpoint: `team:read` for GET /api/v1/team, `team:admin` for POST and GET /api/v1/team/invites, DELETE /api/v1/team/invites/{id}, PATCH and DELETE /api/v1/team/members/{id}",
+          "action": "refuse the call and change nothing",
+          "contract": "HTTP 403 with message \"insufficient permissions\"; the same call with a PAT carrying the scope answers 2xx",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/server/scopes_test.go (package server_test), TestScopes_EndpointNeedsItsScope, a table over the six endpoints with their scope: with an Admin's PAT carrying every other Outpost scope, assert r.status == 403 and r.json.error.message == 'insufficient permissions' and nothing changed; with an Admin's PAT carrying the named scope, assert 2xx"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "unwanted",
+          "condition": "a call to an Outpost endpoint carries no credential, or a credential that is invalid, revoked or expired",
+          "action": "refuse the call and change nothing",
+          "contract": "HTTP 401 in the error envelope {error: {code: 401, message}}; the store is unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/server/scopes_test.go (package server_test), TestOutpostEndpoints_RequireCredential, a table over every Outpost route (GET /api/v1/team, POST/GET /api/v1/team/invites, DELETE /api/v1/team/invites/{id}, POST /api/v1/invites/{token}/accept, PATCH/DELETE /api/v1/team/members/{id}) crossed with {no Authorization header, a malformed token, a revoked API key, an API key whose expires_at is set in the past in the database, a revoked PAT}: assert r.status == 401 and r.json.error.code == 401; assert invites and members unchanged"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "event_driven",
+          "condition": "any client sends GET /api/v1/openapi.yaml, with or without a credential",
+          "action": "return the server's OpenAPI 3.1 document",
+          "contract": "HTTP 200 with Content-Type application/yaml and a body that libopenapi parses as an OpenAPI document whose `openapi` field begins with \"3.1\"",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/server/openapi_test.go (package server_test), TestOpenAPI_ServedWithoutCredential: r = get('/api/v1/openapi.yaml') with no Authorization header; assert r.status == 200; assert r.header['Content-Type'] starts with 'application/yaml'; doc = libopenapi.NewDocument(r.body); assert doc.GetVersion() starts with '3.1'; assert r.body equals the embedded api/openapi.yaml"
+          }
+        },
+        {
+          "id": "REQ-5.6",
+          "pattern": "ubiquitous",
+          "action": "for every route the server registers under `/api/v1`, apikit's included, describe that method and path in the OpenAPI document, and for every operation in the document serve that method and path",
+          "contract": "the set of (method, path) pairs of the server's routes under /api/v1 equals the set of operations in the served document, with Echo's `:param` segments written as `{param}`",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/server/openapi_test.go (package server_test), TestOpenAPI_MatchesRoutes: s = server.New(...) as `outpost serve` builds it; routes = {(method, path) for r in s.Echo().Routes() if path starts with '/api/v1' and r.Method != echo.RouteNotFound} with ':x' rewritten to '{x}'; ops = {(method, path) for every operation in the parsed document}; assert routes - ops == {} and ops - routes == {}, naming each pair in the failure"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "The outpost CLI and the one-command install",
+      "rationale": "Every operation the API offers is one command away, and an install is one command away too.",
+      "system": "outpost CLI",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a signed-in user runs `outpost team show`, `outpost team invites create [--role R] [--expires-days N]`, `outpost team invites list`, `outpost team invites revoke <id>`, `outpost invites accept <token>`, `outpost team members set-role <id> <role>` or `outpost team members remove <id>`",
+          "action": "call the matching endpoint and print a human-readable summary of its answer, or with `--json` the response body as JSON",
+          "contract": "exit code 0; with `--json`, stdout is the JSON body the endpoint returned (empty for a 204); without it, stdout names the affected team, invite or member",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server built WithRecorder() on port 0, with an Admin, a Member and a signed-in non-member",
+              "AK_CONFIG_DIR set to a t.TempDir(), and the CLI's endpoint URL and API key passed through apikit's --endpoint-url and --api-key flags"
+            ],
+            "pseudocode": "in internal/cli/team_test.go, TestCommands_CallTheirEndpoints, a table over the seven commands with their method, path and expected request body {`team invites create --role admin --expires-days 30` -> {role: 'admin', expires_days: 30}; `team invites create` -> {}; `team members set-role <id> admin` -> {role: 'admin'}; `team members set-role <id> member` -> {role: 'member'}; the others -> no body}: run the command with --json through cli.NewRootCommand(); assert exit code 0; assert the recorder holds one request with that method, path and body; assert stdout parses as the body the server answered, and is empty for revoke and remove; run each repeatable command again without --json and assert stdout does not parse as JSON and names the team, invite or member id"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "unwanted",
+          "condition": "the endpoint a command calls answers an error",
+          "action": "exit with apikit's API-error exit code and print the API's message",
+          "contract": "exit code 1; stdout carries the API's error message, and with `--json` the API's error envelope {error: {code, message}}",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/cli/team_test.go, with AK_CONFIG_DIR set to a t.TempDir(),, TestCommands_ReportAPIErrors, a table over {a Member running `outpost team invites create` -> 403; `outpost invites accept` with a random token -> 404; the only Admin running `outpost team members remove <own id>` -> 409}: assert exit code == 1; assert the API's message is in stdout; with --json assert stdout parses as {error: {code: status, message}}"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "unwanted",
+          "condition": "the server at the configured endpoint URL cannot be reached",
+          "action": "exit with apikit's client-error exit code and say which endpoint could not be reached",
+          "contract": "exit code 2; stdout or stderr carries a message holding the endpoint URL",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/cli/team_test.go, with AK_CONFIG_DIR set to a t.TempDir(),, TestCommands_UnreachableServer: point --endpoint-url at a closed port on 127.0.0.1; run `outpost team show`; assert exit code == 2; assert the endpoint URL appears in the combined output"
+          }
+        },
+        {
+          "id": "REQ-6.4",
+          "pattern": "event_driven",
+          "condition": "the operator runs `docker compose up` in a checkout on a host with Docker, with `OUTPOST_ADMIN_EMAIL` set",
+          "system": "Outpost install",
+          "action": "build the image from the repository's Dockerfile and start the server with its configuration and data on a named volume, published on port 8080",
+          "contract": "GET http://localhost:8080/healthz answers 200; the container log holds the bootstrap admin token exactly once; after `docker compose restart`, and after `docker compose down` and `up` without removing the volume, the same token authenticates and no second token is printed",
+          "check": {
+            "same_as": "PATH-3"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An operator starts Outpost and an invited person joins the team",
+      "steps": [
+        {
+          "actor": "operator",
+          "action": "runs `outpost serve --admin-email` on an empty data directory"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "creates the team and prints the bootstrap admin token once"
+        },
+        {
+          "actor": "Admin",
+          "action": "runs `outpost team invites create` with the bootstrap admin token and receives the invite's token and link"
+        },
+        {
+          "actor": "member",
+          "action": "signs in through a configured OAuth provider with POST /api/v1/auth/callback and receives an API key"
+        },
+        {
+          "actor": "member",
+          "action": "runs `outpost invites accept <token>` with that API key"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "adds the person to the team with the role Member and marks the invite used"
+        },
+        {
+          "actor": "Admin",
+          "action": "runs `outpost team show` and sees the person listed as a Member"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary in serve mode",
+          "outpost CLI",
+          "Outpost server",
+          "apikit SQLite store"
+        ],
+        "setup": [
+          "the `outpost` binary built once by the TestMain in cmd/outpost/serve_test.go",
+          "a fake OAuth provider served by httptest and configured as the `github` provider",
+          "empty XDG configuration and data directories",
+          "AK_CONFIG_DIR set to a t.TempDir() for every CLI run"
+        ],
+        "end_state": [
+          "`outpost team show --json`, run with the bootstrap admin token, lists the invited person with role \"member\"",
+          "`outpost team invites list --json` is empty",
+          "the server's stdout held the bootstrap admin token exactly once"
+        ],
+        "pseudocode": "in cmd/outpost/e2e_test.go, TestE2E_InvitedPersonJoins: start `outpost serve --admin-email` as a subprocess; token = the one admin token in its stdout; inv = json(run('outpost team invites create --json', token)); key = post('/api/v1/auth/callback', fake provider code).json.api_key.key; assert run('outpost invites accept ' + inv.token, key).exit == 0; team = json(run('outpost team show --json', token)); assert the person is in team.members with role 'member'; assert json(run('outpost team invites list --json', token)) == []"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "An Admin removes a member and cannot remove the last Admin",
+      "steps": [
+        {
+          "actor": "Admin",
+          "action": "runs `outpost team members remove <id>` for a Member"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "removes the Member from the team and revokes their API keys and personal access tokens"
+        },
+        {
+          "actor": "member",
+          "action": "calls GET /api/v1/team with their old API key and is refused with 401"
+        },
+        {
+          "actor": "Admin",
+          "action": "runs `outpost team members remove <own id>` as the team's only Admin"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "answers 409 \"cannot remove the last admin\" and keeps the Admin"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "outpost binary in serve mode",
+          "outpost CLI",
+          "Outpost server",
+          "apikit SQLite store"
+        ],
+        "setup": [
+          "the end state of PATH-1, with the bootstrap admin email's person signed in as the only Admin"
+        ],
+        "end_state": [
+          "the removed person's API key answers 401",
+          "`outpost team members remove <own id>` exited 1 with \"cannot remove the last admin\"",
+          "`outpost team show --json` lists the Admin alone, with role \"admin\""
+        ],
+        "pseudocode": "in cmd/outpost/e2e_test.go, TestE2E_RemoveMemberKeepsLastAdmin, continuing the PATH-1 fixture: assert run('outpost team members remove ' + memberId, adminKey).exit == 0; assert get('/api/v1/team', memberKey).status == 401; r = run('outpost team members remove ' + adminId, adminKey); assert r.exit == 1 and 'cannot remove the last admin' in r.stdout; assert json(run('outpost team show --json', adminKey)).members == [the Admin with role 'admin']"
+      }
+    },
+    {
+      "id": "PATH-3",
+      "title": "An operator installs Outpost with docker compose",
+      "steps": [
+        {
+          "actor": "operator",
+          "action": "runs `docker compose up -d --build` in a checkout with OUTPOST_ADMIN_EMAIL set"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "bootstraps the team, prints the bootstrap admin token to the container log once and serves on port 8080"
+        },
+        {
+          "actor": "operator",
+          "action": "calls GET /healthz and GET /api/v1/team with the token from the log"
+        },
+        {
+          "actor": "operator",
+          "action": "runs `docker compose restart`, then `docker compose down` and `docker compose up -d` without removing the volume"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "comes back with the same team, prints no new token and accepts the same token"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Dockerfile",
+          "compose.yaml",
+          "Docker Engine",
+          "Outpost server",
+          "apikit SQLite store on the named volume"
+        ],
+        "setup": [
+          "a host with Docker Engine and Docker Compose",
+          "a unique compose project name so the test's volume is its own"
+        ],
+        "end_state": [
+          "GET http://localhost:8080/healthz answered 200 after the first start, after the restart and after down and up",
+          "the logs of every start hold exactly one bootstrap admin token between them",
+          "GET /api/v1/team with that token answered 200 after the restart and after down and up",
+          "the Docker volume `<project>_outpost-data` exists and is the one mounted on /data"
+        ],
+        "pseudocode": "in test/compose/compose_test.go, behind the `docker` build tag, TestCompose_UpRestartKeepsTeam: run('docker compose -p <unique> up -d --build') with OUTPOST_ADMIN_EMAIL set; poll /healthz until 200 or 120 s; first = `docker compose logs --no-log-prefix`; token = the one admin token in first; assert get('/api/v1/team', token).status == 200; t1 = now(); run('docker compose restart'); poll /healthz; second = `docker compose logs --no-log-prefix --since t1`; assert get('/api/v1/team', token).status == 200; t2 = now(); run('docker compose down'); run('docker compose up -d'); poll /healthz; third = `docker compose logs --no-log-prefix --since t2`; assert get('/api/v1/team', token).status == 200; assert no admin token in second or third; assert `docker volume inspect <project>_outpost-data` succeeds and `docker inspect` of the running container shows a mount of type volume with that name at /data; finally run('docker compose down -v')",
+        "environment": "docker"
+      }
+    }
+  ],
+  "external_apis": [
+    {
+      "package": "github.com/txsvc/apikit",
+      "version": "v0.6.0",
+      "verified": true,
+      "symbols": [
+        {
+          "name": "LoadConfig",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func LoadConfig() (*Config, error)"
+        },
+        {
+          "name": "ConfigDir",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func ConfigDir() string"
+        },
+        {
+          "name": "OpenDatabase",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func OpenDatabase(path string) (*DB, error)"
+        },
+        {
+          "name": "DB.WithTx",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (d *DB) WithTx(ctx context.Context, fn func(*sql.Tx) error) error"
+        },
+        {
+          "name": "Bootstrap",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func Bootstrap(ctx context.Context, database *DB, opts BootstrapOptions) error",
+          "notes": "returns ErrBootstrapComplete after writing the token to ConfigDir()/admin_token; a later start fails while that file exists"
+        },
+        {
+          "name": "BootstrapOptions",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "type BootstrapOptions struct { AdminEmail string; ResetToken bool }"
+        },
+        {
+          "name": "ErrBootstrapComplete",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "var ErrBootstrapComplete error"
+        },
+        {
+          "name": "NewServer",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func NewServer(cfg *Config, checker HealthChecker) *Server"
+        },
+        {
+          "name": "Server.APIGroup",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (s *Server) APIGroup() *echo.Group",
+          "notes": "routes registered before MountHandlers are outside the auth middleware"
+        },
+        {
+          "name": "Server.Echo",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (s *Server) Echo() *echo.Echo"
+        },
+        {
+          "name": "Server.MountHandlers",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (s *Server) MountHandlers(database *DB, permissions ...Permission) error"
+        },
+        {
+          "name": "Server.OnAfterUserCreate",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (s *Server) OnAfterUserCreate(fn AfterUserCreateFunc)",
+          "notes": "an error from the hook rolls back the user's creation and the callback answers 500"
+        },
+        {
+          "name": "AfterUserCreateFunc",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "type AfterUserCreateFunc func(ctx context.Context, tx *sql.Tx, userID, username, email string) error"
+        },
+        {
+          "name": "Server.Start",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (s *Server) Start() error"
+        },
+        {
+          "name": "Server.Addr",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (s *Server) Addr() string"
+        },
+        {
+          "name": "Permission",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "type Permission struct { Resource string; Action string }"
+        },
+        {
+          "name": "RequirePermission",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func RequirePermission(c echo.Context, resourceType, action string) error"
+        },
+        {
+          "name": "GetAuthInfo",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func GetAuthInfo(c echo.Context) *AuthInfo"
+        },
+        {
+          "name": "AuthInfo",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "type AuthInfo struct { CredentialType string; UserID string; Role string; KeyID string; TokenID string; Permissions []string }"
+        },
+        {
+          "name": "WriteAPIError",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func WriteAPIError(c echo.Context, code int, message string) error"
+        },
+        {
+          "name": "RootCommand",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func RootCommand() *cobra.Command"
+        },
+        {
+          "name": "LoginCmd",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func LoginCmd() *cobra.Command"
+        },
+        {
+          "name": "UserCmd",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func UserCmd() *cobra.Command"
+        },
+        {
+          "name": "KeysCmd",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func KeysCmd() *cobra.Command"
+        },
+        {
+          "name": "TokensCmd",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func TokensCmd() *cobra.Command"
+        },
+        {
+          "name": "CLIClientFromCmd",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func CLIClientFromCmd(cmd *cobra.Command) (*CLIClient, error)",
+          "notes": "the client prefixes every path with the constant /api/v1"
+        },
+        {
+          "name": "CLIClient.DoRequest",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func (c *CLIClient) DoRequest(ctx context.Context, method, path string, body any) (any, error)"
+        },
+        {
+          "name": "CLIPrintResult",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func CLIPrintResult(cmd *cobra.Command, v any) error"
+        },
+        {
+          "name": "CLIHandleError",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func CLIHandleError(cmd *cobra.Command, err error) error"
+        },
+        {
+          "name": "CLIExecute",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func CLIExecute() error"
+        },
+        {
+          "name": "CLIExitCode",
+          "import_path": "github.com/txsvc/apikit",
+          "signature": "func CLIExitCode(err error) int",
+          "notes": "0 on success, 1 for an API error, 2 for a client error"
+        }
+      ]
+    },
+    {
+      "package": "github.com/pb33f/libopenapi",
+      "version": "v0.38.7",
+      "verified": true,
+      "symbols": [
+        {
+          "name": "NewDocument",
+          "import_path": "github.com/pb33f/libopenapi",
+          "signature": "func NewDocument(specByteArray []byte) (Document, error)"
+        }
+      ]
+    },
+    {
+      "package": "pgregory.net/rapid",
+      "version": "v1.3.0",
+      "verified": true,
+      "symbols": [
+        {
+          "name": "Check",
+          "import_path": "pgregory.net/rapid",
+          "signature": "func Check(t TB, prop func(*T))"
+        }
+      ]
+    }
+  ]
+}
