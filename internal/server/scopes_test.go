@@ -89,48 +89,31 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 		id, _ := s.MakeMember(t, "scoped-"+string(rune('a'+n)))
 		return id
 	}
-	newAccount := func(t *testing.T) string { return created(t, s, "/api/v1/me/accounts", adminKey, "subscription") }
-	newTeamKey := func(t *testing.T) string { return created(t, s, "/api/v1/team/keys", adminKey, "api_key") }
-	newOwnSecret := func(t *testing.T) string {
-		return "/api/v1/me/secrets/" + setSecret(t, s, "/api/v1/me/secrets", adminKey)
-	}
 	newTeamSecret := func(t *testing.T) string {
 		return "/api/v1/team/secrets/" + setSecret(t, s, "/api/v1/team/secrets", adminKey)
 	}
 	secretBody := map[string]any{"value": "scoped-value"}
-	accountBody := map[string]any{"agent": "codex", "kind": "api_key", "name": "scoped", "credential": "sk-scoped"}
-	keyBody := map[string]any{"agent": "codex", "name": "scoped", "credential": "sk-scoped"}
+	// The personal endpoints' me:manage and the team key writes' team:admin
+	// are asserted with the tests of those endpoints.
 	endpoints := []endpoint{
 		{"list the team", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team" }, nil},
-		{"connect an account", "me:manage", http.MethodPost, func(*testing.T) string { return "/api/v1/me/accounts" }, accountBody},
-		{"list own accounts", "me:manage", http.MethodGet, func(*testing.T) string { return "/api/v1/me/accounts" }, nil},
-		{"remove an own account", "me:manage", http.MethodDelete, func(t *testing.T) string { return "/api/v1/me/accounts/" + newAccount(t) }, nil},
-		{"preview a session", "me:manage", http.MethodGet, func(t *testing.T) string {
-			newAccount(t)
-			return "/api/v1/me/session-preview?agent=codex"
-		}, nil},
-		{"set an own secret", "me:manage", http.MethodPut, func(*testing.T) string { return "/api/v1/me/secrets/SCOPED" }, secretBody},
-		{"list own secrets", "me:manage", http.MethodGet, func(*testing.T) string { return "/api/v1/me/secrets" }, nil},
-		{"delete an own secret", "me:manage", http.MethodDelete, newOwnSecret, nil},
 		{"set a team secret", "team:admin", http.MethodPut, func(*testing.T) string { return "/api/v1/team/secrets/SCOPED" }, secretBody},
 		{"list team secrets", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/secrets" }, nil},
 		{"delete a team secret", "team:admin", http.MethodDelete, newTeamSecret, nil},
-		{"add a team key", "team:admin", http.MethodPost, func(*testing.T) string { return "/api/v1/team/keys" }, keyBody},
 		{"list team keys", "team:read", http.MethodGet, func(*testing.T) string { return "/api/v1/team/keys" }, nil},
-		{"remove a team key", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/keys/" + newTeamKey(t) }, nil},
+		{"read the audit log", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/audit" }, nil},
 		{"create an invite", "team:admin", http.MethodPost, func(*testing.T) string { return "/api/v1/team/invites" }, map[string]any{}},
 		{"list invites", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/invites" }, nil},
 		{"revoke an invite", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/invites/" + newInvite(t) }, nil},
 		{"set a role", "team:admin", http.MethodPatch, func(t *testing.T) string { return "/api/v1/team/members/" + newMember(t) }, map[string]any{"role": "admin"}},
 		{"remove a member", "team:admin", http.MethodDelete, func(t *testing.T) string { return "/api/v1/team/members/" + newMember(t) }, nil},
-		{"read the audit log", "team:admin", http.MethodGet, func(*testing.T) string { return "/api/v1/team/audit" }, nil},
 	}
 	for _, e := range endpoints {
 		t.Run(e.name, func(t *testing.T) {
 			path := e.path(t)
 			without := s.CreatePAT(t, adminKey, servertest.ScopesBut(e.scope)...)
 			invites, members := snapshot(t, s)
-			accounts, secrets := storedAccounts(t, s), storedSecrets(t, s)
+			stored := s.StoredState(t)
 			r := s.Do(t, e.method, path, without, e.body)
 			if r.Status != http.StatusForbidden || r.ErrorMessage() != "insufficient permissions" {
 				t.Fatalf("without %s: got %d %q, want 403 insufficient permissions", e.scope, r.Status, r.ErrorMessage())
@@ -138,11 +121,8 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 			if i, m := snapshot(t, s); i != invites || m != members {
 				t.Fatal("the refused call changed the invites or the members")
 			}
-			if a := storedAccounts(t, s); a != accounts {
-				t.Fatal("the refused call changed the accounts or the team keys")
-			}
-			if sec := storedSecrets(t, s); sec != secrets {
-				t.Fatal("the refused call changed the secrets")
+			if after := s.StoredState(t); after != stored {
+				t.Fatal("the refused call changed the accounts, the team keys or the secrets")
 			}
 			with := s.CreatePAT(t, adminKey, e.scope)
 			if r := s.Do(t, e.method, path, with, e.body); r.Status < 200 || r.Status >= 300 {
@@ -152,90 +132,25 @@ func TestScopes_EndpointNeedsItsScope(t *testing.T) {
 	}
 }
 
-// created adds an account or a team key with the kind through the
-// credential and returns its id.
-func created(t *testing.T, s *servertest.Server, path, credential, kind string) string {
-	t.Helper()
-	r := s.Do(t, http.MethodPost, path, credential, map[string]any{
-		"agent": "codex", "kind": kind, "name": "fixture", "credential": "sk-fixture",
-	})
-	if r.Status != http.StatusCreated {
-		t.Fatalf("POST %s: status %d: %s", path, r.Status, r.Body)
-	}
-	var a struct {
-		ID string `json:"id"`
-	}
-	r.JSON(t, &a)
-	return a.ID
-}
-
 // setSecret sets a secret of a new name at base through the credential and
 // returns the name.
 func setSecret(t *testing.T, s *servertest.Server, base, credential string) string {
 	t.Helper()
 	secretSeq++
 	name := fmt.Sprintf("FIXTURE_%d", secretSeq)
-	r := s.Do(t, http.MethodPut, base+"/"+name, credential, map[string]any{"value": "fixture-value"})
-	if r.Status != http.StatusNoContent {
-		t.Fatalf("PUT %s/%s: status %d: %s", base, name, r.Status, r.Body)
-	}
+	s.SetSecret(t, credential, base, name, "fixture-value")
 	return name
 }
 
 var secretSeq int
-
-// storedSecrets renders every stored secret, its sealed value included.
-func storedSecrets(t *testing.T, s *servertest.Server) string {
-	t.Helper()
-	rows, err := s.DB().SqlDB.Query(`SELECT id, scope, owner_id, name, hex(sealed), updated_at FROM outpost_secrets ORDER BY rowid`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var f [6]string
-		if err := rows.Scan(&f[0], &f[1], &f[2], &f[3], &f[4], &f[5]); err != nil {
-			t.Fatal(err)
-		}
-		b.WriteString(strings.Join(f[:], "|") + "\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
-}
-
-// storedAccounts renders every stored account and team key, without their
-// sealed credentials.
-func storedAccounts(t *testing.T, s *servertest.Server) string {
-	t.Helper()
-	rows, err := s.DB().SqlDB.Query(`SELECT id, owner_id, agent, kind, name FROM outpost_agent_accounts ORDER BY rowid`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var id, owner, agent, kind, name string
-		if err := rows.Scan(&id, &owner, &agent, &kind, &name); err != nil {
-			t.Fatal(err)
-		}
-		b.WriteString(strings.Join([]string{id, owner, agent, kind, name}, "|") + "\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
-}
 
 func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 	s := servertest.New(t)
 	_, adminKey := s.AdminKey(t)
 	targetID, targetKey := s.MakeMember(t, "target")
 	pending := s.CreateInvite(t, adminKey, "member")
-	accountID := created(t, s, "/api/v1/me/accounts", targetKey, "api_key")
-	teamKeyID := created(t, s, "/api/v1/team/keys", adminKey, "api_key")
+	accountID := s.ConnectAccount(t, targetKey, "codex", "api_key", "fixture").ID
+	teamKeyID := s.AddTeamKey(t, adminKey, "codex", "fixture").ID
 	ownSecret := setSecret(t, s, "/api/v1/me/secrets", targetKey)
 	teamSecret := setSecret(t, s, "/api/v1/team/secrets", adminKey)
 	secretBody := map[string]any{"value": "x-value"}
@@ -297,7 +212,7 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 		for _, rt := range routes {
 			t.Run(c.name+" "+rt.method+" "+rt.path, func(t *testing.T) {
 				invites, members := snapshot(t, s)
-				accounts, secrets := storedAccounts(t, s), storedSecrets(t, s)
+				stored := s.StoredState(t)
 				r := s.Do(t, rt.method, rt.path, c.credential, rt.body)
 				var env struct {
 					Error struct {
@@ -311,11 +226,8 @@ func TestOutpostEndpoints_RequireCredential(t *testing.T) {
 				if i, m := snapshot(t, s); i != invites || m != members {
 					t.Fatal("the refused call changed the invites or the members")
 				}
-				if a := storedAccounts(t, s); a != accounts {
-					t.Fatal("the refused call changed the accounts or the team keys")
-				}
-				if sec := storedSecrets(t, s); sec != secrets {
-					t.Fatal("the refused call changed the secrets")
+				if after := s.StoredState(t); after != stored {
+					t.Fatal("the refused call changed the accounts, the team keys or the secrets")
 				}
 			})
 		}

@@ -124,16 +124,17 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if err := store.Migrate(ctx, db.SqlDB); err != nil {
 		return nil, err
 	}
-	// Entries older than a year go at every start, then every pruneEvery
-	// while the server runs.
-	if err := audit.Prune(ctx, db.SqlDB, time.Now()); err != nil {
-		return nil, fmt.Errorf("pruning the audit log: %w", err)
-	}
 	// The secret key is loaded before anything listens: a start whose key
 	// cannot open the values already sealed serves nothing.
 	v, err := loadVault(ctx, db)
 	if err != nil {
 		return nil, err
+	}
+	// Entries older than a year go at every start that goes on to serve,
+	// then every pruneEvery while the server runs; a refused start leaves
+	// the log as it was.
+	if err := audit.Prune(ctx, db.SqlDB, time.Now()); err != nil {
+		return nil, fmt.Errorf("pruning the audit log: %w", err)
 	}
 	teamID, err := team.EnsureTeam(ctx, db, opts.TeamName)
 	if err != nil {

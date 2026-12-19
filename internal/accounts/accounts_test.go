@@ -5,9 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,16 +13,8 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
-var millisUTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
-
 // account is an account or a team key as the API answers it.
-type account struct {
-	ID        string `json:"id"`
-	Agent     string `json:"agent"`
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-}
+type account = servertest.Account
 
 func randomCredential(t *testing.T) string {
 	t.Helper()
@@ -33,21 +23,6 @@ func randomCredential(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return "cred-" + hex.EncodeToString(b)
-}
-
-// connect connects an account through the credential and fails the test
-// unless it is created.
-func connect(t *testing.T, s *servertest.Server, credential, agent, kind, name string) account {
-	t.Helper()
-	r := s.Do(t, http.MethodPost, "/api/v1/me/accounts", credential, map[string]any{
-		"agent": agent, "kind": kind, "name": name, "credential": randomCredential(t),
-	})
-	if r.Status != http.StatusCreated {
-		t.Fatalf("connecting %s %s %q: status %d: %s", agent, kind, name, r.Status, r.Body)
-	}
-	var a account
-	r.JSON(t, &a)
-	return a
 }
 
 // listAccounts lists the caller's accounts, failing the test on anything
@@ -135,7 +110,7 @@ func TestConnectAccount_StoresAndHidesCredential(t *testing.T) {
 				if raw["agent"] != agent || raw["kind"] != kind || raw["name"] != name {
 					t.Fatalf("answer %v, want agent %s, kind %s, name %q", raw, agent, kind, name)
 				}
-				if at, _ := raw["created_at"].(string); !millisUTC.MatchString(at) {
+				if at, _ := raw["created_at"].(string); !servertest.MillisUTC.MatchString(at) {
 					t.Fatalf("created_at %q, want RFC 3339 UTC with milliseconds", raw["created_at"])
 				}
 				if strings.Contains(string(r.Body), cred) {
@@ -226,6 +201,17 @@ func TestConnectAccount_RejectsBadFields(t *testing.T) {
 		})
 	}
 
+	t.Run("a chunked body over the size limit", func(t *testing.T) {
+		big := body(map[string]any{"credential": strings.Repeat("c", 1<<20)})
+		r := s.DoChunked(t, http.MethodPost, "/api/v1/me/accounts", key, big)
+		if r.Status != http.StatusRequestEntityTooLarge || r.ErrorMessage() != "payload too large" {
+			t.Fatalf("got %d %q, want 413 %q", r.Status, r.ErrorMessage(), "payload too large")
+		}
+		if n := countAccounts(t, s); n != 0 {
+			t.Fatalf("%d accounts stored, want none", n)
+		}
+	})
+
 	accepted := []struct {
 		name string
 		body []byte
@@ -253,9 +239,9 @@ func TestListAccounts_OnlyTheCallersOwn(t *testing.T) {
 	s := servertest.New(t)
 	_, keyA := s.MakeMember(t, "ann")
 	_, keyB := s.MakeMember(t, "bob")
-	first := connect(t, s, keyA, "codex", "api_key", "first")
-	ofB := connect(t, s, keyB, "codex", "subscription", "bob's")
-	second := connect(t, s, keyA, "claude-code", "subscription", "second")
+	first := s.ConnectAccount(t, keyA, "codex", "api_key", "first")
+	ofB := s.ConnectAccount(t, keyB, "codex", "subscription", "bob's")
+	second := s.ConnectAccount(t, keyA, "claude-code", "subscription", "second")
 
 	got, raw := listAccounts(t, s, keyA)
 	if want := []string{first.ID, second.ID}; !slices.Equal(ids(got), want) {
@@ -284,7 +270,7 @@ func TestRemoveAccount(t *testing.T) {
 	_, keyA := s.MakeMember(t, "ann")
 	_, keyB := s.MakeMember(t, "bob")
 
-	gone := connect(t, s, keyA, "codex", "api_key", "first")
+	gone := s.ConnectAccount(t, keyA, "codex", "api_key", "first")
 	r := s.Do(t, http.MethodDelete, "/api/v1/me/accounts/"+gone.ID, keyA, nil)
 	if r.Status != http.StatusNoContent || len(r.Body) != 0 {
 		t.Fatalf("got %d %q, want 204 with an empty body", r.Status, r.Body)
@@ -296,7 +282,7 @@ func TestRemoveAccount(t *testing.T) {
 		t.Fatalf("%d accounts stored after the delete, want none", n)
 	}
 
-	kept := connect(t, s, keyA, "claude-code", "subscription", "second")
+	kept := s.ConnectAccount(t, keyA, "claude-code", "subscription", "second")
 	for _, tc := range []struct{ name, key, id string }{
 		{"another member's account", keyB, kept.ID},
 		{"an unknown id", keyA, "no-such-account"},
@@ -316,36 +302,7 @@ func TestRemoveAccount(t *testing.T) {
 
 // keyBody is the body of a team key with the agent and name.
 func keyBody(agent, name string) map[string]any {
-	return map[string]any{"agent": agent, "name": name, "credential": fmt.Sprintf("sk-%s-%s", agent, name)}
-}
-
-// storedState renders every stored account, team key and secret, sealed
-// values included, so that any change to them shows.
-func storedState(t *testing.T, s *servertest.Server) string {
-	t.Helper()
-	var b strings.Builder
-	for _, q := range []string{
-		`SELECT id || '|' || owner_id || '|' || agent || '|' || kind || '|' || name || '|' || hex(sealed) FROM outpost_agent_accounts ORDER BY rowid`,
-		`SELECT id || '|' || scope || '|' || owner_id || '|' || name || '|' || hex(sealed) || '|' || updated_at FROM outpost_secrets ORDER BY rowid`,
-	} {
-		rows, err := s.DB().SqlDB.Query(q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				t.Fatal(err)
-			}
-			b.WriteString(line + "\n")
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		rows.Close()
-		b.WriteString("--\n")
-	}
-	return b.String()
+	return map[string]any{"agent": agent, "name": name, "credential": servertest.TeamKeyCredential(agent, name)}
 }
 
 func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
@@ -358,11 +315,8 @@ func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
 	// secret X, and returns the account's id.
 	fixture := func(t *testing.T) string {
 		t.Helper()
-		id := connect(t, s, memberKey, "codex", "api_key", "fixture").ID
-		r := s.Do(t, http.MethodPut, "/api/v1/me/secrets/X", memberKey, map[string]any{"value": "x-value"})
-		if r.Status != http.StatusNoContent {
-			t.Fatalf("setting the member's secret X: status %d: %s", r.Status, r.Body)
-		}
+		id := s.ConnectAccount(t, memberKey, "codex", "api_key", "fixture").ID
+		s.SetSecret(t, memberKey, "/api/v1/me/secrets", "X", "x-value")
 		return id
 	}
 	type route struct {
@@ -391,12 +345,12 @@ func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
 		for _, rt := range routes {
 			t.Run(c.name+" "+rt.method+" "+rt.path("{id}"), func(t *testing.T) {
 				path := rt.path(fixture(t))
-				before := storedState(t, s)
+				before := s.StoredState(t)
 				r := s.Do(t, rt.method, path, c.credential, rt.body)
 				if r.Status != http.StatusForbidden || r.ErrorMessage() != c.message {
 					t.Fatalf("got %d %q, want 403 %q", r.Status, r.ErrorMessage(), c.message)
 				}
-				if after := storedState(t, s); after != before {
+				if after := s.StoredState(t); after != before {
 					t.Fatalf("the refused call changed the stored accounts or secrets:\nbefore %s\nafter %s", before, after)
 				}
 			})
@@ -405,7 +359,7 @@ func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
 
 	t.Run("another member deletes the member's account and secret", func(t *testing.T) {
 		id := fixture(t)
-		before := storedState(t, s)
+		before := s.StoredState(t)
 		for _, tc := range []struct{ path, message string }{
 			{"/api/v1/me/accounts/" + id, "account not found"},
 			{"/api/v1/me/secrets/X", "secret not found"},
@@ -415,7 +369,7 @@ func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
 				t.Fatalf("DELETE %s as another member: got %d %q, want 404 %q", tc.path, r.Status, r.ErrorMessage(), tc.message)
 			}
 		}
-		if after := storedState(t, s); after != before {
+		if after := s.StoredState(t); after != before {
 			t.Fatalf("the refused deletes changed the stored accounts or secrets:\nbefore %s\nafter %s", before, after)
 		}
 	})
@@ -431,7 +385,7 @@ func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
 	}
 
 	t.Run("a team key is not the member's account", func(t *testing.T) {
-		key := addTeamKey(t, s, adminKey, "codex", "ci")
+		key := s.AddTeamKey(t, adminKey, "codex", "ci")
 		r := s.Do(t, http.MethodDelete, "/api/v1/me/accounts/"+key.ID, memberKey, nil)
 		if r.Status != http.StatusNotFound || r.ErrorMessage() != "account not found" {
 			t.Fatalf("got %d %q, want 404 %q", r.Status, r.ErrorMessage(), "account not found")

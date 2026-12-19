@@ -29,7 +29,7 @@ func TestSessionPreview_Account(t *testing.T) {
 	_, keyB := s.MakeMember(t, "bob")
 
 	teamKeyBody := keyBody("codex", "ci")
-	teamKey := addTeamKey(t, s, adminKey, "codex", "ci")
+	teamKey := s.AddTeamKey(t, adminKey, "codex", "ci")
 	ownCredential := randomCredential(t)
 	r := s.Do(t, http.MethodPost, "/api/v1/me/accounts", keyA, map[string]any{
 		"agent": "codex", "kind": "api_key", "name": "ann's key", "credential": ownCredential,
@@ -69,7 +69,7 @@ func TestSessionPreview_NoAccount(t *testing.T) {
 	s := servertest.New(t)
 	_, keyA := s.MakeMember(t, "ann")
 	_, keyB := s.MakeMember(t, "bob")
-	own := connect(t, s, keyA, "claude-code", "subscription", "ann's plan")
+	own := s.ConnectAccount(t, keyA, "claude-code", "subscription", "ann's plan")
 
 	r := s.Do(t, http.MethodGet, "/api/v1/me/session-preview?agent=claude-code", keyB, nil)
 	if r.Status != http.StatusConflict || r.ErrorMessage() != "connect an account for claude-code" {
@@ -89,22 +89,12 @@ func TestSessionPreview_NoAccount(t *testing.T) {
 	}
 }
 
-// setSecret sets the secret at base/name through the credential and fails
-// the test unless it answers 204.
-func setSecret(t *testing.T, s *servertest.Server, credential, base, name, value string) {
-	t.Helper()
-	r := s.Do(t, http.MethodPut, base+"/"+name, credential, map[string]any{"value": value})
-	if r.Status != http.StatusNoContent {
-		t.Fatalf("PUT %s/%s: status %d, want 204: %s", base, name, r.Status, r.Body)
-	}
-}
-
 func TestSessionPreview_Secrets(t *testing.T) {
 	s := servertest.New(t)
 	_, adminKey := s.AdminKey(t)
 	_, keyA := s.MakeMember(t, "ann")
 	_, keyB := s.MakeMember(t, "bob")
-	addTeamKey(t, s, adminKey, "codex", "ci")
+	s.AddTeamKey(t, adminKey, "codex", "ci")
 
 	values := map[string]string{
 		"team NPM_TOKEN": "npm-team-value",
@@ -112,10 +102,10 @@ func TestSessionPreview_Secrets(t *testing.T) {
 		"A GH_TOKEN":     "gh-ann-value",
 		"B AWS_KEY":      "aws-bob-value",
 	}
-	setSecret(t, s, adminKey, "/api/v1/team/secrets", "NPM_TOKEN", values["team NPM_TOKEN"])
-	setSecret(t, s, adminKey, "/api/v1/team/secrets", "GH_TOKEN", values["team GH_TOKEN"])
-	setSecret(t, s, keyA, "/api/v1/me/secrets", "GH_TOKEN", values["A GH_TOKEN"])
-	setSecret(t, s, keyB, "/api/v1/me/secrets", "AWS_KEY", values["B AWS_KEY"])
+	s.SetSecret(t, adminKey, "/api/v1/team/secrets", "NPM_TOKEN", values["team NPM_TOKEN"])
+	s.SetSecret(t, adminKey, "/api/v1/team/secrets", "GH_TOKEN", values["team GH_TOKEN"])
+	s.SetSecret(t, keyA, "/api/v1/me/secrets", "GH_TOKEN", values["A GH_TOKEN"])
+	s.SetSecret(t, keyB, "/api/v1/me/secrets", "AWS_KEY", values["B AWS_KEY"])
 
 	for _, tc := range []struct {
 		name string

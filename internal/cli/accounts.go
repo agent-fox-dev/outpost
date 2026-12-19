@@ -37,27 +37,11 @@ func newAccountsCmd() *cobra.Command {
 	add.Flags().StringVar(&name, "name", "", "a name for the account, 1 to 64 characters")
 	add.Flags().StringVar(&fromFile, "from-file", "", "read the credential from this file instead of stdin")
 
-	accounts.AddCommand(add,
-		&cobra.Command{
-			Use:   "list",
-			Short: "List your agent accounts",
-			Args:  cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				return call(cmd, http.MethodGet, "/me/accounts", nil, printList("accounts", "No accounts", func(w io.Writer, a any) {
-					fmt.Fprintf(w, "%s  connected %s\n", describeAccount(a), field(a, "created_at"))
-				}))
-			},
-		},
-		&cobra.Command{
-			Use:   "remove <id>",
-			Short: "Remove one of your agent accounts",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				return call(cmd, http.MethodDelete, "/me/accounts/"+url.PathEscape(args[0]), nil,
-					func(w io.Writer, _ any) { fmt.Fprintf(w, "Removed account %s\n", args[0]) })
-			},
-		},
-	)
+	accounts.AddCommand(add)
+	accounts.AddCommand(listAndRemoveCmds(accountCmds{
+		base: "/me/accounts", key: "accounts", label: "account", since: "connected",
+		listShort: "List your agent accounts", removeShort: "Remove one of your agent accounts",
+	})...)
 	return accounts
 }
 
@@ -85,28 +69,47 @@ func newTeamKeysCmd() *cobra.Command {
 	add.Flags().StringVar(&name, "name", "", "a name for the key, 1 to 64 characters")
 	add.Flags().StringVar(&fromFile, "from-file", "", "read the key from this file instead of stdin")
 
-	keys.AddCommand(add,
-		&cobra.Command{
+	keys.AddCommand(add)
+	keys.AddCommand(listAndRemoveCmds(accountCmds{
+		base: "/team/keys", key: "keys", label: "team key", since: "added",
+		listShort: "List the team's API keys", removeShort: "Remove a team API key",
+	})...)
+	return keys
+}
+
+// accountCmds describes the list and remove commands of accounts or team
+// keys: base is the list's endpoint and the parent of each one's, key the
+// answer's list, label names one in the plain output, and since is the word
+// before the time it was created.
+type accountCmds struct {
+	base, key, label, since string
+	listShort, removeShort  string
+}
+
+// listAndRemoveCmds returns the list and remove commands the description
+// names. Their plain output never shows a credential.
+func listAndRemoveCmds(a accountCmds) []*cobra.Command {
+	return []*cobra.Command{
+		{
 			Use:   "list",
-			Short: "List the team's API keys",
+			Short: a.listShort,
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				return call(cmd, http.MethodGet, "/team/keys", nil, printList("keys", "No team keys", func(w io.Writer, k any) {
-					fmt.Fprintf(w, "%s  added %s\n", describeAccount(k), field(k, "created_at"))
+				return call(cmd, http.MethodGet, a.base, nil, printList(a.key, "No "+a.label+"s", func(w io.Writer, v any) {
+					fmt.Fprintf(w, "%s  %s %s\n", describeAccount(v), a.since, field(v, "created_at"))
 				}))
 			},
 		},
-		&cobra.Command{
+		{
 			Use:   "remove <id>",
-			Short: "Remove a team API key",
+			Short: a.removeShort,
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return call(cmd, http.MethodDelete, "/team/keys/"+url.PathEscape(args[0]), nil,
-					func(w io.Writer, _ any) { fmt.Fprintf(w, "Removed team key %s\n", args[0]) })
+				return call(cmd, http.MethodDelete, a.base+"/"+url.PathEscape(args[0]), nil,
+					func(w io.Writer, _ any) { fmt.Fprintf(w, "Removed %s %s\n", a.label, args[0]) })
 			},
 		},
-	)
-	return keys
+	}
 }
 
 // newSessionPreviewCmd returns `outpost session-preview`, which shows the

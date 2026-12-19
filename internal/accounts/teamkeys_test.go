@@ -9,19 +9,6 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
-// addTeamKey adds a team key through the credential and fails the test
-// unless it is created.
-func addTeamKey(t *testing.T, s *servertest.Server, credential, agent, name string) account {
-	t.Helper()
-	r := s.Do(t, http.MethodPost, "/api/v1/team/keys", credential, keyBody(agent, name))
-	if r.Status != http.StatusCreated {
-		t.Fatalf("adding team key %q: status %d: %s", name, r.Status, r.Body)
-	}
-	var a account
-	r.JSON(t, &a)
-	return a
-}
-
 func listTeamKeys(t *testing.T, s *servertest.Server, credential string) ([]account, []map[string]any) {
 	t.Helper()
 	r := s.Do(t, http.MethodGet, "/api/v1/team/keys", credential, nil)
@@ -64,7 +51,7 @@ func TestTeamKeys_AddListRemove(t *testing.T) {
 	if raw["agent"] != "codex" || raw["kind"] != "api_key" || raw["name"] != "ci" {
 		t.Fatalf("answer %v, want agent codex, kind api_key, name ci", raw)
 	}
-	if at, _ := raw["created_at"].(string); !millisUTC.MatchString(at) {
+	if at, _ := raw["created_at"].(string); !servertest.MillisUTC.MatchString(at) {
 		t.Fatalf("created_at %q, want RFC 3339 UTC with milliseconds", raw["created_at"])
 	}
 	if strings.Contains(string(r.Body), keyBody("codex", "ci")["credential"].(string)) {
@@ -78,7 +65,7 @@ func TestTeamKeys_AddListRemove(t *testing.T) {
 	if opened, err := s.Vault().Open(sealed); err != nil || string(opened) != keyBody("codex", "ci")["credential"] {
 		t.Fatalf("the stored value opens to %q, %v; want the credential", opened, err)
 	}
-	addTeamKey(t, s, adminKey, "claude-code", "nightly")
+	s.AddTeamKey(t, adminKey, "claude-code", "nightly")
 
 	keys, rawKeys := listTeamKeys(t, s, memberKey)
 	if got := names(keys); !slices.Equal(got, []string{"ci", "nightly"}) {
@@ -97,7 +84,7 @@ func TestTeamKeys_AddListRemove(t *testing.T) {
 		t.Fatalf("after removing ci the list is %v, want [nightly]", names(keys))
 	}
 
-	own := connect(t, s, memberKey, "codex", "api_key", "mine")
+	own := s.ConnectAccount(t, memberKey, "codex", "api_key", "mine")
 	for _, tc := range []struct{ name, id string }{
 		{"a member's own account", own.ID},
 		{"an unknown id", "no-such-key"},
@@ -118,12 +105,27 @@ func TestTeamKeys_AddListRemove(t *testing.T) {
 	}
 }
 
+// checkAddAndRemove fails the test unless the credential adds a team key
+// and then removes it.
+func checkAddAndRemove(t *testing.T, s *servertest.Server, credential string) {
+	t.Helper()
+	r := s.Do(t, http.MethodPost, "/api/v1/team/keys", credential, keyBody("codex", "added"))
+	if r.Status != http.StatusCreated {
+		t.Fatalf("adding: status %d, want 201: %s", r.Status, r.Body)
+	}
+	var added account
+	r.JSON(t, &added)
+	if r := s.Do(t, http.MethodDelete, "/api/v1/team/keys/"+added.ID, credential, nil); r.Status != http.StatusNoContent {
+		t.Fatalf("removing: status %d, want 204: %s", r.Status, r.Body)
+	}
+}
+
 func TestTeamKeys_RejectsSubscriptionsAndNonAdmins(t *testing.T) {
 	s := servertest.New(t)
 	_, adminKey := s.AdminKey(t)
 	_, memberKey := s.MakeMember(t, "ann")
 	adminPAT := s.CreatePAT(t, adminKey, servertest.ScopesBut("team:admin")...)
-	existing := addTeamKey(t, s, adminKey, "codex", "existing")
+	existing := s.AddTeamKey(t, adminKey, "codex", "existing")
 
 	with := func(change map[string]any) map[string]any {
 		b := keyBody("codex", "new")
@@ -168,19 +170,26 @@ func TestTeamKeys_RejectsSubscriptionsAndNonAdmins(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			before := countTeamKeys(t, s)
+			before := s.StoredState(t)
 			r := s.Do(t, tc.method, tc.path, tc.credential, tc.body)
 			if r.Status != tc.status || r.ErrorMessage() != tc.message {
 				t.Fatalf("got %d %q, want %d %q", r.Status, r.ErrorMessage(), tc.status, tc.message)
 			}
-			if after := countTeamKeys(t, s); after != before {
-				t.Fatalf("team keys went from %d to %d", before, after)
+			if after := s.StoredState(t); after != before {
+				t.Fatalf("the refused call changed the stored state:\nbefore %s\nafter %s", before, after)
 			}
 		})
 	}
 	if keys, _ := listTeamKeys(t, s, memberKey); !slices.Equal(ids(keys), []string{existing.ID}) {
 		t.Fatalf("the team keys are %v, want only %s", ids(keys), existing.ID)
 	}
+
+	t.Run("an Admin's PAT with team:admin adds and removes", func(t *testing.T) {
+		checkAddAndRemove(t, s, s.CreatePAT(t, adminKey, "team:admin"))
+		if keys, _ := listTeamKeys(t, s, memberKey); !slices.Equal(ids(keys), []string{existing.ID}) {
+			t.Fatalf("the team keys are %v, want only %s", ids(keys), existing.ID)
+		}
+	})
 
 	for _, tc := range []struct {
 		name string

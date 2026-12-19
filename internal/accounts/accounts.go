@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -24,7 +23,6 @@ import (
 
 // The refusals of the account and team key endpoints.
 const (
-	MsgBadBody             = "body must be a JSON object"
 	MsgBadAgent            = "agent must be claude-code or codex"
 	MsgBadKind             = "kind must be subscription or api_key"
 	MsgBadName             = "name must be 1 to 64 characters"
@@ -45,8 +43,6 @@ const (
 const (
 	maxNameRunes       = 64
 	maxCredentialBytes = 16384
-	// TimeLayout is RFC 3339 UTC with milliseconds.
-	TimeLayout = "2006-01-02T15:04:05.000Z07:00"
 )
 
 // ValidAgent reports whether agent names an agent an account can be for.
@@ -92,15 +88,10 @@ type newAccount struct {
 	agent, kind, name, credential string
 }
 
-// parseAccount validates a body in order, answering the first field that
-// fails. A team key takes kind api_key or no kind, and refuses a
+// parseAccount validates a body's fields in order, answering the first
+// field that fails. A team key takes kind api_key or no kind, and refuses a
 // subscription.
-func parseAccount(body []byte, teamKey bool) (newAccount, error) {
-	var fields map[string]json.RawMessage
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &fields) != nil {
-		return newAccount{}, errors.New(MsgBadBody)
-	}
+func parseAccount(fields map[string]json.RawMessage, teamKey bool) (newAccount, error) {
 	var req newAccount
 	agent, ok := stringField(fields, "agent")
 	if !ok || !ValidAgent(agent) {
@@ -158,11 +149,11 @@ func isAbsent(fields map[string]json.RawMessage, key string) bool {
 // readAccount reads and validates the request's body, answering 400 on the
 // first field that fails.
 func readAccount(c echo.Context, teamKey bool) (newAccount, error) {
-	body, err := io.ReadAll(c.Request().Body)
+	fields, err := team.ReadObject(c)
 	if err != nil {
-		return newAccount{}, echo.NewHTTPError(http.StatusBadRequest, MsgBadBody)
+		return newAccount{}, err
 	}
-	req, err := parseAccount(body, teamKey)
+	req, err := parseAccount(fields, teamKey)
 	if err != nil {
 		return newAccount{}, echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -185,7 +176,7 @@ func (h *Handlers) insert(c echo.Context, req newAccount, ownerID string, create
 		Agent:     req.agent,
 		Kind:      req.kind,
 		Name:      req.name,
-		CreatedAt: time.Now().UTC().Format(TimeLayout),
+		CreatedAt: time.Now().UTC().Format(audit.TimeLayout),
 	}
 	ctx := c.Request().Context()
 	err = h.DB.WithTx(ctx, func(tx *sql.Tx) error {
@@ -270,44 +261,24 @@ func (h *Handlers) list(c echo.Context, ownerID string) ([]Account, error) {
 	return out, rows.Err()
 }
 
-// callerID is the user id of the person calling a personal endpoint, which
-// team.RequirePerson guarantees is a person. It refuses a caller without
-// one rather than let an empty owner name the team's keys.
-func callerID(c echo.Context) (string, error) {
-	if info := apikit.GetAuthInfo(c); info != nil && info.UserID != "" {
-		return info.UserID, nil
-	}
-	return "", echo.NewHTTPError(http.StatusForbidden, team.MsgAdminTokenNotPerson)
-}
-
-// answer returns a refusal decided inside a transaction as the answer, and
-// any other error as it is.
-func answer(err error) error {
-	var he *echo.HTTPError
-	if errors.As(err, &he) {
-		return he
-	}
-	return err
-}
-
 func (h *Handlers) connect(c echo.Context) error {
 	req, err := readAccount(c, false)
 	if err != nil {
 		return err
 	}
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}
 	a, err := h.insert(c, req, me, me, nil)
 	if err != nil {
-		return answer(err)
+		return err
 	}
 	return c.JSON(http.StatusCreated, a)
 }
 
 func (h *Handlers) listOwn(c echo.Context) error {
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}
@@ -319,12 +290,12 @@ func (h *Handlers) listOwn(c echo.Context) error {
 }
 
 func (h *Handlers) removeOwn(c echo.Context) error {
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}
 	if err := h.remove(c, c.Param("id"), me, MsgAccountNotFound, nil); err != nil {
-		return answer(err)
+		return err
 	}
 	return c.NoContent(http.StatusNoContent)
 }
@@ -342,7 +313,7 @@ func (h *Handlers) addTeamKey(c echo.Context) error {
 		return team.StillAdmin(c, tx, h.TeamID)
 	})
 	if err != nil {
-		return answer(err)
+		return err
 	}
 	return c.JSON(http.StatusCreated, a)
 }
@@ -363,7 +334,7 @@ func (h *Handlers) removeTeamKey(c echo.Context) error {
 		return team.StillAdmin(c, tx, h.TeamID)
 	})
 	if err != nil {
-		return answer(err)
+		return err
 	}
 	return c.NoContent(http.StatusNoContent)
 }

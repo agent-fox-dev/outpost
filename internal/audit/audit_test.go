@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +15,6 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
-
-var millisUTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
 
 // entry is one audit entry as GET /team/audit answers it.
 type entry struct {
@@ -95,53 +92,6 @@ func countEntries(t *testing.T, db *sql.DB) int {
 	return n
 }
 
-// dump renders the rows a query answers, one line each.
-func dump(t *testing.T, db *sql.DB, query string) string {
-	t.Helper()
-	rows, err := db.Query(query)
-	if err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var b strings.Builder
-	for rows.Next() {
-		values := make([]sql.NullString, len(cols))
-		dest := make([]any, len(cols))
-		for i := range values {
-			dest[i] = &values[i]
-		}
-		if err := rows.Scan(dest...); err != nil {
-			t.Fatal(err)
-		}
-		for _, v := range values {
-			b.WriteString(v.String + "|")
-		}
-		b.WriteString("\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
-}
-
-// teamState renders the invites, the members and their roles, their API
-// keys, the agent accounts and team keys, and the secrets.
-func teamState(t *testing.T, db *sql.DB) string {
-	t.Helper()
-	return strings.Join([]string{
-		dump(t, db, `SELECT id, role, revoked_at, used_at, used_by FROM outpost_invites ORDER BY rowid`),
-		dump(t, db, `SELECT org_id, user_id FROM org_members ORDER BY rowid`),
-		dump(t, db, `SELECT id, role FROM users ORDER BY id`),
-		dump(t, db, `SELECT key_id, revoked_at FROM api_keys ORDER BY rowid`),
-		dump(t, db, `SELECT id, owner_id, agent, kind, name FROM outpost_agent_accounts ORDER BY rowid`),
-		dump(t, db, `SELECT scope, owner_id, name, hex(sealed), updated_at FROM outpost_secrets ORDER BY rowid`),
-	}, "--\n")
-}
-
 // databaseFile opens the server's database file on a connection of its own.
 func databaseFile(t *testing.T, s *servertest.Server) *sql.DB {
 	t.Helper()
@@ -185,215 +135,238 @@ func idOf(t *testing.T, r *servertest.Response) string {
 	return a.ID
 }
 
-func TestAuditEntries_PerChange(t *testing.T) {
-	s := servertest.New(t)
-	db := s.DB().SqlDB
-	adminID, adminKey := s.AdminKey(t)
-	memberID, memberKey := s.MakeMember(t, "ann")
+// change is an audited change; prepare sets up what it needs and returns
+// the step that makes it.
+type change struct {
+	name    string
+	prepare func(t *testing.T) step
+}
 
-	// Every credential, secret value and invite token sent; no entry may
-	// hold one.
-	var values []string
-	var seq int
-	unique := func(prefix string) string {
-		seq++
-		return fmt.Sprintf("%s-%d-%d", prefix, seq, time.Now().UnixNano())
+// changes is a server with an Admin and a member who make the audited
+// changes, and every credential, secret value and invite token they sent,
+// none of which an entry may hold.
+type changes struct {
+	s                   *servertest.Server
+	adminID, adminKey   string
+	memberID, memberKey string
+	values              []string
+	seq                 int
+}
+
+func newChanges(t *testing.T, s *servertest.Server) *changes {
+	t.Helper()
+	f := &changes{s: s}
+	f.adminID, f.adminKey = s.AdminKey(t)
+	f.memberID, f.memberKey = s.MakeMember(t, "ann")
+	return f
+}
+
+func (f *changes) unique(prefix string) string {
+	f.seq++
+	return fmt.Sprintf("%s-%d-%d", prefix, f.seq, time.Now().UnixNano())
+}
+
+// value is a new value that is sent and must never be in an entry.
+func (f *changes) value(prefix string) string {
+	v := f.unique(prefix)
+	f.values = append(f.values, v)
+	return v
+}
+
+func (f *changes) secretName() string {
+	f.seq++
+	return fmt.Sprintf("AUDITED_%d", f.seq)
+}
+
+func (f *changes) mustDo(t *testing.T, method, path, credential string, body any, status int) *servertest.Response {
+	t.Helper()
+	r := f.s.Do(t, method, path, credential, body)
+	if r.Status != status {
+		t.Fatalf("%s %s: status %d, want %d: %s", method, path, r.Status, status, r.Body)
 	}
-	value := func(prefix string) string {
-		v := unique(prefix)
-		values = append(values, v)
-		return v
+	return r
+}
+
+func (f *changes) byAdmin(action, kind, id string, details map[string]any) wantEntry {
+	return wantEntry{action, kind, id, "member", f.adminID, details}
+}
+
+// call is a step that sends one request and leaves an entry known
+// beforehand.
+func (f *changes) call(method, path, credential string, body any, status int, want wantEntry) step {
+	return step{
+		perform: func(t *testing.T) *servertest.Response { return f.s.Do(t, method, path, credential, body) },
+		status:  status,
+		want:    func(*testing.T, *servertest.Response) wantEntry { return want },
 	}
-	secretName := func() string {
-		seq++
-		return fmt.Sprintf("AUDITED_%d", seq)
-	}
-	mustDo := func(t *testing.T, method, path, credential string, body any, status int) *servertest.Response {
-		t.Helper()
-		r := s.Do(t, method, path, credential, body)
-		if r.Status != status {
-			t.Fatalf("%s %s: status %d, want %d: %s", method, path, r.Status, status, r.Body)
+}
+
+// all is every audited change.
+func (f *changes) all() []change {
+	return slices.Concat(f.inviteChanges(), f.memberChanges(), f.teamKeyChanges(), f.secretChanges())
+}
+
+func (f *changes) inviteChanges() []change {
+	s := f.s
+	create := func(credential, role string, want func(id string) wantEntry) func(t *testing.T) step {
+		return func(t *testing.T) step {
+			return step{
+				perform: func(t *testing.T) *servertest.Response {
+					return s.Do(t, http.MethodPost, "/api/v1/team/invites", credential, map[string]any{"role": role})
+				},
+				status: http.StatusCreated,
+				want: func(t *testing.T, r *servertest.Response) wantEntry {
+					var inv servertest.Invite
+					r.JSON(t, &inv)
+					f.values = append(f.values, inv.Token)
+					return want(inv.ID)
+				},
+			}
 		}
-		return r
 	}
-	byAdmin := func(action, kind, id string, details map[string]any) wantEntry {
-		return wantEntry{action, kind, id, "member", adminID, details}
-	}
-
-	changes := []struct {
-		name    string
-		prepare func(t *testing.T) step
-	}{
-		{"create an invite with the admin token", func(t *testing.T) step {
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPost, "/api/v1/team/invites", s.AdminToken, map[string]any{"role": "member"})
-				},
-				status: http.StatusCreated,
-				want: func(t *testing.T, r *servertest.Response) wantEntry {
-					var inv servertest.Invite
-					r.JSON(t, &inv)
-					values = append(values, inv.Token)
-					return wantEntry{"invite.create", "invite", inv.ID, "admin_token", "", nil}
-				},
-			}
-		}},
-		{"create an invite with an Admin's key", func(t *testing.T) step {
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPost, "/api/v1/team/invites", adminKey, map[string]any{"role": "admin"})
-				},
-				status: http.StatusCreated,
-				want: func(t *testing.T, r *servertest.Response) wantEntry {
-					var inv servertest.Invite
-					r.JSON(t, &inv)
-					values = append(values, inv.Token)
-					return byAdmin("invite.create", "invite", inv.ID, nil)
-				},
-			}
-		}},
+	return []change{
+		{"create an invite with the admin token", create(s.AdminToken, "member", func(id string) wantEntry {
+			return wantEntry{"invite.create", "invite", id, "admin_token", "", nil}
+		})},
+		{"create an invite with an Admin's key", create(f.adminKey, "admin", func(id string) wantEntry {
+			return f.byAdmin("invite.create", "invite", id, nil)
+		})},
 		{"revoke an invite", func(t *testing.T) step {
-			inv := s.CreateInvite(t, adminKey, "member")
-			values = append(values, inv.Token)
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodDelete, "/api/v1/team/invites/"+inv.ID, adminKey, nil)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("invite.revoke", "invite", inv.ID, nil)
-				},
-			}
+			inv := s.CreateInvite(t, f.adminKey, "member")
+			f.values = append(f.values, inv.Token)
+			return f.call(http.MethodDelete, "/api/v1/team/invites/"+inv.ID, f.adminKey, nil, http.StatusNoContent,
+				f.byAdmin("invite.revoke", "invite", inv.ID, nil))
 		}},
 		{"accept an invite", func(t *testing.T) step {
-			inv := s.CreateInvite(t, adminKey, "member")
-			values = append(values, inv.Token)
-			login := unique("joiner")
+			inv := s.CreateInvite(t, f.adminKey, "member")
+			f.values = append(f.values, inv.Token)
+			login := f.unique("joiner")
 			joinerID, joinerKey := s.SignIn(t, login, login+"@example.com")
-			return step{
-				perform: func(t *testing.T) *servertest.Response { return s.Accept(t, joinerKey, inv.Token) },
-				status:  http.StatusOK,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return wantEntry{"invite.accept", "invite", inv.ID, "member", joinerID, nil}
-				},
-			}
+			return f.call(http.MethodPost, "/api/v1/invites/"+inv.Token+"/accept", joinerKey, nil, http.StatusOK,
+				wantEntry{"invite.accept", "invite", inv.ID, "member", joinerID, nil})
 		}},
+	}
+}
+
+func (f *changes) memberChanges() []change {
+	s := f.s
+	return []change{
 		{"make a member an Admin", func(t *testing.T) step {
-			id, _ := s.MakeMember(t, unique("promoted"))
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPatch, "/api/v1/team/members/"+id, adminKey, map[string]any{"role": "admin"})
-				},
-				status: http.StatusOK,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("member.role", "member", id, map[string]any{"from": "member", "to": "admin"})
-				},
-			}
+			id, _ := s.MakeMember(t, f.unique("promoted"))
+			return f.call(http.MethodPatch, "/api/v1/team/members/"+id, f.adminKey, map[string]any{"role": "admin"}, http.StatusOK,
+				f.byAdmin("member.role", "member", id, map[string]any{"from": "member", "to": "admin"}))
 		}},
 		{"make an Admin a member", func(t *testing.T) step {
-			id, _ := s.MakeAdmin(t, unique("demoted"))
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPatch, "/api/v1/team/members/"+id, adminKey, map[string]any{"role": "member"})
-				},
-				status: http.StatusOK,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("member.role", "member", id, map[string]any{"from": "admin", "to": "member"})
-				},
-			}
+			id, _ := s.MakeAdmin(t, f.unique("demoted"))
+			return f.call(http.MethodPatch, "/api/v1/team/members/"+id, f.adminKey, map[string]any{"role": "member"}, http.StatusOK,
+				f.byAdmin("member.role", "member", id, map[string]any{"from": "admin", "to": "member"}))
 		}},
 		{"remove a member", func(t *testing.T) step {
-			id, _ := s.MakeMember(t, unique("removed"))
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodDelete, "/api/v1/team/members/"+id, adminKey, nil)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("member.remove", "member", id, nil)
-				},
-			}
+			id, _ := s.MakeMember(t, f.unique("removed"))
+			return f.call(http.MethodDelete, "/api/v1/team/members/"+id, f.adminKey, nil, http.StatusNoContent,
+				f.byAdmin("member.remove", "member", id, nil))
 		}},
+	}
+}
+
+func (f *changes) teamKeyChanges() []change {
+	s := f.s
+	return []change{
 		{"add a team key", func(t *testing.T) step {
-			body := map[string]any{"agent": "codex", "name": "audited", "credential": value("sk-team-key")}
+			body := map[string]any{"agent": "codex", "name": "audited", "credential": f.value("sk-team-key")}
 			return step{
 				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPost, "/api/v1/team/keys", adminKey, body)
+					return s.Do(t, http.MethodPost, "/api/v1/team/keys", f.adminKey, body)
 				},
 				status: http.StatusCreated,
 				want: func(t *testing.T, r *servertest.Response) wantEntry {
-					return byAdmin("team_key.add", "team_key", idOf(t, r), nil)
+					return f.byAdmin("team_key.add", "team_key", idOf(t, r), nil)
 				},
 			}
 		}},
 		{"remove a team key", func(t *testing.T) step {
-			body := map[string]any{"agent": "claude-code", "name": "removed", "credential": value("sk-team-key")}
-			id := idOf(t, mustDo(t, http.MethodPost, "/api/v1/team/keys", adminKey, body, http.StatusCreated))
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodDelete, "/api/v1/team/keys/"+id, adminKey, nil)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("team_key.remove", "team_key", id, nil)
-				},
-			}
-		}},
-		{"set a personal secret", func(t *testing.T) step {
-			name := secretName()
-			body := map[string]any{"value": value("personal-value")}
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPut, "/api/v1/me/secrets/"+name, memberKey, body)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return wantEntry{"secret.set", "member_secret", memberID + ":" + name, "member", memberID, nil}
-				},
-			}
-		}},
-		{"delete a personal secret", func(t *testing.T) step {
-			name := secretName()
-			mustDo(t, http.MethodPut, "/api/v1/me/secrets/"+name, memberKey, map[string]any{"value": value("personal-value")}, http.StatusNoContent)
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodDelete, "/api/v1/me/secrets/"+name, memberKey, nil)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return wantEntry{"secret.delete", "member_secret", memberID + ":" + name, "member", memberID, nil}
-				},
-			}
-		}},
-		{"set a team secret", func(t *testing.T) step {
-			name := secretName()
-			body := map[string]any{"value": value("team-value")}
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodPut, "/api/v1/team/secrets/"+name, adminKey, body)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("secret.set", "team_secret", name, nil)
-				},
-			}
-		}},
-		{"delete a team secret", func(t *testing.T) step {
-			name := secretName()
-			mustDo(t, http.MethodPut, "/api/v1/team/secrets/"+name, adminKey, map[string]any{"value": value("team-value")}, http.StatusNoContent)
-			return step{
-				perform: func(t *testing.T) *servertest.Response {
-					return s.Do(t, http.MethodDelete, "/api/v1/team/secrets/"+name, adminKey, nil)
-				},
-				status: http.StatusNoContent,
-				want: func(*testing.T, *servertest.Response) wantEntry {
-					return byAdmin("secret.delete", "team_secret", name, nil)
-				},
-			}
+			body := map[string]any{"agent": "claude-code", "name": "removed", "credential": f.value("sk-team-key")}
+			id := idOf(t, f.mustDo(t, http.MethodPost, "/api/v1/team/keys", f.adminKey, body, http.StatusCreated))
+			return f.call(http.MethodDelete, "/api/v1/team/keys/"+id, f.adminKey, nil, http.StatusNoContent,
+				f.byAdmin("team_key.remove", "team_key", id, nil))
 		}},
 	}
+}
 
-	for _, c := range changes {
+func (f *changes) secretChanges() []change {
+	own, team := "/api/v1/me/secrets/", "/api/v1/team/secrets/"
+	byMember := func(action, name string) wantEntry {
+		return wantEntry{action, "member_secret", f.memberID + ":" + name, "member", f.memberID, nil}
+	}
+	return []change{
+		{"set a personal secret", func(t *testing.T) step {
+			name := f.secretName()
+			return f.call(http.MethodPut, own+name, f.memberKey, map[string]any{"value": f.value("personal-value")},
+				http.StatusNoContent, byMember("secret.set", name))
+		}},
+		{"delete a personal secret", func(t *testing.T) step {
+			name := f.secretName()
+			f.mustDo(t, http.MethodPut, own+name, f.memberKey, map[string]any{"value": f.value("personal-value")}, http.StatusNoContent)
+			return f.call(http.MethodDelete, own+name, f.memberKey, nil, http.StatusNoContent, byMember("secret.delete", name))
+		}},
+		{"set a team secret", func(t *testing.T) step {
+			name := f.secretName()
+			return f.call(http.MethodPut, team+name, f.adminKey, map[string]any{"value": f.value("team-value")},
+				http.StatusNoContent, f.byAdmin("secret.set", "team_secret", name, nil))
+		}},
+		{"delete a team secret", func(t *testing.T) step {
+			name := f.secretName()
+			f.mustDo(t, http.MethodPut, team+name, f.adminKey, map[string]any{"value": f.value("team-value")}, http.StatusNoContent)
+			return f.call(http.MethodDelete, team+name, f.adminKey, nil, http.StatusNoContent,
+				f.byAdmin("secret.delete", "team_secret", name, nil))
+		}},
+	}
+}
+
+// checkNewestEntry fails the test unless the newest entry of the log is
+// the one wanted, written at a millisecond time, with details an object and
+// none of the values sent.
+func checkNewestEntry(t *testing.T, f *changes, want wantEntry) {
+	t.Helper()
+	p := readAudit(t, f.s, f.adminKey, "")
+	if len(p.entries) == 0 {
+		t.Fatal("the audit log is empty")
+	}
+	e := p.entries[0]
+	if e.Action != want.action || e.Subject.Kind != want.subjectKind || e.Subject.ID != want.subjectID {
+		t.Fatalf("newest entry %s %s/%s, want %s %s/%s",
+			e.Action, e.Subject.Kind, e.Subject.ID, want.action, want.subjectKind, want.subjectID)
+	}
+	if e.Actor.Kind != want.actorKind || e.Actor.ID != want.actorID {
+		t.Fatalf("actor {%s, %q}, want {%s, %q}", e.Actor.Kind, e.Actor.ID, want.actorKind, want.actorID)
+	}
+	if !servertest.MillisUTC.MatchString(e.At) {
+		t.Fatalf("at %q, want RFC 3339 UTC with milliseconds", e.At)
+	}
+	if e.Details == nil {
+		t.Fatalf("details is not an object: %s", p.raw[0])
+	}
+	if want.details != nil {
+		got, _ := json.Marshal(e.Details)
+		exp, _ := json.Marshal(want.details)
+		if string(got) != string(exp) {
+			t.Fatalf("details %s, want %s", got, exp)
+		}
+	}
+	for _, v := range f.values {
+		if strings.Contains(string(p.raw[0]), v) {
+			t.Fatalf("the entry holds the value %q: %s", v, p.raw[0])
+		}
+	}
+}
+
+func TestAuditEntries_PerChange(t *testing.T) {
+	s := servertest.New(t)
+	db := s.DB().SqlDB
+	f := newChanges(t, s)
+	all := f.all()
+
+	for _, c := range all {
 		t.Run(c.name, func(t *testing.T) {
 			st := c.prepare(t)
 			before := countEntries(t, db)
@@ -404,43 +377,13 @@ func TestAuditEntries_PerChange(t *testing.T) {
 			if after := countEntries(t, db); after != before+1 {
 				t.Fatalf("the change left %d audit entries, want exactly 1", after-before)
 			}
-			want := st.want(t, r)
-			p := readAudit(t, s, adminKey, "")
-			if len(p.entries) == 0 {
-				t.Fatal("the audit log is empty")
-			}
-			e := p.entries[0]
-			if e.Action != want.action || e.Subject.Kind != want.subjectKind || e.Subject.ID != want.subjectID {
-				t.Fatalf("newest entry %s %s/%s, want %s %s/%s",
-					e.Action, e.Subject.Kind, e.Subject.ID, want.action, want.subjectKind, want.subjectID)
-			}
-			if e.Actor.Kind != want.actorKind || e.Actor.ID != want.actorID {
-				t.Fatalf("actor {%s, %q}, want {%s, %q}", e.Actor.Kind, e.Actor.ID, want.actorKind, want.actorID)
-			}
-			if !millisUTC.MatchString(e.At) {
-				t.Fatalf("at %q, want RFC 3339 UTC with milliseconds", e.At)
-			}
-			if e.Details == nil {
-				t.Fatalf("details is not an object: %s", p.raw[0])
-			}
-			if want.details != nil {
-				got, _ := json.Marshal(e.Details)
-				exp, _ := json.Marshal(want.details)
-				if string(got) != string(exp) {
-					t.Fatalf("details %s, want %s", got, exp)
-				}
-			}
-			for _, v := range values {
-				if strings.Contains(string(p.raw[0]), v) {
-					t.Fatalf("the entry holds the value %q: %s", v, p.raw[0])
-				}
-			}
+			checkNewestEntry(t, f, st.want(t, r))
 		})
 	}
 
 	t.Run("an entry that cannot be written undoes its change", func(t *testing.T) {
-		steps := make([]step, len(changes))
-		for i, c := range changes {
+		steps := make([]step, len(all))
+		for i, c := range all {
 			steps[i] = c.prepare(t)
 		}
 		file := databaseFile(t, s)
@@ -452,14 +395,14 @@ func TestAuditEntries_PerChange(t *testing.T) {
 				t.Errorf("renaming the audit table back: %v", err)
 			}
 		})
-		for i, c := range changes {
+		for i, c := range all {
 			t.Run(c.name, func(t *testing.T) {
-				before := teamState(t, db)
+				before := s.StoredState(t)
 				r := steps[i].perform(t)
 				if r.Status != http.StatusInternalServerError {
 					t.Fatalf("status %d, want 500: %s", r.Status, r.Body)
 				}
-				if after := teamState(t, db); after != before {
+				if after := s.StoredState(t); after != before {
 					t.Fatalf("the change was made without its entry:\nbefore\n%s\nafter\n%s", before, after)
 				}
 			})
@@ -525,12 +468,12 @@ func TestAuditEntries_NoneForRefusedChanges(t *testing.T) {
 		t.Run(rf.name, func(t *testing.T) {
 			do := rf.prepare(t)
 			before := countEntries(t, db)
-			state := teamState(t, db)
+			state := s.StoredState(t)
 			r := do(t)
 			if r.Status != rf.status || r.ErrorMessage() != rf.message {
 				t.Fatalf("got %d %q, want %d %q", r.Status, r.ErrorMessage(), rf.status, rf.message)
 			}
-			if after := teamState(t, db); after != state {
+			if after := s.StoredState(t); after != state {
 				t.Fatalf("the refused change changed the team:\nbefore\n%s\nafter\n%s", state, after)
 			}
 			if after := countEntries(t, db); after != before {
@@ -597,6 +540,60 @@ func newest(ids []int64, from, to int) []int64 {
 	return out
 }
 
+// sevenEntries are seven entries an hour apart from base plus an hour, of
+// two actors and two actions, each with its number in its details.
+func sevenEntries(base time.Time) []audit.Entry {
+	actors := []audit.Actor{{Kind: "member", ID: "user-a"}, {Kind: "member", ID: "user-b"}}
+	actions := []string{"secret.set", "team_key.add"}
+	var seven []audit.Entry
+	for i := 1; i <= 7; i++ {
+		seven = append(seven, audit.Entry{
+			At:          base.Add(time.Duration(i) * time.Hour),
+			Actor:       actors[i%2],
+			Action:      actions[(i/2)%2],
+			SubjectKind: "team_secret",
+			SubjectID:   fmt.Sprintf("NAME_%d", i),
+			Details:     map[string]any{"n": i},
+		})
+	}
+	return seven
+}
+
+// checkPage fails the test unless the page holds the ids, newest first, and
+// next_before is next (nil for null).
+func checkPage(t *testing.T, p page, ids []int64, next *int64) {
+	t.Helper()
+	if got := p.ids(); !slices.Equal(got, ids) {
+		t.Fatalf("ids %v, want %v", got, ids)
+	}
+	switch {
+	case next == nil && p.nextBefore != nil:
+		t.Fatalf("next_before %d, want null", *p.nextBefore)
+	case next != nil && (p.nextBefore == nil || *p.nextBefore != *next):
+		t.Fatalf("next_before %v, want %d", p.nextBefore, *next)
+	}
+}
+
+// checkDefaultLimit fails the test unless a read without a limit of a log
+// of 150 entries answers the newest 100 and the id after which to go on.
+func checkDefaultLimit(t *testing.T, s *servertest.Server, credential string) {
+	t.Helper()
+	db := s.DB().SqlDB
+	clearLog(t, db)
+	var many []audit.Entry
+	for i := 0; i < 150; i++ {
+		many = append(many, audit.Entry{Actor: audit.Actor{Kind: "member", ID: "user-a"}, Action: "secret.set", SubjectKind: "team_secret", SubjectID: "X"})
+	}
+	record(t, db, many...)
+	p := readAudit(t, s, credential, "")
+	if len(p.entries) != 100 {
+		t.Fatalf("%d entries, want 100", len(p.entries))
+	}
+	if p.nextBefore == nil || *p.nextBefore != p.entries[99].ID {
+		t.Fatalf("next_before %v, want %d", p.nextBefore, p.entries[99].ID)
+	}
+}
+
 func TestReadAudit_FiltersAndPages(t *testing.T) {
 	s := servertest.New(t)
 	db := s.DB().SqlDB
@@ -605,19 +602,7 @@ func TestReadAudit_FiltersAndPages(t *testing.T) {
 
 	base := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
 	at := func(i int) time.Time { return base.Add(time.Duration(i) * time.Hour) }
-	actors := []audit.Actor{{Kind: "member", ID: "user-a"}, {Kind: "member", ID: "user-b"}}
-	actions := []string{"secret.set", "team_key.add"}
-	var seven []audit.Entry
-	for i := 1; i <= 7; i++ {
-		seven = append(seven, audit.Entry{
-			At:          at(i),
-			Actor:       actors[i%2],
-			Action:      actions[(i/2)%2],
-			SubjectKind: "team_secret",
-			SubjectID:   fmt.Sprintf("NAME_%d", i),
-			Details:     map[string]any{"n": i},
-		})
-	}
+	seven := sevenEntries(base)
 	record(t, db, seven...)
 	ids := storedIDs(t, db)
 	if len(ids) != 7 {
@@ -651,16 +636,7 @@ func TestReadAudit_FiltersAndPages(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := readAudit(t, s, adminKey, tc.query)
-			if got := p.ids(); !slices.Equal(got, tc.ids) {
-				t.Fatalf("ids %v, want %v", got, tc.ids)
-			}
-			switch {
-			case tc.next == nil && p.nextBefore != nil:
-				t.Fatalf("next_before %d, want null", *p.nextBefore)
-			case tc.next != nil && (p.nextBefore == nil || *p.nextBefore != *tc.next):
-				t.Fatalf("next_before %v, want %d", p.nextBefore, *tc.next)
-			}
+			checkPage(t, readAudit(t, s, adminKey, tc.query), tc.ids, tc.next)
 		})
 	}
 
@@ -668,40 +644,20 @@ func TestReadAudit_FiltersAndPages(t *testing.T) {
 		p := readAudit(t, s, adminKey, "limit=1")
 		e := p.entries[0]
 		want := seven[6]
-		if e.At != want.At.Format("2006-01-02T15:04:05.000Z07:00") || e.Actor.Kind != want.Actor.Kind ||
+		if e.At != want.At.Format(audit.TimeLayout) || e.Actor.Kind != want.Actor.Kind ||
 			e.Actor.ID != want.Actor.ID || e.Action != want.Action ||
 			e.Subject.Kind != want.SubjectKind || e.Subject.ID != want.SubjectID || e.Details["n"] != float64(7) {
 			t.Fatalf("entry %s, want %+v", p.raw[0], want)
 		}
 	})
 
-	t.Run("the default limit is 100", func(t *testing.T) {
-		clearLog(t, db)
-		var many []audit.Entry
-		for i := 0; i < 150; i++ {
-			many = append(many, audit.Entry{Actor: actors[0], Action: "secret.set", SubjectKind: "team_secret", SubjectID: "X"})
-		}
-		record(t, db, many...)
-		p := readAudit(t, s, adminKey, "")
-		if len(p.entries) != 100 {
-			t.Fatalf("%d entries, want 100", len(p.entries))
-		}
-		if p.nextBefore == nil || *p.nextBefore != p.entries[99].ID {
-			t.Fatalf("next_before %v, want %d", p.nextBefore, p.entries[99].ID)
-		}
-	})
+	t.Run("the default limit is 100", func(t *testing.T) { checkDefaultLimit(t, s, adminKey) })
 
 	t.Run("a page that ends the log", func(t *testing.T) {
 		clearLog(t, db)
 		record(t, db, seven[:6]...)
 		six := storedIDs(t, db)
-		p := readAudit(t, s, adminKey, fmt.Sprintf("before=%d&limit=3", six[3]))
-		if got, want := p.ids(), newest(six, 0, 2); !slices.Equal(got, want) {
-			t.Fatalf("ids %v, want %v", got, want)
-		}
-		if p.nextBefore != nil {
-			t.Fatalf("next_before %d, want null", *p.nextBefore)
-		}
+		checkPage(t, readAudit(t, s, adminKey, fmt.Sprintf("before=%d&limit=3", six[3])), newest(six, 0, 2), nil)
 	})
 }
 
@@ -710,6 +666,7 @@ func TestReadAudit_RejectsBadRequests(t *testing.T) {
 	_, adminKey := s.AdminKey(t)
 	_, memberKey := s.MakeMember(t, "ann")
 	withoutAdmin := s.CreatePAT(t, adminKey, servertest.ScopesBut("team:admin")...)
+	withAdmin := s.CreatePAT(t, adminKey, "team:admin")
 
 	cases := []struct {
 		name       string
@@ -727,6 +684,7 @@ func TestReadAudit_RejectsBadRequests(t *testing.T) {
 		{"until that is not a time", adminKey, "until=tomorrow", http.StatusBadRequest, "until must be an RFC 3339 time"},
 		{"before that is not an id", adminKey, "before=x", http.StatusBadRequest, "before must be an entry id"},
 		{"limit 500", adminKey, "limit=500", http.StatusOK, ""},
+		{"an Admin's PAT with team:admin", withAdmin, "", http.StatusOK, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -734,9 +692,16 @@ func TestReadAudit_RejectsBadRequests(t *testing.T) {
 			if tc.query != "" {
 				path += "?" + tc.query
 			}
+			before, entries := s.StoredState(t), countEntries(t, s.DB().SqlDB)
 			r := s.Do(t, http.MethodGet, path, tc.credential, nil)
 			if r.Status != tc.status || r.ErrorMessage() != tc.message {
 				t.Fatalf("got %d %q, want %d %q: %s", r.Status, r.ErrorMessage(), tc.status, tc.message, r.Body)
+			}
+			if after := s.StoredState(t); after != before {
+				t.Fatalf("reading the audit log changed the stored state:\nbefore %s\nafter %s", before, after)
+			}
+			if after := countEntries(t, s.DB().SqlDB); after != entries {
+				t.Fatalf("reading the audit log left %d audit entries", after-entries)
 			}
 		})
 	}

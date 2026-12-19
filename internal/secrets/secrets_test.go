@@ -2,10 +2,8 @@ package secrets_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,28 +13,10 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
-var millisUTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
-
 // secret is a secret as the API lists it.
 type secret struct {
 	Name      string `json:"name"`
 	UpdatedAt string `json:"updated_at"`
-}
-
-// put sets the secret at base/name to the value through the credential and
-// returns the answer.
-func put(t *testing.T, s *servertest.Server, credential, base, name, value string) *servertest.Response {
-	t.Helper()
-	return s.Do(t, http.MethodPut, base+"/"+name, credential, map[string]any{"value": value})
-}
-
-// mustPut sets a secret and fails the test unless it answers 204 with an
-// empty body.
-func mustPut(t *testing.T, s *servertest.Server, credential, base, name, value string) {
-	t.Helper()
-	if r := put(t, s, credential, base, name, value); r.Status != http.StatusNoContent || len(r.Body) != 0 {
-		t.Fatalf("PUT %s/%s: got %d %q, want 204 with an empty body", base, name, r.Status, r.Body)
-	}
 }
 
 // list lists the secrets at base, failing the test on anything but 200, and
@@ -79,30 +59,6 @@ func secretNames(list []secret) []string {
 	return out
 }
 
-// storedSecrets renders every stored secret row, its sealed value included,
-// so that any change to the table shows.
-func storedSecrets(t *testing.T, db *sql.DB) string {
-	t.Helper()
-	rows, err := db.Query(`SELECT id, scope, owner_id, name, hex(sealed), updated_at, COALESCE(updated_by, '')
-		FROM outpost_secrets ORDER BY rowid`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var f [7]string
-		if err := rows.Scan(&f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6]); err != nil {
-			t.Fatal(err)
-		}
-		b.WriteString(strings.Join(f[:], "|") + "\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
-}
-
 func TestSetSecret_PersonalAndTeam(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -121,8 +77,8 @@ func TestSetSecret_PersonalAndTeam(t *testing.T) {
 				reader, _ = s.MakeMember(t, "bob")
 			}
 
-			mustPut(t, s, credential, tc.base, "ZETA", "z-value")
-			mustPut(t, s, credential, tc.base, "ALPHA", "v1-value")
+			s.SetSecret(t, credential, tc.base, "ZETA", "z-value")
+			s.SetSecret(t, credential, tc.base, "ALPHA", "v1-value")
 			first, _ := list(t, s, credential, tc.base)
 			var t1 string
 			for _, sec := range first {
@@ -130,17 +86,17 @@ func TestSetSecret_PersonalAndTeam(t *testing.T) {
 					t1 = sec.UpdatedAt
 				}
 			}
-			if !millisUTC.MatchString(t1) {
+			if !servertest.MillisUTC.MatchString(t1) {
 				t.Fatalf("ALPHA's updated_at %q, want RFC 3339 UTC with milliseconds", t1)
 			}
 			time.Sleep(1100 * time.Millisecond)
-			mustPut(t, s, credential, tc.base, "ALPHA", "v2-value")
+			s.SetSecret(t, credential, tc.base, "ALPHA", "v2-value")
 
 			got, r := list(t, s, credential, tc.base)
 			if want := []string{"ALPHA", "ZETA"}; !slices.Equal(secretNames(got), want) {
 				t.Fatalf("listed %v, want %v (by name, ALPHA once)", secretNames(got), want)
 			}
-			if !millisUTC.MatchString(got[0].UpdatedAt) || got[0].UpdatedAt <= t1 {
+			if !servertest.MillisUTC.MatchString(got[0].UpdatedAt) || got[0].UpdatedAt <= t1 {
 				t.Fatalf("ALPHA's updated_at %q after the second PUT, want later than %q", got[0].UpdatedAt, t1)
 			}
 			for _, value := range []string{"z-value", "v1-value", "v2-value"} {
@@ -160,9 +116,18 @@ func TestSetSecret_PersonalAndTeam(t *testing.T) {
 	}
 }
 
+// valueBody is the JSON body of a secret PUT with the value.
+func valueBody(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"value": v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestSetSecret_RejectsBadInput(t *testing.T) {
 	s := servertest.New(t)
-	db := s.DB().SqlDB
 	_, adminKey := s.AdminKey(t)
 	_, memberKey := s.MakeMember(t, "ann")
 	const (
@@ -172,16 +137,15 @@ func TestSetSecret_RejectsBadInput(t *testing.T) {
 		badValue  = "value must be 1 to 65536 bytes"
 		badBody   = "body must be a JSON object"
 		forbidden = "forbidden"
+		tooLarge  = "payload too large"
 	)
 	// A team secret the Member's refused DELETE would otherwise remove.
-	mustPut(t, s, adminKey, teamBase, "X", "team-x")
+	s.SetSecret(t, adminKey, teamBase, "X", "team-x")
 
-	value := func(v any) []byte {
-		b, err := json.Marshal(map[string]any{"value": v})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
+	value := func(v any) []byte { return valueBody(t, v) }
+	ends := []struct{ name, base, key string }{
+		{"own", me, memberKey},
+		{"team", teamBase, adminKey},
 	}
 	type refusal struct {
 		name    string
@@ -193,10 +157,7 @@ func TestSetSecret_RejectsBadInput(t *testing.T) {
 		message string
 	}
 	var refused []refusal
-	for _, end := range []struct{ name, base, key string }{
-		{"own", me, memberKey},
-		{"team", teamBase, adminKey},
-	} {
+	for _, end := range ends {
 		refused = append(refused,
 			refusal{end.name + " name gh_token", http.MethodPut, end.base + "/gh_token", end.key, value("v"), 400, badName},
 			refusal{end.name + " name 1ABC", http.MethodPut, end.base + "/1ABC", end.key, value("v"), 400, badName},
@@ -220,21 +181,29 @@ func TestSetSecret_RejectsBadInput(t *testing.T) {
 	)
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
-			before := storedSecrets(t, db)
+			before := s.StoredSecrets(t)
 			r := s.DoRaw(t, tc.method, tc.path, tc.key, tc.body)
 			if r.Status != tc.status || r.ErrorMessage() != tc.message {
 				t.Fatalf("got %d %q, want %d %q", r.Status, r.ErrorMessage(), tc.status, tc.message)
 			}
-			if after := storedSecrets(t, db); after != before {
+			if after := s.StoredSecrets(t); after != before {
 				t.Fatalf("the refused call changed the secrets:\nbefore %s\nafter %s", before, after)
 			}
 		})
 	}
 
-	for _, end := range []struct{ name, base, key string }{
-		{"own", me, memberKey},
-		{"team", teamBase, adminKey},
-	} {
+	for _, end := range ends {
+		t.Run(end.name+" chunked body over the size limit", func(t *testing.T) {
+			before := s.StoredSecrets(t)
+			r := s.DoChunked(t, http.MethodPut, end.base+"/HUGE", end.key, value(strings.Repeat("v", 1<<20)))
+			if r.Status != http.StatusRequestEntityTooLarge || r.ErrorMessage() != tooLarge {
+				t.Fatalf("got %d %q, want 413 %q", r.Status, r.ErrorMessage(), tooLarge)
+			}
+			if after := s.StoredSecrets(t); after != before {
+				t.Fatalf("the refused call changed the secrets:\nbefore %s\nafter %s", before, after)
+			}
+		})
+
 		for _, tc := range []struct{ name, secret, value string }{
 			{"name of 64 characters", strings.Repeat("A", 64), "v"},
 			{"name of one underscore", "_", "v"},
@@ -242,7 +211,7 @@ func TestSetSecret_RejectsBadInput(t *testing.T) {
 			{"value of 32768 é", "WIDE", strings.Repeat("é", 32768)},
 		} {
 			t.Run(end.name+" "+tc.name, func(t *testing.T) {
-				mustPut(t, s, end.key, end.base, tc.secret, tc.value)
+				s.SetSecret(t, end.key, end.base, tc.secret, tc.value)
 				got, _ := list(t, s, end.key, end.base)
 				if !slices.Contains(secretNames(got), tc.secret) {
 					t.Fatalf("%s not listed after the PUT: %v", tc.secret, secretNames(got))
@@ -261,7 +230,7 @@ func TestDeleteSecret(t *testing.T) {
 		{"team", "/api/v1/team/secrets", adminKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mustPut(t, s, tc.key, tc.base, "GH_TOKEN", "gh-value")
+			s.SetSecret(t, tc.key, tc.base, "GH_TOKEN", "gh-value")
 			r := s.Do(t, http.MethodDelete, tc.base+"/GH_TOKEN", tc.key, nil)
 			if r.Status != http.StatusNoContent || len(r.Body) != 0 {
 				t.Fatalf("DELETE: got %d %q, want 204 with an empty body", r.Status, r.Body)
@@ -280,8 +249,8 @@ func TestDeleteSecret(t *testing.T) {
 
 	// A member's personal secret and the team's secret of one name are apart:
 	// deleting one leaves the other.
-	mustPut(t, s, memberKey, "/api/v1/me/secrets", "SHARED", "mine")
-	mustPut(t, s, adminKey, "/api/v1/team/secrets", "SHARED", "team")
+	s.SetSecret(t, memberKey, "/api/v1/me/secrets", "SHARED", "mine")
+	s.SetSecret(t, adminKey, "/api/v1/team/secrets", "SHARED", "team")
 	if r := s.Do(t, http.MethodDelete, "/api/v1/team/secrets/SHARED", adminKey, nil); r.Status != http.StatusNoContent {
 		t.Fatalf("DELETE the team's SHARED: status %d: %s", r.Status, r.Body)
 	}

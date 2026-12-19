@@ -293,7 +293,22 @@ func (s *Server) DoRaw(t testing.TB, method, path, credential string, body []byt
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, s.URL+path, reader)
+	return s.send(t, method, path, credential, reader)
+}
+
+// DoChunked sends the body bytes like DoRaw, but without a Content-Length:
+// the request's length is unknown until its end, so it goes chunked.
+func (s *Server) DoChunked(t testing.TB, method, path, credential string, body []byte) *Response {
+	t.Helper()
+	// A reader of unknown length hides the body's size from the client.
+	return s.send(t, method, path, credential, io.MultiReader(bytes.NewReader(body)))
+}
+
+// send sends a request with the credential (none when empty) and the body
+// (none when nil), typed as JSON, and returns the answer.
+func (s *Server) send(t testing.TB, method, path, credential string, body io.Reader) *Response {
+	t.Helper()
+	req, err := http.NewRequest(method, s.URL+path, body)
 	if err != nil {
 		t.Fatal(err)
 	}

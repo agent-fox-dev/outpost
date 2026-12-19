@@ -4,11 +4,8 @@
 package secrets
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"regexp"
 	"time"
@@ -26,7 +23,6 @@ import (
 const (
 	MsgBadName        = "name must match ^[A-Z_][A-Z0-9_]{0,63}$"
 	MsgBadValue       = "value must be 1 to 65536 bytes"
-	MsgBadBody        = "body must be a JSON object"
 	MsgSecretNotFound = "secret not found"
 )
 
@@ -37,11 +33,7 @@ const (
 	ScopeTeam   = "team"
 )
 
-const (
-	maxValueBytes = 65536
-	// timeLayout is RFC 3339 UTC with milliseconds.
-	timeLayout = "2006-01-02T15:04:05.000Z07:00"
-)
+const maxValueBytes = 65536
 
 var namePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 
@@ -80,14 +72,9 @@ func readValue(c echo.Context) (name, value string, err error) {
 	if !namePattern.MatchString(name) {
 		return "", "", echo.NewHTTPError(http.StatusBadRequest, MsgBadName)
 	}
-	body, err := io.ReadAll(c.Request().Body)
+	fields, err := team.ReadObject(c)
 	if err != nil {
-		return "", "", echo.NewHTTPError(http.StatusBadRequest, MsgBadBody)
-	}
-	var fields map[string]json.RawMessage
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &fields) != nil {
-		return "", "", echo.NewHTTPError(http.StatusBadRequest, MsgBadBody)
+		return "", "", err
 	}
 	var v *string
 	raw, ok := fields["value"]
@@ -126,7 +113,7 @@ func (h *Handlers) set(c echo.Context, scope, ownerID string, check func(*sql.Tx
 			 VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (scope, owner_id, name) DO UPDATE SET
 			   sealed = excluded.sealed, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-			uuid.NewString(), scope, ownerID, name, sealed, time.Now().UTC().Format(timeLayout), updatedBy,
+			uuid.NewString(), scope, ownerID, name, sealed, time.Now().UTC().Format(audit.TimeLayout), updatedBy,
 		)
 		if err != nil {
 			return err
@@ -134,7 +121,7 @@ func (h *Handlers) set(c echo.Context, scope, ownerID string, check func(*sql.Tx
 		return record(c, tx, audit.ActionSecretSet, scope, ownerID, name)
 	})
 	if err != nil {
-		return answer(err)
+		return err
 	}
 	return c.NoContent(http.StatusNoContent)
 }
@@ -187,7 +174,7 @@ func (h *Handlers) remove(c echo.Context, scope, ownerID string, check func(*sql
 		return record(c, tx, audit.ActionSecretDelete, scope, ownerID, c.Param("name"))
 	})
 	if err != nil {
-		return answer(err)
+		return err
 	}
 	return c.NoContent(http.StatusNoContent)
 }
@@ -209,33 +196,13 @@ func record(c echo.Context, tx *sql.Tx, action, scope, ownerID, name string) err
 	return audit.Record(c.Request().Context(), tx, e)
 }
 
-// callerID is the user id of the person calling a personal endpoint, which
-// team.RequirePerson guarantees is a person. It refuses a caller without
-// one rather than let an empty owner name the team's secrets.
-func callerID(c echo.Context) (string, error) {
-	if info := apikit.GetAuthInfo(c); info != nil && info.UserID != "" {
-		return info.UserID, nil
-	}
-	return "", echo.NewHTTPError(http.StatusForbidden, team.MsgAdminTokenNotPerson)
-}
-
-// answer returns a refusal decided inside a transaction as the answer, and
-// any other error as it is.
-func answer(err error) error {
-	var he *echo.HTTPError
-	if errors.As(err, &he) {
-		return he
-	}
-	return err
-}
-
 // stillAdmin repeats the Admin check inside a team secret's transaction.
 func (h *Handlers) stillAdmin(c echo.Context) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error { return team.StillAdmin(c, tx, h.TeamID) }
 }
 
 func (h *Handlers) setOwn(c echo.Context) error {
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}
@@ -243,7 +210,7 @@ func (h *Handlers) setOwn(c echo.Context) error {
 }
 
 func (h *Handlers) listOwn(c echo.Context) error {
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}
@@ -251,7 +218,7 @@ func (h *Handlers) listOwn(c echo.Context) error {
 }
 
 func (h *Handlers) deleteOwn(c echo.Context) error {
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}

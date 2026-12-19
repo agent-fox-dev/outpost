@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/audit"
 )
 
 // outpostBin is the binary TestMain builds once for every test of this package.
@@ -375,6 +377,43 @@ func seedSealedRow(t *testing.T, d installDirs, table string) {
 	}
 }
 
+// seedAuditEntry inserts an audit entry written at the time into the
+// install's database file and returns its id.
+func seedAuditEntry(t *testing.T, d installDirs, at time.Time) int64 {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.data, "apikit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := db.Exec(`INSERT INTO outpost_audit (at, actor_kind, actor_id, action, subject_kind, subject_id, details)
+		VALUES (?, 'admin_token', '', 'secret.set', 'team_secret', 'NPM_TOKEN', '{}')`,
+		at.UTC().Format(audit.TimeLayout))
+	if err != nil {
+		t.Fatalf("seeding an audit entry: %v", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// auditEntryExists reports whether the install's audit log holds the entry.
+func auditEntryExists(t *testing.T, d installDirs, id int64) bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.data, "apikit.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var found bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM outpost_audit WHERE id = ?)`, id).Scan(&found); err != nil {
+		t.Fatalf("reading the audit log: %v", err)
+	}
+	return found
+}
+
 // dialer tries to connect to addr every 20 ms until stopped, and reports
 // whether any attempt connected.
 type dialer struct {
@@ -447,6 +486,9 @@ func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
 			if c.seed != "" {
 				seedSealedRow(t, d, c.seed)
 			}
+			// An entry past the year the log keeps, which only a start that
+			// goes on to serve may prune.
+			oldEntry := seedAuditEntry(t, d, time.Now().Add(-400*24*time.Hour))
 			var want string
 			var changed []byte
 			if c.state.change == nil {
@@ -481,6 +523,9 @@ func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
 				t.Fatalf("reading the key file after the refused start: %v", err)
 			case changed != nil && !bytes.Equal(got, changed):
 				t.Fatalf("the refused start rewrote the key file: %x, want %x", got, changed)
+			}
+			if !auditEntryExists(t, d, oldEntry) {
+				t.Fatal("the refused start pruned the audit log")
 			}
 		})
 	}

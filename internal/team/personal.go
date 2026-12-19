@@ -45,3 +45,14 @@ func StillAdmin(c echo.Context, tx *sql.Tx, teamID string) error {
 	}
 	return err
 }
+
+// CallerID is the user id of the person calling a personal endpoint, which
+// RequirePerson guarantees is a person. It refuses a caller without one
+// with 403 MsgAdminTokenNotPerson rather than let an empty owner name the
+// team's own keys or secrets.
+func CallerID(c echo.Context) (string, error) {
+	if info := apikit.GetAuthInfo(c); info != nil && info.UserID != "" {
+		return info.UserID, nil
+	}
+	return "", echo.NewHTTPError(http.StatusForbidden, MsgAdminTokenNotPerson)
+}

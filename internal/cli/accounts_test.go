@@ -13,48 +13,8 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
-// connect connects an agent account through the API for the holder of the
-// key and returns its id.
-func connect(t *testing.T, s *servertest.Server, key, agent, kind, name string) string {
-	t.Helper()
-	r := s.Do(t, http.MethodPost, "/api/v1/me/accounts", key, map[string]any{
-		"agent": agent, "kind": kind, "name": name, "credential": "credential-" + name,
-	})
-	if r.Status != http.StatusCreated {
-		t.Fatalf("connecting an account: status %d: %s", r.Status, r.Body)
-	}
-	var a struct {
-		ID string `json:"id"`
-	}
-	r.JSON(t, &a)
-	return a.ID
-}
-
-// addTeamKey adds a team key through the API with the Admin's key and
-// returns its id.
-func addTeamKey(t *testing.T, s *servertest.Server, key, name string) string {
-	t.Helper()
-	r := s.Do(t, http.MethodPost, "/api/v1/team/keys", key, map[string]any{
-		"agent": "codex", "name": name, "credential": "team-credential-" + name,
-	})
-	if r.Status != http.StatusCreated {
-		t.Fatalf("adding a team key: status %d: %s", r.Status, r.Body)
-	}
-	var a struct {
-		ID string `json:"id"`
-	}
-	r.JSON(t, &a)
-	return a.ID
-}
-
-// setSecret sets a secret through the API at path, /api/v1/me/secrets/NAME
-// or /api/v1/team/secrets/NAME.
-func setSecret(t *testing.T, s *servertest.Server, key, path string) {
-	t.Helper()
-	if r := s.Do(t, http.MethodPut, path, key, map[string]any{"value": "secret-value"}); r.Status != http.StatusNoContent {
-		t.Fatalf("PUT %s: status %d: %s", path, r.Status, r.Body)
-	}
-}
+// fixtureValue is the value of every secret a fixture sets.
+const fixtureValue = "secret-value"
 
 // writeFile writes content to a new file in a temporary directory and
 // returns its path.
@@ -87,12 +47,12 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 				hidden: "sk-file-credential-0123", created: "id"}
 		}},
 		{"accounts list", func(t *testing.T) fixture {
-			id := connect(t, s, adminKey, "codex", "api_key", "listed")
+			id := s.ConnectAccount(t, adminKey, "codex", "api_key", "listed").ID
 			return fixture{args: []string{"accounts", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/me/accounts",
-				hidden: "credential-listed", names: id}
+				hidden: servertest.AccountCredential("listed"), names: id}
 		}},
 		{"accounts remove", func(t *testing.T) fixture {
-			id := connect(t, s, adminKey, "codex", "api_key", "removed")
+			id := s.ConnectAccount(t, adminKey, "codex", "api_key", "removed").ID
 			return fixture{args: []string{"accounts", "remove", id}, key: adminKey,
 				method: http.MethodDelete, path: "/api/v1/me/accounts/" + id, names: id, noBody: true}
 		}},
@@ -101,12 +61,12 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 				method: http.MethodPost, path: "/api/v1/team/keys", body: `{"agent":"codex","name":"k","credential":"v"}`, created: "id"}
 		}},
 		{"team keys list", func(t *testing.T) fixture {
-			id := addTeamKey(t, s, adminKey, "listed")
+			id := s.AddTeamKey(t, adminKey, "codex", "listed").ID
 			return fixture{args: []string{"team", "keys", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/team/keys",
-				hidden: "team-credential-listed", names: id}
+				hidden: servertest.TeamKeyCredential("codex", "listed"), names: id}
 		}},
 		{"team keys remove", func(t *testing.T) fixture {
-			id := addTeamKey(t, s, adminKey, "removed")
+			id := s.AddTeamKey(t, adminKey, "codex", "removed").ID
 			return fixture{args: []string{"team", "keys", "remove", id}, key: adminKey,
 				method: http.MethodDelete, path: "/api/v1/team/keys/" + id, names: id, noBody: true}
 		}},
@@ -124,12 +84,12 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 				hidden: "personal-secret-value-4567", names: "HIDDEN", noBody: true}
 		}},
 		{"secrets list", func(t *testing.T) fixture {
-			setSecret(t, s, adminKey, "/api/v1/me/secrets/LISTED")
+			s.SetSecret(t, adminKey, "/api/v1/me/secrets", "LISTED", fixtureValue)
 			return fixture{args: []string{"secrets", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/me/secrets",
-				hidden: "secret-value", names: "LISTED"}
+				hidden: fixtureValue, names: "LISTED"}
 		}},
 		{"secrets delete", func(t *testing.T) fixture {
-			setSecret(t, s, adminKey, "/api/v1/me/secrets/DELETED")
+			s.SetSecret(t, adminKey, "/api/v1/me/secrets", "DELETED", fixtureValue)
 			return fixture{args: []string{"secrets", "delete", "DELETED"}, key: adminKey,
 				method: http.MethodDelete, path: "/api/v1/me/secrets/DELETED", names: "DELETED", noBody: true}
 		}},
@@ -139,23 +99,23 @@ func TestAccountCommands_CallTheirEndpoints(t *testing.T) {
 				hidden: "team-secret-value-8901", names: "TEAM_TOKEN", noBody: true}
 		}},
 		{"team secrets list", func(t *testing.T) fixture {
-			setSecret(t, s, adminKey, "/api/v1/team/secrets/TEAM_LISTED")
+			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "TEAM_LISTED", fixtureValue)
 			return fixture{args: []string{"team", "secrets", "list"}, key: adminKey, method: http.MethodGet, path: "/api/v1/team/secrets",
-				hidden: "secret-value", names: "TEAM_LISTED"}
+				hidden: fixtureValue, names: "TEAM_LISTED"}
 		}},
 		{"team secrets delete", func(t *testing.T) fixture {
-			setSecret(t, s, adminKey, "/api/v1/team/secrets/TEAM_DELETED")
+			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "TEAM_DELETED", fixtureValue)
 			return fixture{args: []string{"team", "secrets", "delete", "TEAM_DELETED"}, key: adminKey,
 				method: http.MethodDelete, path: "/api/v1/team/secrets/TEAM_DELETED", names: "TEAM_DELETED", noBody: true}
 		}},
 		{"session-preview", func(t *testing.T) fixture {
-			id := connect(t, s, adminKey, "codex", "api_key", "previewed")
+			id := s.ConnectAccount(t, adminKey, "codex", "api_key", "previewed").ID
 			return fixture{args: []string{"session-preview", "--agent", "codex"}, key: adminKey,
 				method: http.MethodGet, path: "/api/v1/me/session-preview", query: "agent=codex",
-				hidden: "credential-previewed", names: id}
+				hidden: servertest.AccountCredential("previewed"), names: id}
 		}},
 		{"audit", func(t *testing.T) fixture {
-			setSecret(t, s, adminKey, "/api/v1/team/secrets/AUDITED")
+			s.SetSecret(t, adminKey, "/api/v1/team/secrets", "AUDITED", fixtureValue)
 			return fixture{args: []string{"audit", "--action", "secret.set", "--limit", "5"}, key: adminKey,
 				method: http.MethodGet, path: "/api/v1/team/audit", query: "action=secret.set&limit=5", names: "AUDITED"}
 		}},

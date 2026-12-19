@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/agent-fox-dev/outpost/internal/secrets"
+	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
 // PreviewAccount is the account a session would run on, without its
@@ -36,7 +37,7 @@ func (h *Handlers) preview(c echo.Context) error {
 	if !ValidAgent(agent) {
 		return echo.NewHTTPError(http.StatusBadRequest, MsgBadAgent)
 	}
-	me, err := callerID(c)
+	me, err := team.CallerID(c)
 	if err != nil {
 		return err
 	}
