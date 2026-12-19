@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -181,4 +183,179 @@ func TestE2E_RemoveMemberKeepsLastAdmin(t *testing.T) {
 	if len(team.Members) != 1 || team.Members[0].ID != adminID || team.Members[0].Role != "admin" {
 		t.Fatalf("the team is %+v, want the Admin alone with role admin", team.Members)
 	}
+}
+
+// cliJSON runs the CLI with stdin and --json, fails the test unless it exits
+// 0, decodes its stdout into v and returns stdout and stderr together.
+func cliJSON(t *testing.T, j *joinedTeam, credential, stdin string, v any, args ...string) string {
+	t.Helper()
+	code, stdout, stderr := runCLIIn(t, j, credential, stdin, append(args, "--json")...)
+	if code != 0 {
+		t.Fatalf("outpost %s: exit %d\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, stdout, stderr)
+	}
+	if v != nil {
+		if err := json.Unmarshal([]byte(stdout), v); err != nil {
+			t.Fatalf("outpost %s --json: %v\n%s", strings.Join(args, " "), err, stdout)
+		}
+	}
+	return stdout + stderr
+}
+
+// joinAnother has one more person accept an invite the admin token created,
+// through the CLI, and returns their user id and API key.
+func joinAnother(t *testing.T, j *joinedTeam, login string) (string, string) {
+	t.Helper()
+	var inv struct {
+		Token string `json:"token"`
+	}
+	cliJSON(t, j, j.adminToken, "", &inv, "team", "invites", "create")
+	id, key := signIn(t, j, login, login+"@example.com")
+	if code, stdout, stderr := runCLI(t, j, key, "invites", "accept", inv.Token); code != 0 {
+		t.Fatalf("outpost invites accept: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	return id, key
+}
+
+type preview struct {
+	Account struct {
+		Source string `json:"source"`
+		ID     string `json:"id"`
+		Agent  string `json:"agent"`
+		Kind   string `json:"kind"`
+		Name   string `json:"name"`
+	} `json:"account"`
+	Secrets []string `json:"secrets"`
+}
+
+func TestE2E_TeamKeyAndSecretsReachPreview(t *testing.T) {
+	j := startAndJoin(t)
+	adminID, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+	const (
+		teamKey  = "sk-team-codex-7f3a9c2e51"
+		npmToken = "npm-team-token-b81d44"
+		ghToken  = "gh-member-token-0c9e27"
+	)
+	var outputs []string
+
+	var key struct {
+		ID string `json:"id"`
+	}
+	outputs = append(outputs, cliJSON(t, j, adminKey, teamKey+"\n", &key, "team", "keys", "add", "--agent", "codex", "--name", "ci"))
+	if key.ID == "" {
+		t.Fatal("outpost team keys add --json printed no id")
+	}
+	outputs = append(outputs, cliJSON(t, j, adminKey, npmToken+"\n", nil, "team", "secrets", "set", "NPM_TOKEN"))
+	outputs = append(outputs, cliJSON(t, j, j.memberKey, ghToken+"\n", nil, "secrets", "set", "GH_TOKEN"))
+
+	var p preview
+	outputs = append(outputs, cliJSON(t, j, j.memberKey, "", &p, "session-preview", "--agent", "codex"))
+	if p.Account.Source != "team" || p.Account.ID != key.ID || p.Account.Agent != "codex" || p.Account.Kind != "api_key" {
+		t.Fatalf("the member's preview runs on %+v, want the team key %s", p.Account, key.ID)
+	}
+	if strings.Join(p.Secrets, ",") != "GH_TOKEN,NPM_TOKEN" {
+		t.Fatalf("the member's preview gives the secrets %v, want [GH_TOKEN NPM_TOKEN]", p.Secrets)
+	}
+
+	var log struct {
+		Entries []struct {
+			Actor struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"actor"`
+			Action  string `json:"action"`
+			Subject struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"subject"`
+		} `json:"entries"`
+	}
+	outputs = append(outputs, cliJSON(t, j, adminKey, "", &log, "audit"))
+	found := map[string]string{}
+	for _, e := range log.Entries {
+		found[e.Action+" "+e.Subject.Kind+" "+e.Subject.ID] = e.Actor.Kind + ":" + e.Actor.ID
+	}
+	want := map[string]string{
+		"team_key.add team_key " + key.ID:                      "member:" + adminID,
+		"secret.set team_secret NPM_TOKEN":                     "member:" + adminID,
+		"secret.set member_secret " + j.memberID + ":GH_TOKEN": "member:" + j.memberID,
+	}
+	for change, actor := range want {
+		if found[change] != actor {
+			t.Fatalf("the audit log has %q by %q, want by %q\nentries: %v", change, found[change], actor, found)
+		}
+	}
+
+	values := []string{teamKey, npmToken, ghToken}
+	for _, out := range outputs {
+		for _, v := range values {
+			if strings.Contains(out, v) {
+				t.Fatalf("a CLI output holds the value %q:\n%s", v, out)
+			}
+		}
+	}
+	j.s.stop(t)
+	if out := j.s.stdout.String() + j.s.stderr.String(); containsAny(out, values) {
+		t.Fatalf("the server's output holds a value:\n%s", out)
+	}
+	files, err := os.ReadDir(j.d.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("the data directory is empty")
+	}
+	for _, f := range files {
+		if f.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(j.d.data, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range values {
+			if bytes.Contains(b, []byte(v)) {
+				t.Fatalf("%s holds the value %q", f.Name(), v)
+			}
+		}
+	}
+}
+
+func containsAny(s string, values []string) bool {
+	for _, v := range values {
+		if strings.Contains(s, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestE2E_SubscriptionStaysWithItsOwner(t *testing.T) {
+	j := startAndJoin(t)
+	ownerKey := j.memberKey
+	_, otherKey := joinAnother(t, j, "noa")
+
+	var account struct {
+		ID string `json:"id"`
+	}
+	cliJSON(t, j, ownerKey, "claude-subscription-credential\n", &account,
+		"accounts", "add", "--agent", "claude-code", "--kind", "subscription", "--name", "mine")
+
+	ownPreview := func() {
+		t.Helper()
+		var p preview
+		cliJSON(t, j, ownerKey, "", &p, "session-preview", "--agent", "claude-code")
+		if p.Account.Source != "own" || p.Account.ID != account.ID || p.Account.Kind != "subscription" {
+			t.Fatalf("the owner's preview runs on %+v, want their subscription %s", p.Account, account.ID)
+		}
+	}
+	ownPreview()
+
+	code, stdout, stderr := runCLI(t, j, otherKey, "session-preview", "--agent", "claude-code")
+	if code != 1 || !strings.Contains(stdout, "connect an account for claude-code") {
+		t.Fatalf("the other member's preview: exit %d\nstdout:\n%s\nstderr:\n%s\nwant exit 1 and connect an account for claude-code", code, stdout, stderr)
+	}
+
+	j.s.stop(t)
+	j.s = startServe(t, j.d, nil)
+	ownPreview()
 }

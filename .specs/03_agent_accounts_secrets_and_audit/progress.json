@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "agent_accounts_secrets_and_audit",
   "schema_version": 3,
-  "updated_at": "2026-12-19T21:15:14Z",
+  "updated_at": "2026-12-19T21:16:29Z",
   "activation": {
     "profile": "full",
     "intent_hash": "6514767b1a135655a3f1e2af82f7e6b26db982e37db912cf427b80bd10772ca2",
@@ -961,7 +961,47 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the integration task's smoke test runs a path whose every step tasks 1-5 delivered and recorded failing first; it is written after them and passes on arrival",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_TeamKeyAndSecretsReachPreview",
+              "passed": {
+                "at": "2026-12-19T21:16:28Z",
+                "tree": "af47ccb9acd0d633926296dd6e0d9f53879b5cc4"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "51dc6e4d8db9ed82214eb4214a549d376b5f242b2aef529ee6cd19f67b67202f"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the integration task's smoke test runs a path whose every step tasks 1-5 delivered and recorded failing first; it is written after them and passes on arrival",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_SubscriptionStaysWithItsOwner",
+              "passed": {
+                "at": "2026-12-19T21:16:28Z",
+                "tree": "af47ccb9acd0d633926296dd6e0d9f53879b5cc4"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "51dc6e4d8db9ed82214eb4214a549d376b5f242b2aef529ee6cd19f67b67202f"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
