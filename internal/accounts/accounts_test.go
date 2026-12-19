@@ -318,3 +318,126 @@ func TestRemoveAccount(t *testing.T) {
 func keyBody(agent, name string) map[string]any {
 	return map[string]any{"agent": agent, "name": name, "credential": fmt.Sprintf("sk-%s-%s", agent, name)}
 }
+
+// storedState renders every stored account, team key and secret, sealed
+// values included, so that any change to them shows.
+func storedState(t *testing.T, s *servertest.Server) string {
+	t.Helper()
+	var b strings.Builder
+	for _, q := range []string{
+		`SELECT id || '|' || owner_id || '|' || agent || '|' || kind || '|' || name || '|' || hex(sealed) FROM outpost_agent_accounts ORDER BY rowid`,
+		`SELECT id || '|' || scope || '|' || owner_id || '|' || name || '|' || hex(sealed) || '|' || updated_at FROM outpost_secrets ORDER BY rowid`,
+	} {
+		rows, err := s.DB().SqlDB.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(line + "\n")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		b.WriteString("--\n")
+	}
+	return b.String()
+}
+
+func TestPersonalEndpoints_RefuseOtherCallers(t *testing.T) {
+	s := servertest.New(t)
+	_, adminKey := s.AdminKey(t)
+	_, memberKey := s.MakeMember(t, "ann")
+	_, otherKey := s.MakeMember(t, "bob")
+
+	// fixture gives the member a codex API key account and a personal
+	// secret X, and returns the account's id.
+	fixture := func(t *testing.T) string {
+		t.Helper()
+		id := connect(t, s, memberKey, "codex", "api_key", "fixture").ID
+		r := s.Do(t, http.MethodPut, "/api/v1/me/secrets/X", memberKey, map[string]any{"value": "x-value"})
+		if r.Status != http.StatusNoContent {
+			t.Fatalf("setting the member's secret X: status %d: %s", r.Status, r.Body)
+		}
+		return id
+	}
+	type route struct {
+		method string
+		path   func(accountID string) string
+		body   any
+	}
+	fixed := func(p string) func(string) string { return func(string) string { return p } }
+	routes := []route{
+		{http.MethodPost, fixed("/api/v1/me/accounts"), map[string]any{"agent": "codex", "kind": "api_key", "name": "new", "credential": "sk-new"}},
+		{http.MethodGet, fixed("/api/v1/me/accounts"), nil},
+		{http.MethodDelete, func(id string) string { return "/api/v1/me/accounts/" + id }, nil},
+		{http.MethodPut, fixed("/api/v1/me/secrets/X"), map[string]any{"value": "x-changed"}},
+		{http.MethodGet, fixed("/api/v1/me/secrets"), nil},
+		{http.MethodDelete, fixed("/api/v1/me/secrets/X"), nil},
+		{http.MethodGet, fixed("/api/v1/me/session-preview?agent=codex"), nil},
+	}
+	withoutScope := s.CreatePAT(t, memberKey, servertest.ScopesBut("me:manage")...)
+	callers := []struct {
+		name, credential, message string
+	}{
+		{"the admin token", s.AdminToken, "the admin token has no personal accounts or secrets"},
+		{"a PAT without me:manage", withoutScope, "insufficient permissions"},
+	}
+	for _, c := range callers {
+		for _, rt := range routes {
+			t.Run(c.name+" "+rt.method+" "+rt.path("{id}"), func(t *testing.T) {
+				path := rt.path(fixture(t))
+				before := storedState(t, s)
+				r := s.Do(t, rt.method, path, c.credential, rt.body)
+				if r.Status != http.StatusForbidden || r.ErrorMessage() != c.message {
+					t.Fatalf("got %d %q, want 403 %q", r.Status, r.ErrorMessage(), c.message)
+				}
+				if after := storedState(t, s); after != before {
+					t.Fatalf("the refused call changed the stored accounts or secrets:\nbefore %s\nafter %s", before, after)
+				}
+			})
+		}
+	}
+
+	t.Run("another member deletes the member's account and secret", func(t *testing.T) {
+		id := fixture(t)
+		before := storedState(t, s)
+		for _, tc := range []struct{ path, message string }{
+			{"/api/v1/me/accounts/" + id, "account not found"},
+			{"/api/v1/me/secrets/X", "secret not found"},
+		} {
+			r := s.Do(t, http.MethodDelete, tc.path, otherKey, nil)
+			if r.Status != http.StatusNotFound || r.ErrorMessage() != tc.message {
+				t.Fatalf("DELETE %s as another member: got %d %q, want 404 %q", tc.path, r.Status, r.ErrorMessage(), tc.message)
+			}
+		}
+		if after := storedState(t, s); after != before {
+			t.Fatalf("the refused deletes changed the stored accounts or secrets:\nbefore %s\nafter %s", before, after)
+		}
+	})
+
+	withScope := s.CreatePAT(t, memberKey, "me:manage")
+	for _, rt := range routes {
+		t.Run("a PAT with me:manage "+rt.method+" "+rt.path("{id}"), func(t *testing.T) {
+			path := rt.path(fixture(t))
+			if r := s.Do(t, rt.method, path, withScope, rt.body); r.Status < 200 || r.Status >= 300 {
+				t.Fatalf("status %d, want 2xx: %s", r.Status, r.Body)
+			}
+		})
+	}
+
+	t.Run("a team key is not the member's account", func(t *testing.T) {
+		key := addTeamKey(t, s, adminKey, "codex", "ci")
+		r := s.Do(t, http.MethodDelete, "/api/v1/me/accounts/"+key.ID, memberKey, nil)
+		if r.Status != http.StatusNotFound || r.ErrorMessage() != "account not found" {
+			t.Fatalf("got %d %q, want 404 %q", r.Status, r.ErrorMessage(), "account not found")
+		}
+		if keys, _ := listTeamKeys(t, s, memberKey); !slices.Contains(ids(keys), key.ID) {
+			t.Fatalf("the team key %s is no longer listed: %v", key.ID, ids(keys))
+		}
+	})
+}

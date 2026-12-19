@@ -88,3 +88,53 @@ func TestSessionPreview_NoAccount(t *testing.T) {
 		t.Fatalf("A's preview account %v, want source own and id %s", body["account"], own.ID)
 	}
 }
+
+// setSecret sets the secret at base/name through the credential and fails
+// the test unless it answers 204.
+func setSecret(t *testing.T, s *servertest.Server, credential, base, name, value string) {
+	t.Helper()
+	r := s.Do(t, http.MethodPut, base+"/"+name, credential, map[string]any{"value": value})
+	if r.Status != http.StatusNoContent {
+		t.Fatalf("PUT %s/%s: status %d, want 204: %s", base, name, r.Status, r.Body)
+	}
+}
+
+func TestSessionPreview_Secrets(t *testing.T) {
+	s := servertest.New(t)
+	_, adminKey := s.AdminKey(t)
+	_, keyA := s.MakeMember(t, "ann")
+	_, keyB := s.MakeMember(t, "bob")
+	addTeamKey(t, s, adminKey, "codex", "ci")
+
+	values := map[string]string{
+		"team NPM_TOKEN": "npm-team-value",
+		"team GH_TOKEN":  "gh-team-value",
+		"A GH_TOKEN":     "gh-ann-value",
+		"B AWS_KEY":      "aws-bob-value",
+	}
+	setSecret(t, s, adminKey, "/api/v1/team/secrets", "NPM_TOKEN", values["team NPM_TOKEN"])
+	setSecret(t, s, adminKey, "/api/v1/team/secrets", "GH_TOKEN", values["team GH_TOKEN"])
+	setSecret(t, s, keyA, "/api/v1/me/secrets", "GH_TOKEN", values["A GH_TOKEN"])
+	setSecret(t, s, keyB, "/api/v1/me/secrets", "AWS_KEY", values["B AWS_KEY"])
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		want []any
+	}{
+		{"A's own and the team's", keyA, []any{"GH_TOKEN", "NPM_TOKEN"}},
+		{"B's own and the team's", keyB, []any{"AWS_KEY", "GH_TOKEN", "NPM_TOKEN"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, r := preview(t, s, tc.key, "codex")
+			if !reflect.DeepEqual(body["secrets"], tc.want) {
+				t.Fatalf("secrets %#v, want %#v", body["secrets"], tc.want)
+			}
+			for what, v := range values {
+				if strings.Contains(string(r.Body), v) {
+					t.Fatalf("the preview holds the value of %s: %s", what, r.Body)
+				}
+			}
+		})
+	}
+}

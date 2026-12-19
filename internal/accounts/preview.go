@@ -2,9 +2,13 @@ package accounts
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/labstack/echo/v4"
+
+	"github.com/agent-fox-dev/outpost/internal/secrets"
 )
 
 // PreviewAccount is the account a session would run on, without its
@@ -43,12 +47,19 @@ func (h *Handlers) preview(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	values, err := secrets.ForSession(c.Request().Context(), h.DB.SqlDB, h.Vault, me)
+	if err != nil {
+		return err
+	}
+	// The names alone, sorted; an empty list rather than null.
+	names := slices.AppendSeq([]string{}, maps.Keys(values))
+	slices.Sort(names)
 	source := "own"
 	if a.Team {
 		source = "team"
 	}
 	return c.JSON(http.StatusOK, Preview{
 		Account: PreviewAccount{Source: source, ID: a.ID, Agent: a.Agent, Kind: a.Kind, Name: a.Name},
-		Secrets: []string{},
+		Secrets: names,
 	})
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/txsvc/apikit"
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
+	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -164,6 +165,8 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		team.RequireMember(db.SqlDB, teamID), team.RequirePerson, requirePermission("me", "manage"))
 	agentAccounts := &accounts.Handlers{DB: db, Vault: v, TeamID: teamID}
 	agentAccounts.Register(meGroup, teamGroup)
+	memberSecrets := &secrets.Handlers{DB: db, Vault: v, TeamID: teamID}
+	memberSecrets.Register(meGroup, teamGroup)
 
 	return &Server{api: api, db: db, teamID: teamID, vault: v}, nil
 }
