@@ -1,0 +1,41 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "03",
+  "spec_name": "agent_accounts_secrets_and_audit",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "6514767b1a135655a3f1e2af82f7e6b26db982e37db912cf427b80bd10772ca2",
+    "contract_hash": {
+      "requirements.json": "f1330d24626d67138a51027f31856b89792e4ee6f7ca6a95f195dc4cedfa9bff",
+      "tasks.json": "dd4ac5d4f784203e6540eaa0cfb38e9e79694824b506a7e012b163c77b8c9bb7"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    }
+  ]
+}
