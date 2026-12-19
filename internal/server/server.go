@@ -1,0 +1,164 @@
+// Package server builds and runs the Outpost API server on apikit.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/labstack/echo/v4"
+	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/store"
+	"github.com/agent-fox-dev/outpost/internal/team"
+)
+
+// MountPoint is where the API is served, whatever config.toml says: apikit's
+// CLI client addresses the API under this fixed prefix.
+const MountPoint = "/api/v1"
+
+// Options configure New.
+type Options struct {
+	// AdminEmail is the bootstrap admin email, required on the first start.
+	AdminEmail string
+	// TeamName names the team created on the first start; later starts
+	// ignore it.
+	TeamName string
+	// Stdout receives the bootstrap admin token, once, on the first start.
+	// Nil means os.Stdout.
+	Stdout io.Writer
+}
+
+// StartError is a failure met before the server serves. `outpost serve`
+// prints its message alone on stderr and exits 1.
+type StartError struct {
+	Err error
+}
+
+func (e *StartError) Error() string { return e.Err.Error() }
+func (e *StartError) Unwrap() error { return e.Err }
+
+func startErr(err error) error { return &StartError{Err: err} }
+
+// Server is a built Outpost server, ready to Start.
+type Server struct {
+	api    *apikit.Server
+	db     *apikit.DB
+	teamID string
+}
+
+// New loads the configuration, opens the database, runs the bootstrap,
+// creates the team on the first start and mounts the API. Every error it
+// returns is a *StartError.
+func New(ctx context.Context, opts Options) (*Server, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+
+	cfg, err := apikit.LoadConfig()
+	if err != nil {
+		return nil, startErr(err)
+	}
+	cfg.Server.MountPoint = MountPoint
+
+	db, err := apikit.OpenDatabase(cfg.Database.Path)
+	if err != nil {
+		return nil, startErr(fmt.Errorf("opening the database: %w", err))
+	}
+	s, err := build(ctx, cfg, db, opts, stdout)
+	if err != nil {
+		db.Close()
+		return nil, startErr(err)
+	}
+	return s, nil
+}
+
+func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options, stdout io.Writer) (*Server, error) {
+	var bootstrapped bool
+	if err := db.SqlDB.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM admin_config WHERE key = 'admin_token_hash')`,
+	).Scan(&bootstrapped); err != nil {
+		return nil, fmt.Errorf("reading the bootstrap state: %w", err)
+	}
+	if !bootstrapped && strings.TrimSpace(opts.AdminEmail) == "" {
+		return nil, errors.New("the first start needs the bootstrap admin email: give --admin-email or set OUTPOST_ADMIN_EMAIL")
+	}
+
+	// apikit writes the admin_token file without creating its directory.
+	if err := os.MkdirAll(apikit.ConfigDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("creating the configuration directory: %w", err)
+	}
+	err := apikit.Bootstrap(ctx, db, apikit.BootstrapOptions{AdminEmail: opts.AdminEmail})
+	switch {
+	case errors.Is(err, apikit.ErrBootstrapComplete):
+		if err := printAdminToken(stdout); err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, err
+	}
+
+	if err := store.Migrate(ctx, db.SqlDB); err != nil {
+		return nil, err
+	}
+	teamID, err := team.EnsureTeam(ctx, db, opts.TeamName)
+	if err != nil {
+		return nil, err
+	}
+
+	api := apikit.NewServer(cfg, func() error { return db.Ping(context.Background()) })
+	if err := api.MountHandlers(db, Scopes...); err != nil {
+		return nil, fmt.Errorf("mounting the API: %w", err)
+	}
+	return &Server{api: api, db: db, teamID: teamID}, nil
+}
+
+// printAdminToken writes the token apikit's bootstrap left in the admin_token
+// file alone on one line, then deletes the file, so that the token appears
+// once and a later start is not refused over the file.
+func printAdminToken(stdout io.Writer) error {
+	path := filepath.Join(apikit.ConfigDir(), "admin_token")
+	token, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading the bootstrap admin token: %w", err)
+	}
+	if _, err := fmt.Fprintln(stdout, strings.TrimSpace(string(token))); err != nil {
+		return fmt.Errorf("printing the bootstrap admin token: %w", err)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("deleting the admin_token file: %w", err)
+	}
+	return nil
+}
+
+// Start serves until shutdown. A failure to serve is a *StartError.
+func (s *Server) Start() error {
+	defer s.db.Close()
+	if err := s.api.Start(); err != nil {
+		return startErr(err)
+	}
+	return nil
+}
+
+// Addr is the address the server listens on, once Start has bound it.
+func (s *Server) Addr() string { return s.api.Addr() }
+
+// Shutdown stops the server.
+func (s *Server) Shutdown(ctx context.Context) error { return s.api.Shutdown(ctx) }
+
+// Echo is the server's Echo instance.
+func (s *Server) Echo() *echo.Echo { return s.api.Echo() }
+
+// DB is the database the server opened.
+func (s *Server) DB() *apikit.DB { return s.db }
+
+// TeamID is the id of the team's organization.
+func (s *Server) TeamID() string { return s.teamID }

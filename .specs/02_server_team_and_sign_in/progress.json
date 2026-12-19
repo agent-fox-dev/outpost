@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "server_team_and_sign_in",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-19T13:03:24Z",
   "activation": {
     "profile": "full",
     "intent_hash": "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624",
@@ -15,7 +15,147 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_FirstStartCreatesTeamAndPrintsTokenOnce",
+              "failed": {
+                "at": "2026-12-19T13:02:28Z",
+                "tree": "3b233a42c2e35431c4d0a531f9369c8c96ca579e",
+                "commit": "4e0f8da93824e70a4e1b11097ee3d5c6ff8ac5f7",
+                "patch": "d15ab04e4fb134e7b76bd96bb1e0bd13ef0620c8d572b57b01453f11b4b4947c"
+              },
+              "passed": {
+                "at": "2026-12-19T13:03:23Z",
+                "tree": "0ca2821e490cc5397570f101167b150f14f86217"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "6de06e463aa63630ddf01e64c29f3d7bb746b05472a5e8eaeca2cdb3e760fe87"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_RestartKeepsTeamAndPrintsNoToken",
+              "failed": {
+                "at": "2026-12-19T13:02:28Z",
+                "tree": "3b233a42c2e35431c4d0a531f9369c8c96ca579e",
+                "commit": "4e0f8da93824e70a4e1b11097ee3d5c6ff8ac5f7",
+                "patch": "d15ab04e4fb134e7b76bd96bb1e0bd13ef0620c8d572b57b01453f11b4b4947c"
+              },
+              "passed": {
+                "at": "2026-12-19T13:03:23Z",
+                "tree": "0ca2821e490cc5397570f101167b150f14f86217"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "6de06e463aa63630ddf01e64c29f3d7bb746b05472a5e8eaeca2cdb3e760fe87"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_FirstStartWithoutAdminEmailExits",
+              "failed": {
+                "at": "2026-12-19T13:02:28Z",
+                "tree": "3b233a42c2e35431c4d0a531f9369c8c96ca579e",
+                "commit": "4e0f8da93824e70a4e1b11097ee3d5c6ff8ac5f7",
+                "patch": "d15ab04e4fb134e7b76bd96bb1e0bd13ef0620c8d572b57b01453f11b4b4947c"
+              },
+              "passed": {
+                "at": "2026-12-19T13:03:23Z",
+                "tree": "0ca2821e490cc5397570f101167b150f14f86217"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "6de06e463aa63630ddf01e64c29f3d7bb746b05472a5e8eaeca2cdb3e760fe87"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_RefusedConfigExits",
+              "failed": {
+                "at": "2026-12-19T13:02:28Z",
+                "tree": "3b233a42c2e35431c4d0a531f9369c8c96ca579e",
+                "commit": "4e0f8da93824e70a4e1b11097ee3d5c6ff8ac5f7",
+                "patch": "d15ab04e4fb134e7b76bd96bb1e0bd13ef0620c8d572b57b01453f11b4b4947c"
+              },
+              "passed": {
+                "at": "2026-12-19T13:03:23Z",
+                "tree": "0ca2821e490cc5397570f101167b150f14f86217"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "6de06e463aa63630ddf01e64c29f3d7bb746b05472a5e8eaeca2cdb3e760fe87"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/main.go",
+          "sha256": "55b5b8ad265ac6214da285e910d1487a33d674f99c879763ac0fab6487c8a56e"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "absent": true
+        },
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "6de06e463aa63630ddf01e64c29f3d7bb746b05472a5e8eaeca2cdb3e760fe87"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "8885264ca8b5cd4ec3360461ca7586c5d3f6d58a39b463ffe32a2aafed3fe24d"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "e6798cb91e1cb09b504c81aee98e82a90ba1508fc3ba96a926bec2a6d8e1fd00"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/scopes.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/server.go",
+          "absent": true
+        },
+        {
+          "path": "internal/store/schema.go",
+          "absent": true
+        },
+        {
+          "path": "internal/team/store.go",
+          "absent": true
+        }
+      ]
     },
     {
       "id": 2,
