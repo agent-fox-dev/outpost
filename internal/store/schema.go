@@ -190,6 +190,24 @@ var schema = []string{
 	data TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
 )`,
+	// outpost_messages holds the messages members sent to tasks. mode is
+	// queue or steer, as sent. state is queued until the message is
+	// delivered to the agent (delivered, with delivered_at), withdrawn by
+	// its sender, or cancelled with its task; queued messages are delivered
+	// oldest first, one per turn. author_id is the sender's user id. id is
+	// a UUID v4; times are RFC 3339 UTC with milliseconds.
+	`CREATE TABLE IF NOT EXISTS outpost_messages (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
+	author_id TEXT NOT NULL,
+	text TEXT NOT NULL,
+	mode TEXT NOT NULL CHECK (mode IN ('queue', 'steer')),
+	state TEXT NOT NULL CHECK (state IN ('queued', 'delivered', 'cancelled', 'withdrawn')),
+	created_at TEXT NOT NULL,
+	delivered_at TEXT
+)`,
+	// A task's queue is read oldest first.
+	`CREATE INDEX IF NOT EXISTS outpost_messages_task ON outpost_messages (task_id, state, created_at)`,
 }
 
 // columns are the columns added to tables that released databases already

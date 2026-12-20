@@ -496,3 +496,114 @@ func sortedKeys[V any](m map[string]V) []string {
 	slices.Sort(keys)
 	return keys
 }
+
+// message is a message as the API answers it.
+type message struct {
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Mode      string `json:"mode"`
+	State     string `json:"state"`
+	Author    string `json:"author"`
+	CreatedAt string `json:"created_at"`
+}
+
+// messagesPath is the path of task n's messages, or of the message id.
+func messagesPath(n int64, id ...string) string {
+	p := fmt.Sprintf("/api/v1/tasks/%d/messages", n)
+	for _, s := range id {
+		p += "/" + s
+	}
+	return p
+}
+
+// send posts the body as a message to task n with the member's key.
+func (f *fixture) send(t *testing.T, n int64, body any) *servertest.Response {
+	t.Helper()
+	return f.s.Do(t, http.MethodPost, messagesPath(n), f.memberKey, body)
+}
+
+// sendMessage sends the text to task n with the mode, none when "", and
+// answers the message, failing the test on anything but 201.
+func (f *fixture) sendMessage(t *testing.T, n int64, text, mode string) message {
+	t.Helper()
+	body := map[string]any{"text": text}
+	if mode != "" {
+		body["mode"] = mode
+	}
+	r := f.send(t, n, body)
+	if r.Status != http.StatusCreated {
+		t.Fatalf("sending %q to task %d: status %d: %s", text, n, r.Status, r.Body)
+	}
+	var m message
+	r.JSON(t, &m)
+	return m
+}
+
+// queue lists the queued messages of task n with the member's key.
+func (f *fixture) queue(t *testing.T, n int64) []message {
+	t.Helper()
+	r := f.s.Do(t, http.MethodGet, messagesPath(n), f.memberKey, nil)
+	if r.Status != http.StatusOK {
+		t.Fatalf("listing the messages of task %d: status %d: %s", n, r.Status, r.Body)
+	}
+	var list struct {
+		Messages []message `json:"messages"`
+	}
+	r.JSON(t, &list)
+	return list.Messages
+}
+
+// countMessages counts the stored messages of task n, whatever their
+// state.
+func (f *fixture) countMessages(t *testing.T, n int64) int {
+	t.Helper()
+	var c int
+	if err := f.s.DB().SqlDB.QueryRow(
+		`SELECT COUNT(*) FROM outpost_messages m JOIN outpost_tasks t ON t.id = m.task_id WHERE t.number = ?`, n).Scan(&c); err != nil {
+		t.Fatalf("counting the messages of task %d: %v", n, err)
+	}
+	return c
+}
+
+// agentRecord reads the fake agent's record of task n.
+func (f *fixture) agentRecord(t *testing.T, n int64) agenttest.Record {
+	t.Helper()
+	rec, err := agenttest.ReadRecord(filepath.Join(f.eng.VolumeDir(containerName(n)), "home"))
+	if err != nil {
+		t.Fatalf("reading the fake agent's record of task %d: %v", n, err)
+	}
+	return rec
+}
+
+// received is every message the fake agent read for task n, in order,
+// across its runs.
+func (f *fixture) received(t *testing.T, n int64) []agenttest.Message {
+	t.Helper()
+	var out []agenttest.Message
+	for _, run := range f.agentRecord(t, n).Runs {
+		out = append(out, run.Messages...)
+	}
+	return out
+}
+
+// texts are the texts of the messages.
+func texts(msgs []agenttest.Message) []string {
+	out := []string{}
+	for _, m := range msgs {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+// userEvent is the user event holding text, failing the test when there
+// is none.
+func userEvent(t *testing.T, events []event, text string) event {
+	t.Helper()
+	for _, e := range ofKind(events, "user") {
+		if e.Data["text"] == text {
+			return e
+		}
+	}
+	t.Fatalf("no user event holds %q", text)
+	return event{}
+}

@@ -178,3 +178,45 @@ the specification said something else or nothing, with where it lives.
 - `TestStartSession_Isolation` lowers rapid's `-rapid.checks` to 3 while it
   runs, unless lower already: every check starts 2 to 5 whole sessions.
   (`internal/tasks/helpers_test.go`)
+
+## Messages
+
+- A message keeps the mode it was sent with, in `outpost_messages` and in
+  its user event `{text, mode}`: a steered message to a task idle, queued
+  or starting is delivered as a turn of its own but stays `steer`.
+  Queued messages are delivered oldest first by `created_at`, then by
+  insertion. (`internal/tasks/messages.go`)
+- A message to an idle task is stored queued and the oldest queued message
+  is delivered at once, under the task's lock. A queue is only left on an
+  idle task by an agent that could not be started (below), so the new
+  message is then answered `queued` and goes after the older ones, rather
+  than `delivered` ahead of them. (`internal/tasks/messages.go`,
+  `Runner.Message`)
+- At a turn's end a task with a queued message goes straight to its next
+  turn and stays `working`; it is `idle` only when nothing is queued. The
+  same holds at the end of a start whose prompt was sent before.
+  (`internal/tasks/runner.go`, `advance`)
+- A message delivered when no agent runs (after a start whose prompt was
+  sent, or after the agent ended) starts the agent again in the task's
+  container, resuming its session, with the secrets the task's latest
+  start gave, so no new `secret.use` is recorded. A task this runner did
+  not start reads them again, recording their use. An agent that does not
+  start leaves the message queued and the task idle, with the notice of
+  the error. (`internal/tasks/runner.go`, `agentFor`)
+- A message whose user event was appended and that the agent's run then
+  refused (the run ending) stays delivered, with the notice `the agent did
+  not take the message: <error>`; the run's end moves the task on. A
+  steered message to a working Claude Code task whose run has just ended
+  is stored queued, and delivered by that end. (`internal/tasks/runner.go`,
+  `internal/tasks/messages.go`)
+- A delivered message goes to the agent with `Run.Turn`; when Claude Code
+  already runs a turn the runner did not start (a message steered just as
+  the last turn ended starts one), it is written into that turn with
+  `Run.Send`. (`internal/tasks/runner.go`, `give`)
+- `POST /tasks/:n/messages` checks, in order: the task is the caller's
+  (404), the body is a JSON object, `text` (a string of 1 to 100000
+  bytes; absent or not a string answers the same 400), `mode`, then the
+  task: archived, failed, a working Codex task steered. `DELETE
+  /tasks/:n/messages/:id` answers 404 "message not found" for an unknown
+  id, another sender's message, and one withdrawn or cancelled.
+  (`internal/tasks/messages.go`)

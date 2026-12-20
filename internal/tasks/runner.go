@@ -88,10 +88,12 @@ type Runner struct {
 }
 
 // session is what the runner holds of a task's session: the start running
-// for it and the agent run it started.
+// for it, the agent run it started, and the secrets its latest start gave,
+// with which the agent is started again.
 type session struct {
 	cancel context.CancelFunc
 	run    *agentRun
+	given  map[string]string
 }
 
 // agentRun is an agent run the runner follows.
@@ -399,6 +401,9 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	if err != nil {
 		return err
 	}
+	r.mu.Lock()
+	r.session(t.number).given = given
+	r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -409,8 +414,11 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		return err
 	}
 	if t.promptSent {
-		// The conversation goes on with the next message.
-		return r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND state = ?`, StateIdle, t.id, StateStarting)
+		// The conversation goes on with the oldest queued message, or the
+		// next one sent.
+		unlock := r.lock(t.number)
+		defer unlock()
+		return r.advance(ctx, t.number, StateStarting)
 	}
 	return r.startAgent(ctx, t, id, given)
 }
@@ -585,31 +593,49 @@ func accountOf(ctx context.Context, db *sql.DB, id string) (storedAccount, error
 // startAgent starts the agent with the task's credential and the secrets,
 // and sends the prompt as its first turn, under the task's lock.
 func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[string]string) error {
-	account, err := accountOf(ctx, r.db, t.accountID)
+	unlock := r.lock(t.number)
+	defer unlock()
+	ar, err := r.runAgent(ctx, t, id, given)
 	if err != nil {
 		return err
+	}
+	r.appendEvent(ctx, t, agent.KindUser, t.ownerID, map[string]any{"text": t.prompt, "mode": ModeQueue})
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ?`, StateWorking, t.id); err != nil {
+		return err
+	}
+	if err := ar.run.Turn(t.prompt); err != nil {
+		return failed("agent: %s", err.Error())
+	}
+	return r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = 1 WHERE id = ?`, t.id)
+}
+
+// runAgent starts the agent in the container id with the task's
+// credential and the secrets given, resuming the task's agent session when
+// it has one, and follows its run; task n's lock is held.
+func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string) (*agentRun, error) {
+	account, err := accountOf(ctx, r.db, t.accountID)
+	if err != nil {
+		return nil, err
 	}
 	credential, err := r.vault.Open(account.sealed)
 	if err != nil {
-		return fmt.Errorf("opening the credential of task %d: %w", t.number, err)
+		return nil, fmt.Errorf("opening the credential of task %d: %w", t.number, err)
 	}
 	driver, err := agent.For(t.agent)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sessionID := t.sessionID
 	if t.agent == accounts.AgentCodex {
 		sessionID = t.agentSessionID
 	}
-	unlock := r.lock(t.number)
-	defer unlock()
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
 		Agent: t.agent, Model: t.model, SessionID: sessionID,
 		Credential: string(credential), CredentialKind: account.Kind, Env: given,
 		Logger: r.log.With("task", t.number),
 	})
 	if err != nil {
-		return failed("agent: %s", err.Error())
+		return nil, failed("agent: %s", err.Error())
 	}
 	ar := &agentRun{run: run}
 	r.mu.Lock()
@@ -622,21 +648,13 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 	if closed {
 		ar.expected.Store(true)
 		run.Close()
-		return errStopping
+		return nil, errStopping
 	}
 	go func() {
 		defer r.wg.Done()
 		r.follow(t, ar)
 	}()
-
-	r.appendEvent(ctx, t, agent.KindUser, t.ownerID, map[string]any{"text": t.prompt, "mode": "queue"})
-	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ?`, StateWorking, t.id); err != nil {
-		return err
-	}
-	if err := run.Turn(t.prompt); err != nil {
-		return failed("agent: %s", err.Error())
-	}
-	return r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = 1 WHERE id = ?`, t.id)
+	return ar, nil
 }
 
 // follow stores the run's events in the task's transcript until the run
@@ -676,14 +694,131 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 	}
 }
 
-// turnEnded sets a working task idle, under its lock.
+// turnEnded moves a working task on at the end of its turn, under its
+// lock: to the oldest queued message's turn, or idle.
 func (r *Runner) turnEnded(ctx context.Context, t *task) {
 	unlock := r.lock(t.number)
 	defer unlock()
-	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND state = ?`, StateIdle, t.id, StateWorking); err != nil &&
-		!errors.Is(err, errStopping) {
+	if err := r.advance(ctx, t.number, StateWorking); err != nil && !errors.Is(err, errStopping) {
 		r.log.Warn("ending a turn", "task", t.number, "error", err)
 	}
+}
+
+// advance moves task n on from the state from, which it must still be in
+// (working at a turn's end, starting at the end of a start that sent no
+// prompt, idle when a message came), with the task's lock held: the
+// oldest message queued for it is delivered as the next turn, else the
+// task is idle. A message is delivered by appending its user event, then
+// giving it to the agent's run, which is started again, resuming the
+// agent's session, when none runs. An agent that does not start leaves
+// the message queued and the task idle, with a notice.
+func (r *Runner) advance(ctx context.Context, n int64, from string) error {
+	ctx = context.WithoutCancel(ctx)
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		return err
+	}
+	if t.state != from || t.archivedAt.Valid {
+		return nil
+	}
+	idle := func() error {
+		return r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND state = ?`, StateIdle, t.id, from)
+	}
+	m, err := oldestQueued(ctx, r.db, t.id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return idle()
+	}
+	if err != nil {
+		return err
+	}
+	ar, err := r.agentFor(ctx, t)
+	if err != nil {
+		if errors.Is(err, errStopping) {
+			return err
+		}
+		msg := err.Error()
+		if sf := (*startFailure)(nil); !errors.As(err, &sf) {
+			msg = "agent: " + msg
+		}
+		r.notice(ctx, t, msg)
+		return idle()
+	}
+	err = r.write(func() error {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ?, delivered_at = ? WHERE id = ?`,
+			MessageDelivered, now(), m.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ?`, StateWorking, t.id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return err
+	}
+	r.appendEvent(ctx, t, agent.KindUser, m.Author, map[string]any{"text": m.Text, "mode": m.Mode})
+	if err := give(ar.run, m.Text); err != nil {
+		// The run has ended, or is ending; its end moves the task on.
+		r.notice(ctx, t, "the agent did not take the message: "+err.Error())
+	}
+	return nil
+}
+
+// give starts a turn with the message text, or, when a turn runs that
+// the runner did not start (the agent started one with a message steered
+// as its last turn ended), writes it into that turn.
+func give(run agent.Run, text string) error {
+	err := run.Turn(text)
+	if errors.Is(err, agent.ErrBusy) {
+		err = run.Send(text)
+	}
+	return err
+}
+
+// currentRun is the agent run of task n, nil when none runs.
+func (r *Runner) currentRun(n int64) *agentRun {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.sessions[n]; ok {
+		return s.run
+	}
+	return nil
+}
+
+// agentFor answers the agent run of the task, starting the agent in the
+// task's container, resuming its session, when none runs; task n's lock
+// is held. The agent gets the secrets of the task's latest start, or,
+// when this runner did not start it, the secrets read again.
+func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
+	if ar := r.currentRun(t.number); ar != nil {
+		return ar, nil
+	}
+	if t.containerID == "" {
+		return nil, errors.New("the task has no container")
+	}
+	r.mu.Lock()
+	var given map[string]string
+	if s, ok := r.sessions[t.number]; ok {
+		given = s.given
+	}
+	r.mu.Unlock()
+	if given == nil {
+		var err error
+		if given, err = r.secretsFor(ctx, t); err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.session(t.number).given = given
+		r.mu.Unlock()
+	}
+	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
+	defer cancel()
+	return r.runAgent(sctx, t, t.containerID, given)
 }
 
 // Shutdown stops the runner: from its first moment the runner writes no

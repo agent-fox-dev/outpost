@@ -935,6 +935,95 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/messages:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: sendTaskMessage
+      summary: Send a message to the task's agent
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. The text is 1
+        to 100000 bytes (400 "text must be 1 to 100000 bytes"); the mode
+        is queue, the default, or steer (400 "mode must be queue or
+        steer"). An archived task answers 409 "task is archived", a failed
+        one 409 "task failed; retry it first". To an idle task the message
+        is delivered at once as the next turn, whatever its mode, behind
+        any message still queued; the agent is started again, resuming its
+        session, when it is not running. To a task queued or starting, or
+        working with mode queue, the message is stored queued and delivered
+        after the current turn's result, one per turn, in the order sent;
+        its user event is appended when it is delivered. With mode steer to
+        a working Claude Code task its user event is appended and the
+        message is written to the agent during the current turn; a working
+        Codex task answers 409 "codex takes messages between turns; send it
+        queued". A refused message is not stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendMessageRequest"
+      responses:
+        "201":
+          description: The message, delivered or queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskMessage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listQueuedMessages
+      summary: The task's queued messages, oldest first
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:read`. The messages
+        waiting for a turn, in the order they will be delivered.
+      responses:
+        "200":
+          description: The queued messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages:
+                    type: array
+                    items: { $ref: "#/components/schemas/TaskMessage" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/messages/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - name: id
+        in: path
+        required: true
+        description: The message's id.
+        schema: { type: string }
+    delete:
+      operationId: withdrawTaskMessage
+      summary: Withdraw a queued message
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. The sender's
+        queued message is withdrawn and never delivered. A delivered
+        message answers 409 "message already delivered"; a message of
+        another sender, one withdrawn or cancelled, or an unknown id 404
+        "message not found".
+      responses:
+        "204": { description: The message was withdrawn }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /user:
     get:
       operationId: getOwnProfile
@@ -2164,6 +2253,29 @@ components:
             for its result, the output cut to 65536 bytes; result
             {is_error, subtype, duration_ms}; script {name, exit_code,
             output_tail}; notice {text}.
+
+    SendMessageRequest:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, description: "1 to 100000 bytes." }
+        mode:
+          type: string
+          enum: [queue, steer]
+          default: queue
+
+    TaskMessage:
+      type: object
+      required: [id, text, mode, state, author, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string }
+        mode: { type: string, enum: [queue, steer], description: "As sent." }
+        state:
+          type: string
+          enum: [queued, delivered, cancelled, withdrawn]
+        author: { type: string, description: "The sender's user id." }
+        created_at: { type: string, format: date-time }
 
     TranscriptPage:
       type: object

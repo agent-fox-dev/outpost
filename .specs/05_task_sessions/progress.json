@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "task_sessions",
   "schema_version": 3,
-  "updated_at": "2026-12-20T10:42:22Z",
+  "updated_at": "2026-12-20T10:53:01Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
@@ -586,7 +586,151 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestMessages_ToAnIdleAgentStartATurn",
+              "failed": {
+                "at": "2026-12-20T10:47:27Z",
+                "tree": "40450745b6178d83ccee360200365ca7a4fde03b",
+                "commit": "3548e5bd64dc6da45a9932a08cca111104af1ae2",
+                "patch": "80af9daa5a992a39c57eb24437f7c7de6380ce07ddbdf59a85dde1c236981652"
+              },
+              "passed": {
+                "at": "2026-12-20T10:52:57Z",
+                "tree": "7a607762a4014ff6c85fefdf46e7befe68e19541"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/messages_test.go",
+              "red": "9885b8b6831ee734c239445526acd3c4aae1ceb05b5c760a85115447a5e7b0a6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestMessages_QueuedWhileBusy",
+              "failed": {
+                "at": "2026-12-20T10:47:27Z",
+                "tree": "40450745b6178d83ccee360200365ca7a4fde03b",
+                "commit": "3548e5bd64dc6da45a9932a08cca111104af1ae2",
+                "patch": "80af9daa5a992a39c57eb24437f7c7de6380ce07ddbdf59a85dde1c236981652"
+              },
+              "passed": {
+                "at": "2026-12-20T10:52:57Z",
+                "tree": "7a607762a4014ff6c85fefdf46e7befe68e19541"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/messages_test.go",
+              "red": "9885b8b6831ee734c239445526acd3c4aae1ceb05b5c760a85115447a5e7b0a6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestMessages_SteerDuringTheTurn",
+              "failed": {
+                "at": "2026-12-20T10:47:27Z",
+                "tree": "40450745b6178d83ccee360200365ca7a4fde03b",
+                "commit": "3548e5bd64dc6da45a9932a08cca111104af1ae2",
+                "patch": "80af9daa5a992a39c57eb24437f7c7de6380ce07ddbdf59a85dde1c236981652"
+              },
+              "passed": {
+                "at": "2026-12-20T10:52:57Z",
+                "tree": "7a607762a4014ff6c85fefdf46e7befe68e19541"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/messages_test.go",
+              "red": "9885b8b6831ee734c239445526acd3c4aae1ceb05b5c760a85115447a5e7b0a6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestMessages_RejectsBadMessages",
+              "failed": {
+                "at": "2026-12-20T10:47:27Z",
+                "tree": "40450745b6178d83ccee360200365ca7a4fde03b",
+                "commit": "3548e5bd64dc6da45a9932a08cca111104af1ae2",
+                "patch": "80af9daa5a992a39c57eb24437f7c7de6380ce07ddbdf59a85dde1c236981652"
+              },
+              "passed": {
+                "at": "2026-12-20T10:52:57Z",
+                "tree": "7a607762a4014ff6c85fefdf46e7befe68e19541"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/messages_test.go",
+              "red": "9885b8b6831ee734c239445526acd3c4aae1ceb05b5c760a85115447a5e7b0a6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestMessages_Withdraw",
+              "failed": {
+                "at": "2026-12-20T10:47:27Z",
+                "tree": "40450745b6178d83ccee360200365ca7a4fde03b",
+                "commit": "3548e5bd64dc6da45a9932a08cca111104af1ae2",
+                "patch": "80af9daa5a992a39c57eb24437f7c7de6380ce07ddbdf59a85dde1c236981652"
+              },
+              "passed": {
+                "at": "2026-12-20T10:52:57Z",
+                "tree": "7a607762a4014ff6c85fefdf46e7befe68e19541"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/messages_test.go",
+              "red": "9885b8b6831ee734c239445526acd3c4aae1ceb05b5c760a85115447a5e7b0a6"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "76d62a5d9e840896dfe1dc641e776f3bd9127fae743bd995e47597ebfa5adbe7"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "068a90da484790e3dc57cda168db29d42d4e5714bc545d498ef236904b65e108"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/messages_test.go",
+          "sha256": "9885b8b6831ee734c239445526acd3c4aae1ceb05b5c760a85115447a5e7b0a6"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "ed3504843baf7a901839a6e366fa7d2bbb40b33ba7302d7ae939e98f0660e1ec"
+        }
+      ]
     },
     {
       "id": 4,
