@@ -2,9 +2,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/txsvc/apikit"
 
@@ -15,7 +18,12 @@ import (
 func main() {
 	root := cli.NewRootCommand()
 	root.AddCommand(newServeCmd())
-	os.Exit(exitCode(root.Execute()))
+	// SIGINT and SIGTERM cancel the command's context: a command that
+	// follows a stream ends cleanly. The server handles them itself too.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := exitCode(root.ExecuteContext(ctx))
+	stop()
+	os.Exit(code)
 }
 
 // exitCode reports err and returns the process's exit code: a start failure

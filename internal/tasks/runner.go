@@ -18,8 +18,8 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
-	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 	"github.com/agent-fox-dev/outpost/internal/workspaces"
 )

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -744,5 +746,72 @@ func TestE2E_AwakeLimitQueues(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(firstVolume, "repo")); err != nil {
 		t.Fatalf("task 1's volume is gone after its archive: %v", err)
+	}
+}
+
+// cliProcess is the CLI running in the background.
+type cliProcess struct {
+	cmd    *exec.Cmd
+	lines  chan string
+	exited chan struct{}
+}
+
+// startCLI runs the outpost binary as the CLI against the server with the
+// credential in the background; its standard output comes line by line on
+// Lines. Stop interrupts it.
+func startCLI(t *testing.T, j *joinedTeam, credential string, args ...string) *cliProcess {
+	t.Helper()
+	cmd := exec.Command(outpostBin, append([]string{"--endpoint-url", j.s.url, "--api-key", credential}, args...)...)
+	cmd.Env = outpostEnv(j.d, "AK_CONFIG_DIR="+t.TempDir())
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := &cliProcess{cmd: cmd, lines: make(chan string, 1024), exited: make(chan struct{})}
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		for sc.Scan() {
+			p.lines <- sc.Text()
+		}
+		close(p.lines)
+		_ = cmd.Wait()
+		close(p.exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-p.exited
+	})
+	return p
+}
+
+// Lines are the CLI's lines of standard output, closed when it ends.
+func (p *cliProcess) Lines() <-chan string { return p.lines }
+
+// Stop sends SIGINT and answers the exit code, failing after 10 s.
+func (p *cliProcess) Stop(t *testing.T) int {
+	t.Helper()
+	if err := p.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	for range p.lines {
+	}
+	select {
+	case <-p.exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the CLI did not exit within 10 s of SIGINT")
+	}
+	return p.cmd.ProcessState.ExitCode()
+}
+
+func TestE2E_EventsCommandInterrupted(t *testing.T) {
+	j := startAndJoin(t)
+	p := startCLI(t, j, j.memberKey, "events")
+	time.Sleep(500 * time.Millisecond)
+	if code := p.Stop(t); code != 0 {
+		t.Fatalf("outpost events sent SIGINT exited %d, want 0", code)
 	}
 }

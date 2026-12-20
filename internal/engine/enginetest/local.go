@@ -42,8 +42,10 @@ type Local struct {
 	unreachable bool
 	noGit       map[string]bool
 	volumes     map[string]string // name → directory
-	runs        []Run
-	running     int
+	// volumeRoot holds the volumes as <root>/<name> when set.
+	volumeRoot string
+	runs       []Run
+	running    int
 
 	pathDirs   []string
 	failPull   string
@@ -105,9 +107,21 @@ type Run struct {
 	KilledAfter time.Duration
 }
 
+// Option sets up a local engine.
+type Option func(*Local)
+
+// WithVolumeRoot keeps each volume in the directory <root>/<name>, so a
+// test can find it by name; without it a volume is a new temporary
+// directory.
+func WithVolumeRoot(root string) Option { return func(l *Local) { l.volumeRoot = root } }
+
 // New returns a local engine with no volumes.
-func New() *Local {
-	return &Local{noGit: map[string]bool{}, volumes: map[string]string{}}
+func New(opts ...Option) *Local {
+	l := &Local{noGit: map[string]bool{}, volumes: map[string]string{}}
+	for _, o := range opts {
+		o(l)
+	}
+	return l
 }
 
 // Close removes the directories of the volumes that still exist.
@@ -193,14 +207,29 @@ func (l *Local) CreateVolume(_ context.Context, name string) error {
 	if err := l.check(); err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "outpost-volume-")
+	l.mu.Lock()
+	_, exists := l.volumes[name]
+	l.mu.Unlock()
+	if exists {
+		return fmt.Errorf("volume %s exists", name)
+	}
+	var dir string
+	var err error
+	if l.volumeRoot != "" {
+		dir = filepath.Join(l.volumeRoot, name)
+		err = os.MkdirAll(dir, 0o755)
+	} else {
+		dir, err = os.MkdirTemp("", "outpost-volume-")
+	}
 	if err != nil {
 		return err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, ok := l.volumes[name]; ok {
-		os.RemoveAll(dir)
+		if l.volumeRoot == "" {
+			os.RemoveAll(dir)
+		}
 		return fmt.Errorf("volume %s exists", name)
 	}
 	l.volumes[name] = dir

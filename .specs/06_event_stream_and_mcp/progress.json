@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "event_stream_and_mcp",
   "schema_version": 3,
-  "updated_at": "2026-12-20T14:00:29Z",
+  "updated_at": "2026-12-20T14:04:05Z",
   "activation": {
     "profile": "full",
     "intent_hash": "a06458f8a512987c938fff488540e8b7613c64b636938699287d87f1699d43a7",
@@ -1067,7 +1067,104 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestEventsCommand_Prints",
+              "failed": {
+                "at": "2026-12-20T14:02:30Z",
+                "tree": "23d4d4c21488ca20b22960f0f573d5fb4a5a02d6",
+                "commit": "78d8365a7d50743f3cefcfa03fa8a014441b45ca",
+                "patch": "c1f33cbf6c28b65764655345512ed563013e3488eefc68d030cccd3bc1506156"
+              },
+              "passed": {
+                "at": "2026-12-20T14:04:00Z",
+                "tree": "9791932abc895a534269659f079970c8de143ba1"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestE2E_EventsCommandInterrupted",
+              "failed": {
+                "at": "2026-12-20T14:02:30Z",
+                "tree": "23d4d4c21488ca20b22960f0f573d5fb4a5a02d6",
+                "commit": "78d8365a7d50743f3cefcfa03fa8a014441b45ca",
+                "patch": "c1f33cbf6c28b65764655345512ed563013e3488eefc68d030cccd3bc1506156"
+              },
+              "passed": {
+                "at": "2026-12-20T14:04:00Z",
+                "tree": "9791932abc895a534269659f079970c8de143ba1"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/events_test.go",
+              "red": "aedfc9dccd84c875f673ee42912f881893962784940825f1c2ec8c3d943c2759"
+            },
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "079977c38c80df9f97fd6d8433a2cee6a566e85244f8c61fd55038c0075d5739"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestEventsCommand_Errors",
+              "failed": {
+                "at": "2026-12-20T14:02:30Z",
+                "tree": "23d4d4c21488ca20b22960f0f573d5fb4a5a02d6",
+                "commit": "78d8365a7d50743f3cefcfa03fa8a014441b45ca",
+                "patch": "c1f33cbf6c28b65764655345512ed563013e3488eefc68d030cccd3bc1506156"
+              },
+              "passed": {
+                "at": "2026-12-20T14:04:00Z",
+                "tree": "9791932abc895a534269659f079970c8de143ba1"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/events_test.go",
+              "red": "aedfc9dccd84c875f673ee42912f881893962784940825f1c2ec8c3d943c2759"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "079977c38c80df9f97fd6d8433a2cee6a566e85244f8c61fd55038c0075d5739"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "sha256": "0c80eb220e951e51967b486e0757d5469c45c955e5d5f96448c48e09cba6791b"
+        },
+        {
+          "path": "cmd/outpost/main.go",
+          "sha256": "3418b16f0c30a10105794cc7425c5f3911c64be8434832147380a5eb22630cab"
+        },
+        {
+          "path": "internal/cli/events.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/events_test.go",
+          "sha256": "aedfc9dccd84c875f673ee42912f881893962784940825f1c2ec8c3d943c2759"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "46937803921c4c1a0463e9a485a91cc8a2a02b724c346335b986f39312f418d6"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "a4e3de410f071c031b0f7bc9db0670bc87084ed536b59f7eac3c6c122bf35bc8"
+        }
+      ]
     },
     {
       "id": 6,
