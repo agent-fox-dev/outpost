@@ -148,9 +148,27 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
 		t.Fatalf("b's answer ran on %v, want a's account", turn.Data)
 	}
 
+	// A Driver's comment runs on the Driver's account.
+	s.comment(t, s.B.Key, n, "a.go", 1, "look")
+	s.waitEcho(t, n, "Review comment on a.go:1: look")
+	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "Review comment on a.go:1: look"), s.B.ID, "b", s.B.Account.ID, "api_key", false)
+
+	// A Driver's note runs, at the next session, on the owner's.
+	s.note(t, s.B.Key, n, "from b")
+	s.putToSleep(t, n)
+	s.SendMessage(t, s.A.Key, n, "wake", "")
+	s.waitEcho(t, n, "wake")
+	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), notesHeader+"\n- b: from b"), "", "", s.A.Account.ID, "api_key", false)
+
+	// A Driver with no account cannot comment.
+	s.grant(t, n, s.D.ID, "driver")
+	if r := s.Do(t, http.MethodPost, taskPath(n, "comments"), s.D.Key, map[string]any{"path": "a.go", "line": 1, "text": "x"}); r.Status != http.StatusConflict ||
+		r.ErrorMessage() != "connect an account for claude-code" {
+		t.Fatalf("a comment by a Driver with no account: status %d: %s", r.Status, r.Body)
+	}
+
 	// A Driver with no account of their own drives on a team key.
 	key := s.AddTeamKey(t, s.Admin.Key, "claude-code", "shared")
-	s.grant(t, n, s.D.ID, "driver")
 	s.SendMessage(t, s.D.Key, n, "from d", "")
 	s.waitEcho(t, n, "from d")
 	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "from d"), s.D.ID, "d", key.ID, "api_key", true)
@@ -165,19 +183,24 @@ func TestDrive_NoAccount(t *testing.T) {
 	s := newShared(t)
 	s.grant(t, s.n, s.D.ID, "driver")
 	count := func() int {
-		var c int
-		if err := s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_messages`).Scan(&c); err != nil {
+		var messages, comments int
+		if err := s.DB().SqlDB.QueryRow(`SELECT (SELECT COUNT(*) FROM outpost_messages), (SELECT COUNT(*) FROM outpost_task_comments)`).
+			Scan(&messages, &comments); err != nil {
 			t.Fatal(err)
 		}
-		return c
+		return messages*1000 + comments
 	}
 	before := count()
 	r := s.Do(t, http.MethodPost, taskPath(s.n, "messages"), s.D.Key, map[string]any{"text": "hello"})
 	if r.Status != http.StatusConflict || r.ErrorMessage() != "connect an account for claude-code" {
 		t.Fatalf("a message by a Driver with no account: status %d: %s", r.Status, r.Body)
 	}
+	r = s.Do(t, http.MethodPost, taskPath(s.n, "comments"), s.D.Key, map[string]any{"path": "a.go", "line": 1, "text": "hello"})
+	if r.Status != http.StatusConflict || r.ErrorMessage() != "connect an account for claude-code" {
+		t.Fatalf("a comment by a Driver with no account: status %d: %s", r.Status, r.Body)
+	}
 	if after := count(); after != before {
-		t.Fatalf("%d messages stored, want %d", after, before)
+		t.Fatalf("messages and comments stored: %d, want %d (messages × 1000 + comments)", after, before)
 	}
 }
 

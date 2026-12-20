@@ -109,7 +109,7 @@ func now() string { return time.Now().UTC().Format(audit.TimeLayout) }
 // sql.ErrNoRows when none is.
 func oldestQueued(ctx context.Context, db *sql.DB, taskID string) (Message, error) {
 	return scanMessage(db.QueryRowContext(ctx,
-		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY created_at, rowid LIMIT 1`,
+		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY ahead DESC, created_at, rowid LIMIT 1`,
 		taskID, MessageQueued))
 }
 
@@ -251,7 +251,7 @@ func (r *Runner) Withdraw(ctx context.Context, n int64, id, sender string) error
 // queued reads the messages queued for the task, oldest first.
 func queued(ctx context.Context, db *sql.DB, taskID string) ([]Message, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY created_at, rowid`,
+		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY ahead DESC, created_at, rowid`,
 		taskID, MessageQueued)
 	if err != nil {
 		return nil, err

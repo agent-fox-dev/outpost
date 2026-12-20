@@ -1733,6 +1733,149 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/notes:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: addTaskNote
+      summary: Leave a note for the task's next session
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this", a Watcher 403 "only a driver can do this". The note is
+        stored pending and delivered at the start of the task's next
+        session (a start, wake, retry, resume, or the agent's relaunch
+        after a server restart), never during a running one: its first
+        turn is one message by outpost, "Notes for this session; follow
+        them:" and a line "- <username>: <text>" for each pending note,
+        oldest first, ahead of the prompt and every queued message, split
+        between notes into several messages, each with the header, when
+        one would pass 100000 bytes. A note to an asleep task wakes it
+        with the reason "a note". The notes run on the owner's account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, description: 1 to 10000 characters (Unicode code points). }
+      responses:
+        "201":
+          description: The note, pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "400":
+          description: '"note must be 1 to 10000 characters"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"task is archived"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/comments:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: addTaskComment
+      summary: Comment on a line of the task's diff
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this", a Watcher 403 "only a driver can do this". The comment
+        is sent at once to the agent as the message "Review comment on
+        <path>:<line>: <text>" by its author, queued behind a running
+        turn (an asleep task is woken with the reason "a comment"), then
+        stored. A Driver's comment runs on the Driver's own account, else
+        a team key; with neither it answers 409 "connect an account for
+        <agent>" and nothing is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, line, text]
+              properties:
+                path: { type: string, minLength: 1 }
+                line: { type: integer, minimum: 1 }
+                text: { type: string, description: 1 to 10000 characters (Unicode code points). }
+      responses:
+        "201":
+          description: The comment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiffComment" }
+        "400":
+          description: '"path is required", "line must be at least 1" or "comment must be 1 to 10000 characters"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"task is archived" or "connect an account for <agent>"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/diff:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTaskDiff
+      summary: Read the branch's changes
+      description: |
+        Every role. The branch's changes against its merge base with the
+        base branch (origin's, fetched first), committed and not,
+        untracked files included, renames found. Live while the task is
+        awake (snapshot_at null); otherwise the snapshot taken when its
+        last session stopped (sleep, take-over, archive or a failed
+        start), with snapshot_at, read without starting a container. A
+        task with neither answers 409 "no diff yet".
+      responses:
+        "200":
+          description: The diff
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskDiff" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"no diff yet"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/thread:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTaskThread
+      summary: List the task's notes, comments and mentions
+      description: Every role. Oldest first.
+      responses:
+        "200":
+          description: The thread
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/ThreadEntry" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/services:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -3212,6 +3355,80 @@ components:
           type: string
           enum: [watcher, driver]
           description: The caller's role on the task, in the list of the tasks shared with them only.
+
+    UserRef:
+      type: object
+      required: [id, username]
+      properties:
+        id: { type: string }
+        username: { type: string }
+
+    Note:
+      type: object
+      required: [id, subject, author, text, state, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        subject:
+          type: object
+          required: [kind, ref]
+          properties:
+            kind: { type: string, enum: [task, item] }
+            ref:
+              description: A task's number, or an item's ref.
+              type: [integer, string]
+        author: { $ref: "#/components/schemas/UserRef" }
+        text: { type: string }
+        state: { type: string, enum: [pending, delivered] }
+        created_at: { type: string, format: date-time }
+
+    DiffComment:
+      type: object
+      required: [id, path, line, text, author, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        path: { type: string }
+        line: { type: integer, minimum: 1 }
+        text: { type: string }
+        author: { $ref: "#/components/schemas/UserRef" }
+        created_at: { type: string, format: date-time }
+
+    TaskDiff:
+      type: object
+      required: [base, merge_base, files, patch, truncated, snapshot_at]
+      properties:
+        base: { type: string, description: The base branch. }
+        merge_base: { type: string, description: The commit the branch and origin's base branch last shared. }
+        files:
+          type: array
+          description: By path; a renamed file by its new path.
+          items:
+            type: object
+            required: [path, status, additions, deletions]
+            properties:
+              path: { type: string }
+              status: { type: string, enum: [added, modified, deleted, renamed] }
+              additions: { type: integer }
+              deletions: { type: integer }
+        patch: { type: string, description: The unified diff, cut at 1 MiB. }
+        truncated: { type: boolean, description: Set when the patch was longer than 1 MiB. }
+        snapshot_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the snapshot was taken; null for a live diff.
+
+    ThreadEntry:
+      type: object
+      required: [type, id, author, text, created_at]
+      properties:
+        type: { type: string, enum: [note, comment, mention] }
+        id: { type: string }
+        author: { $ref: "#/components/schemas/UserRef" }
+        text: { type: string }
+        created_at: { type: string, format: date-time }
+        path: { type: string, description: A comment's. }
+        line: { type: integer, description: A comment's. }
+        state: { type: string, enum: [pending, delivered], description: A note's. }
+        mentioned: { $ref: "#/components/schemas/UserRef" }
 
     TaskAccess:
       type: object

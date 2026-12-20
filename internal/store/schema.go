@@ -275,6 +275,47 @@ var schema = []string{
 	PRIMARY KEY (task_number, user_id)
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_task_grants_user ON outpost_task_grants (user_id)`,
+	// outpost_notes holds the notes for a subject's next session: a task
+	// (subject_ref its number) or an item (its ref). state is pending
+	// until the note is delivered.
+	`CREATE TABLE IF NOT EXISTS outpost_notes (
+	id TEXT NOT NULL PRIMARY KEY,
+	subject_kind TEXT NOT NULL CHECK (subject_kind IN ('task', 'item')),
+	subject_ref TEXT NOT NULL,
+	author_id TEXT NOT NULL,
+	text TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('pending', 'delivered')),
+	created_at TEXT NOT NULL,
+	delivered_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_notes_subject ON outpost_notes (subject_kind, subject_ref, state, created_at)`,
+	// outpost_task_comments holds the comments on lines of tasks' diffs.
+	`CREATE TABLE IF NOT EXISTS outpost_task_comments (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	author_id TEXT NOT NULL,
+	path TEXT NOT NULL,
+	line INTEGER NOT NULL CHECK (line >= 1),
+	text TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	// outpost_task_thread orders a task's notes, comments and mentions:
+	// one row each, ref_id the note's, comment's or mention's id.
+	`CREATE TABLE IF NOT EXISTS outpost_task_thread (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_number INTEGER NOT NULL,
+	type TEXT NOT NULL CHECK (type IN ('note', 'comment', 'mention')),
+	ref_id TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_task_thread_task ON outpost_task_thread (task_number, id)`,
+	// outpost_task_diffs holds each task's diff as it was when its last
+	// session stopped: the JSON of the diff, taken at snapshot_at.
+	`CREATE TABLE IF NOT EXISTS outpost_task_diffs (
+	task_number INTEGER PRIMARY KEY,
+	diff TEXT NOT NULL,
+	snapshot_at TEXT NOT NULL
+)`,
 	`CREATE TABLE IF NOT EXISTS outpost_task_hosts (
 		task_number INTEGER NOT NULL,
 		host        TEXT NOT NULL,
@@ -460,8 +501,12 @@ var columns = []struct{ table, column, decl string }{
 	// [{name, command, port}], port 0 for none.
 	{"outpost_tasks", "services", `TEXT NOT NULL DEFAULT '[]'`},
 	// outpost_messages.source is what sent the message: message (a
-	// person's, or an answer), checkin or ci.
+	// person's), answer, comment, note, prompt, checkin or ci.
 	{"outpost_messages", "source", `TEXT NOT NULL DEFAULT 'message'`},
+	// outpost_messages.ahead puts a message ahead of the queue: 2 for the
+	// notes of a session, 1 for a prompt delivered after them, 0 for the
+	// rest, which go oldest first.
+	{"outpost_messages", "ahead", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

@@ -189,9 +189,14 @@ func taskRoutes(n int64, other string) []route {
 		{http.MethodGet, p("/services"), nil, tasks.RoleWatcher},
 		{http.MethodGet, p("/access"), nil, tasks.RoleWatcher},
 		{http.MethodGet, p("/checkins"), nil, tasks.RoleWatcher},
+		{http.MethodGet, p("/diff"), nil, tasks.RoleWatcher},
+		{http.MethodGet, p("/thread"), nil, tasks.RoleWatcher},
 		{http.MethodPost, p("/previews"), map[string]any{"port": 3000}, tasks.RoleWatcher},
 		{http.MethodPost, p("/messages"), map[string]any{"text": "say 1"}, tasks.RoleDriver},
 		{http.MethodDelete, p("/messages/" + uuid.NewString()), nil, tasks.RoleDriver},
+		{http.MethodPost, p("/notes"), map[string]any{"text": "a note"}, tasks.RoleDriver},
+		{http.MethodPost, p("/comments"), map[string]any{"path": "a.go", "line": 1, "text": "a comment"}, tasks.RoleDriver},
+		{http.MethodPost, p("/stop"), nil, tasks.RoleDriver},
 		{http.MethodPost, p("/terminal"), nil, tasks.RoleDriver},
 		{http.MethodPost, p("/setup"), nil, tasks.RoleDriver},
 		{http.MethodPost, p("/checkins"), map[string]any{}, tasks.RoleDriver},
@@ -280,6 +285,9 @@ func TestRoutes_ByRole(t *testing.T) {
 		{http.MethodPut, taskPath(s.n, "access"), map[string]any{"general": "team_drive"}, tasks.RoleOwner},
 		{http.MethodPut, taskPath(s.n, "grants/"+s.C.ID), map[string]any{"role": "driver"}, tasks.RoleOwner},
 		{http.MethodDelete, taskPath(s.n, "grants/"+s.B.ID), nil, tasks.RoleOwner},
+		{http.MethodPost, taskPath(s.n, "stop"), nil, tasks.RoleDriver},
+		{http.MethodPost, taskPath(s.n, "notes"), map[string]any{"text": "from the session"}, tasks.RoleDriver},
+		{http.MethodPost, taskPath(s.n, "comments"), map[string]any{"path": "a.go", "line": 1, "text": "x"}, tasks.RoleDriver},
 	} {
 		if r := s.Do(t, rt.method, rt.path, tok, rt.body); r.Status != http.StatusForbidden || r.ErrorMessage() != "a session cannot do this" {
 			t.Fatalf("%s %s with the session token: status %d: %s", rt.method, rt.path, r.Status, r.Body)

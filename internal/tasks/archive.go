@@ -115,6 +115,7 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 	}
 	r.mu.Unlock()
 	if t, err = loadTask(ctx, r.db, n); err == nil && t.containerID != "" {
+		r.snapshotDiff(ctx, t)
 		rctx, cancel := context.WithTimeout(ctx, stopTimeout)
 		if err := r.engine().Remove(rctx, t.containerID); err != nil {
 			r.log.Warn("removing the container of an archived task", "task", n, "error", err)
@@ -129,7 +130,7 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 // first.
 func queuedIn(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY created_at, rowid`, taskID, MessageQueued)
+		`SELECT id FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY ahead DESC, created_at, rowid`, taskID, MessageQueued)
 	if err != nil {
 		return nil, err
 	}

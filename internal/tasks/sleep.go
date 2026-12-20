@@ -147,6 +147,7 @@ func (r *Runner) sleep(ctx context.Context, n int64, now time.Time) (bool, error
 	}
 	r.ended(ctx, n, EndSession)
 	r.stopAgent(n)
+	r.snapshotDiff(ctx, t)
 	if t.containerID != "" {
 		rctx, cancel := context.WithTimeout(ctx, stopTimeout)
 		err := r.engine().Remove(rctx, t.containerID)

@@ -203,6 +203,10 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.PUT("/:n/grants/:user", h.drive(noSession(h.putGrant)))
 	g.DELETE("/:n/grants/:user", h.drive(noSession(h.deleteGrant)))
 	g.POST("/:n/stop", h.drive(noSession(h.stop)))
+	g.POST("/:n/notes", h.drive(noSession(h.postNote)))
+	g.POST("/:n/comments", h.drive(noSession(h.postComment)))
+	g.GET("/:n/diff", h.read(h.getDiff))
+	g.GET("/:n/thread", h.read(h.thread))
 }
 
 // read wraps a reading handler with the scope check tasks:read.

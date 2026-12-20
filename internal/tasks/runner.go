@@ -122,6 +122,9 @@ type session struct {
 	// interrupted is set by Recover for a task whose turn a stopped server
 	// interrupted; the next start ends that turn with MsgRestarted.
 	interrupted bool
+	// begun is set once this runner started the session, or relaunched
+	// its agent after a restart: the session's notes were delivered.
+	begun bool
 }
 
 // agentRun is an agent run the runner follows.
@@ -373,7 +376,7 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	r.mu.Lock()
 	s := r.session(t.number)
 	interrupted := s.interrupted
-	s.interrupted = false
+	s.interrupted, s.begun = false, true
 	r.mu.Unlock()
 	eng := r.engine()
 	name := ContainerName(t.number)
@@ -402,6 +405,11 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		// A start the runner's shutdown ended leaves the container; any
 		// other failure removes it.
 		if err != nil && !r.isClosed() {
+			// The failed session's diff is kept, when its repository
+			// has one.
+			if t.promptSent {
+				r.snapshotDiff(context.WithoutCancel(ctx), t)
+			}
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 			defer cancel()
 			if rerr := eng.Remove(rctx, id); rerr != nil {
@@ -440,6 +448,14 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		return err
 	}
 	if err := r.startGuard(ctx, t, id); err != nil {
+		return err
+	}
+	// The session's notes are its first turn, ahead of the prompt and of
+	// every queued message.
+	unlock := r.lock(t.number)
+	_, err = r.sessionNotes(ctx, t)
+	unlock()
+	if err != nil {
 		return err
 	}
 	if t.promptSent {
@@ -905,6 +921,13 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	}
 	if t.state != from || t.archivedAt.Valid {
 		return nil
+	}
+	// The agent of an idle task is relaunched after a restart at its next
+	// message: a session start, whose notes go first.
+	if r.currentRun(n) == nil && r.relaunching(n) {
+		if _, err := r.queueNotes(ctx, t); err != nil {
+			return err
+		}
 	}
 	idle := func() error {
 		_, err := r.moveState(ctx, n, StateIdle, "", from)
