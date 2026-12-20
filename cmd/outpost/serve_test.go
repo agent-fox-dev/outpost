@@ -545,6 +545,25 @@ func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
 	}
 }
 
+func TestServe_StoredProxyCANeedsTheSecretKey(t *testing.T) {
+	d := newInstallDirs(t)
+	first := startServe(t, d, []string{"--admin-email", "admin@example.com"})
+	first.stop(t)
+	// The first start stored the egress proxy's CA, sealed: no other
+	// sealed value exists.
+	path := filepath.Join(d.config, "secret.key")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runServe(t, d, nil)
+	if code != 1 || !strings.Contains(stderr, "secret key missing: ") {
+		t.Fatalf("exit code %d, want 1 and \"secret key missing: \"\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if fileExists(path) {
+		t.Fatal("the refused start wrote a new secret key")
+	}
+}
+
 func TestServe_FirstStartWithoutAdminEmailExits(t *testing.T) {
 	d := newInstallDirs(t)
 	code, stdout, stderr := runServe(t, d, []string{"--team-name", "early"})

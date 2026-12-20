@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/guard"
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/mentions"
@@ -170,6 +171,7 @@ type Server struct {
 
 	reviewTimeout time.Duration
 	egress        *guard.Egress
+	ca            *intercept.CA
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -233,6 +235,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	// The secret key is loaded before anything listens: a start whose key
 	// cannot open the values already sealed serves nothing.
 	v, err := loadVault(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	// The egress proxy's CA, made on the first start and kept after.
+	ca, err := intercept.LoadCA(ctx, db.SqlDB, v)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +353,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
-		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress,
+		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
 	}, nil
 }
 
@@ -474,7 +481,8 @@ func loadVault(ctx context.Context, db *apikit.DB) (*vault.Vault, error) {
 	if err := db.SqlDB.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)
 		      + (SELECT COUNT(*) FROM outpost_workspaces WHERE length(credential) > 0)
-		      + (SELECT COUNT(*) FROM outpost_notify_settings WHERE length(webhook_secret) > 0)`,
+		      + (SELECT COUNT(*) FROM outpost_notify_settings WHERE length(webhook_secret) > 0)
+		      + (SELECT COUNT(*) FROM outpost_proxy_ca)`,
 	).Scan(&sealed); err != nil {
 		return nil, fmt.Errorf("counting the sealed values: %w", err)
 	}
@@ -610,6 +618,9 @@ func (s *Server) ReviewTimeout() time.Duration { return s.reviewTimeout }
 // EgressAddr is the address the egress proxy is bound to; ” when it
 // could not be bound.
 func (s *Server) EgressAddr() string { return s.egress.Addr() }
+
+// ProxyCA is the egress proxy's CA certificate, in PEM.
+func (s *Server) ProxyCA() []byte { return s.ca.CertPEM() }
 
 // EventKeepalive is how often an idle event stream sends a comment line.
 func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }

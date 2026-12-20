@@ -366,6 +366,9 @@ func (s *Server) DB() *apikit.DB { return s.srv.DB() }
 // directory.
 func (s *Server) Vault() *vault.Vault { return s.srv.Vault() }
 
+// ProxyCA is the egress proxy's CA certificate, in PEM.
+func (s *Server) ProxyCA() []byte { return s.srv.ProxyCA() }
+
 // Response is one answer of the server.
 type Response struct {
 	Status int

@@ -3,7 +3,7 @@
   "spec_id": "20",
   "spec_name": "credential_proxy",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T22:16:07Z",
   "activation": {
     "profile": "full",
     "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
@@ -15,7 +15,261 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "changed_after_red": "gofmt realigned the fields of one table struct; no test changed",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestInterceptor_BoundHosts",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/intercept_test.go",
+              "red": "6d992b8a4ba82e53352f9c85ac7fff9fec2e8c9c98d5217a92f9bf4f764996cf",
+              "green": "0684b60dc6133300098da5523272ab0abf5e8e60d0b1a98bb3ce9008cdbc0f43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "changed_after_red": "gofmt realigned the fields of one table struct; no test changed",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestInterceptor_UpstreamFails",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/intercept_test.go",
+              "red": "6d992b8a4ba82e53352f9c85ac7fff9fec2e8c9c98d5217a92f9bf4f764996cf",
+              "green": "0684b60dc6133300098da5523272ab0abf5e8e60d0b1a98bb3ce9008cdbc0f43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestCA_CreatedOnceAndSealed",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/ca_test.go",
+              "red": "02b75abe5c023ef97c8746b5b7b789a039aae6b607d5b9ac9038465bf94b54eb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestServe_StoredProxyCANeedsTheSecretKey",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "a20d77dd2ea61ddd63b7d20ea932d7c9d986114db0ddf60b8e0d6da145229257"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "gofmt realigned the fields of one table struct; no test changed",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestInterceptor_Substitutes",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/intercept_test.go",
+              "red": "6d992b8a4ba82e53352f9c85ac7fff9fec2e8c9c98d5217a92f9bf4f764996cf",
+              "green": "0684b60dc6133300098da5523272ab0abf5e8e60d0b1a98bb3ce9008cdbc0f43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "gofmt realigned the fields of one table struct; no test changed",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestInterceptor_LeavesOtherPlaces",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/intercept_test.go",
+              "red": "6d992b8a4ba82e53352f9c85ac7fff9fec2e8c9c98d5217a92f9bf4f764996cf",
+              "green": "0684b60dc6133300098da5523272ab0abf5e8e60d0b1a98bb3ce9008cdbc0f43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "gofmt realigned the fields of one table struct; no test changed",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestInterceptor_Refuses",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/intercept_test.go",
+              "red": "6d992b8a4ba82e53352f9c85ac7fff9fec2e8c9c98d5217a92f9bf4f764996cf",
+              "green": "0684b60dc6133300098da5523272ab0abf5e8e60d0b1a98bb3ce9008cdbc0f43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/intercept:TestSubstitute_BasicPassword",
+              "failed": {
+                "at": "2026-12-20T22:12:14Z",
+                "tree": "3ad64fabfd358e22adf8995b1065daa1896401ff",
+                "commit": "6b8c030d5046c0d8892c3eb75dba71b5adde2d85",
+                "patch": "01035d27857cf5b432919fd7be0d989cf7833e3370354b4302e982f0028882e7"
+              },
+              "passed": {
+                "at": "2026-12-20T22:16:05Z",
+                "tree": "d452663045ab104dbdd02a52647a69b936997ddf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/intercept/substitute_test.go",
+              "red": "c6ee4729fe941b5b6cb398d03fee1a1124aac0d6cd528ba3b9b74d373d51e311"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "a20d77dd2ea61ddd63b7d20ea932d7c9d986114db0ddf60b8e0d6da145229257"
+        },
+        {
+          "path": "internal/intercept/bindings.go",
+          "absent": true
+        },
+        {
+          "path": "internal/intercept/ca.go",
+          "absent": true
+        },
+        {
+          "path": "internal/intercept/ca_test.go",
+          "sha256": "02b75abe5c023ef97c8746b5b7b789a039aae6b607d5b9ac9038465bf94b54eb"
+        },
+        {
+          "path": "internal/intercept/intercept.go",
+          "absent": true
+        },
+        {
+          "path": "internal/intercept/intercept_test.go",
+          "sha256": "6d992b8a4ba82e53352f9c85ac7fff9fec2e8c9c98d5217a92f9bf4f764996cf"
+        },
+        {
+          "path": "internal/intercept/intercepttest/intercepttest.go",
+          "sha256": "d420daf760ee9901c643d7fa9e0408e8710dc4eede8413d455e32e9fef718890"
+        },
+        {
+          "path": "internal/intercept/substitute.go",
+          "absent": true
+        },
+        {
+          "path": "internal/intercept/substitute_test.go",
+          "sha256": "c6ee4729fe941b5b6cb398d03fee1a1124aac0d6cd528ba3b9b74d373d51e311"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "faafaadfffb8bc912e079adb7c4c8aeb87a163532aad88ee0864963e4f61af5f"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "5851edd9223547636450cc5e5722f14511769eed0cf3596d3ecafd7a65848a20"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "e990810cbc0beddb32532336ba95a2a4bf2650d810534f776a436daa1bdc8ec3"
+        }
+      ]
     },
     {
       "id": 2,
