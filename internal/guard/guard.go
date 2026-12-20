@@ -1,0 +1,330 @@
+package guard
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v4"
+
+	"github.com/agent-fox-dev/outpost/internal/sessions"
+	"github.com/agent-fox-dev/outpost/internal/team"
+)
+
+// The guard routes' messages.
+const (
+	MsgOnlySession    = "only a session may ask the guard"
+	MsgNoToolName     = "tool_name is required"
+	MsgActionNotFound = "guarded action not found"
+	MsgBadWait        = "wait must be 0 to 60"
+)
+
+// The states of a guarded action.
+const (
+	StateHeld    = "held"
+	StateAsked   = "asked"
+	StateAllowed = "allowed"
+	StateRefused = "refused"
+)
+
+// Who allowed an action at once.
+const (
+	ByMode  = "mode"
+	ByRules = "rules"
+)
+
+// PrePushTool is the tool name of the pre-push hook's call.
+const PrePushTool = "git-pre-push"
+
+// timeLayout is how the actions' times are written.
+const timeLayout = "2006-01-02T15:04:05.000Z"
+
+// maxWait is the longest a poll waits.
+const maxWait = 60 * time.Second
+
+// pollEvery is how often a waiting poll reads its action again.
+const pollEvery = 50 * time.Millisecond
+
+// defaultHosts are allowed to every task: the agents' own APIs.
+var defaultHosts = []string{"api.anthropic.com", "api.openai.com"}
+
+// Execer reads and writes with a *sql.DB or a *sql.Tx.
+type Execer interface {
+	Querier
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// ErrNotUndecided is Decide's error for an action that does not exist or
+// was decided already.
+var ErrNotUndecided = errors.New("no undecided guarded action")
+
+// Decide decides the undecided action id: allowed or refused, by the
+// mode, the rules, the reviewer or a member's username, for the reason
+// given. It is the one function that decides an action.
+func Decide(ctx context.Context, q Execer, id string, allow bool, by, reason string) error {
+	state := StateRefused
+	if allow {
+		state = StateAllowed
+	}
+	res, err := q.ExecContext(ctx, `UPDATE outpost_guard_actions SET state = ?, by = ?, reason = ?, decided_at = ?
+		WHERE id = ? AND state IN ('held', 'asked')`, state, by, reason, time.Now().UTC().Format(timeLayout), id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return fmt.Errorf("%w: %s", ErrNotUndecided, id)
+	}
+	return nil
+}
+
+// Verdict is the guard routes' answer about an action.
+type Verdict struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	State  string `json:"state"`
+	By     string `json:"by"`
+	Reason string `json:"reason"`
+}
+
+// Handlers serves the guard's routes.
+type Handlers struct {
+	DB *sql.DB
+	// SessionURL is the URL sessions reach the server at, whose host
+	// every task may reach.
+	SessionURL func() string
+	// Now is the time actions are stamped with; nil is time.Now.
+	Now func() time.Time
+}
+
+func (h *Handlers) now() time.Time {
+	if h.Now != nil {
+		return h.Now()
+	}
+	return time.Now()
+}
+
+// Register mounts POST /tasks/:n/guard and GET /tasks/:n/guard/:id.
+func (h *Handlers) Register(api *echo.Group) {
+	api.POST("/tasks/:n/guard", h.ask)
+	api.GET("/tasks/:n/guard/:id", h.poll)
+}
+
+// sessionTask is the task of the session token that called, else 403.
+func sessionTask(c echo.Context) (int64, error) {
+	n, ok := sessions.TaskOf(c)
+	if !ok {
+		return 0, echo.NewHTTPError(http.StatusForbidden, MsgOnlySession)
+	}
+	return n, nil
+}
+
+// ask serves POST /tasks/:n/guard: the hook's tool call is classified and
+// allowed at once in a full turn or when it is not risky; a pre-push
+// check is allowed at once when the turn's allowed git push covers it;
+// any other risky call is held, a network call reusing the undecided
+// action of its host.
+func (h *Handlers) ask(c echo.Context) error {
+	n, err := sessionTask(c)
+	if err != nil {
+		return err
+	}
+	fields, err := team.ReadObject(c)
+	if err != nil {
+		return err
+	}
+	var call Call
+	if raw, ok := fields["tool_name"]; !ok || json.Unmarshal(raw, &call.ToolName) != nil || call.ToolName == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, MsgNoToolName)
+	}
+	call.ToolInput = fields["tool_input"]
+	ctx := c.Request().Context()
+	cctx, err := h.context(ctx, n)
+	if err != nil {
+		return err
+	}
+	action := Classify(call, cctx)
+	turn, mode, err := TurnOf(ctx, h.DB, n)
+	if err != nil {
+		return err
+	}
+	if mode == "" {
+		if err := h.DB.QueryRowContext(ctx, `SELECT mode FROM outpost_tasks WHERE number = ?`, n).Scan(&mode); err != nil {
+			return err
+		}
+	}
+	switch {
+	case mode == "full":
+		return c.JSON(http.StatusCreated, Verdict{ID: uuid.NewString(), Kind: action.Kind, State: StateAllowed, By: ByMode})
+	case action.Kind == KindNone:
+		return c.JSON(http.StatusCreated, Verdict{ID: uuid.NewString(), Kind: KindNone, State: StateAllowed, By: ByRules})
+	}
+	v, err := h.hold(ctx, n, turn, call, action)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusCreated, v)
+}
+
+// hold stores the risky action, or answers the one it is covered by.
+func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Action) (Verdict, error) {
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Verdict{}, err
+	}
+	defer tx.Rollback()
+	if call.ToolName == PrePushTool && action.Kind == KindPush {
+		// The pre-push check of a git push the turn allowed consumes it.
+		var id, by string
+		err := tx.QueryRowContext(ctx, `SELECT id, by FROM outpost_guard_actions
+			WHERE task_number = ? AND turn = ? AND kind = 'push' AND git_push = 1 AND consumed = 0 AND state = 'allowed'
+			ORDER BY created_at, rowid LIMIT 1`, n, turn).Scan(&id, &by)
+		switch {
+		case err == nil:
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_guard_actions SET consumed = 1 WHERE id = ?`, id); err != nil {
+				return Verdict{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return Verdict{}, err
+			}
+			return Verdict{ID: id, Kind: KindPush, State: StateAllowed, By: by}, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return Verdict{}, err
+		}
+	}
+	if action.Kind == KindNetwork {
+		var v Verdict
+		err := tx.QueryRowContext(ctx, `SELECT id, kind, state, by, reason FROM outpost_guard_actions
+			WHERE task_number = ? AND kind = 'network' AND host = ? AND state IN ('held', 'asked')
+			ORDER BY created_at, rowid LIMIT 1`, n, action.Host).Scan(&v.ID, &v.Kind, &v.State, &v.By, &v.Reason)
+		switch {
+		case err == nil:
+			return v, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return Verdict{}, err
+		}
+	}
+	raw, err := json.Marshal(call)
+	if err != nil {
+		return Verdict{}, err
+	}
+	v := Verdict{ID: uuid.NewString(), Kind: action.Kind, State: StateHeld}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO outpost_guard_actions
+		(id, task_number, turn, kind, git_push, summary, host, call, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.ID, n, turn, action.Kind, action.GitPush, action.Summary, action.Host, string(raw), StateHeld,
+		h.now().UTC().Format(timeLayout)); err != nil {
+		return Verdict{}, err
+	}
+	return v, tx.Commit()
+}
+
+// waitParam is a decimal number of seconds.
+var waitParam = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// poll serves GET /tasks/:n/guard/:id?wait=<seconds>: the action's state,
+// once it is decided or after wait seconds of real time.
+func (h *Handlers) poll(c echo.Context) error {
+	n, err := sessionTask(c)
+	if err != nil {
+		return err
+	}
+	var wait time.Duration
+	if c.QueryParams().Has("wait") {
+		raw := c.QueryParam("wait")
+		secs, err := strconv.ParseFloat(raw, 64)
+		if !waitParam.MatchString(raw) || err != nil || secs > maxWait.Seconds() {
+			return echo.NewHTTPError(http.StatusBadRequest, MsgBadWait)
+		}
+		wait = time.Duration(secs * float64(time.Second))
+	}
+	ctx := c.Request().Context()
+	deadline := time.Now().Add(wait)
+	for {
+		v, err := read(ctx, h.DB, n, c.Param("id"))
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusNotFound, MsgActionNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		left := time.Until(deadline)
+		if v.State == StateAllowed || v.State == StateRefused || left <= 0 {
+			return c.JSON(http.StatusOK, v)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(left, pollEvery)):
+		}
+	}
+}
+
+// read reads task n's action id.
+func read(ctx context.Context, q Querier, n int64, id string) (Verdict, error) {
+	var v Verdict
+	err := q.QueryRowContext(ctx, `SELECT id, kind, state, by, reason FROM outpost_guard_actions WHERE id = ? AND task_number = ?`,
+		id, n).Scan(&v.ID, &v.Kind, &v.State, &v.By, &v.Reason)
+	return v, err
+}
+
+// context is what task n's calls are classified against: its branch, the
+// repository, and the hosts it may reach: the defaults, the hub's, the
+// session URL's, its workspace's and its own.
+func (h *Handlers) context(ctx context.Context, n int64) (Context, error) {
+	var branch, repo, hub, hubURL, hostsJSON string
+	err := h.DB.QueryRowContext(ctx, `SELECT t.branch, w.repo, w.hub, w.hub_url, w.allowed_hosts
+		FROM outpost_tasks t JOIN outpost_workspaces w ON w.id = t.workspace_id WHERE t.number = ?`, n).
+		Scan(&branch, &repo, &hub, &hubURL, &hostsJSON)
+	if err != nil {
+		return Context{}, err
+	}
+	allowed := append([]string(nil), defaultHosts...)
+	allowed = append(allowed, cloneHost(repo))
+	if hub == "parley" || hub == "github" {
+		allowed = append(allowed, hostOf(hubURL))
+	}
+	if h.SessionURL != nil {
+		if u, err := url.Parse(h.SessionURL()); err == nil && u.Hostname() != "" {
+			allowed = append(allowed, strings.ToLower(u.Hostname()))
+		}
+	}
+	var hosts []string
+	if err := json.Unmarshal([]byte(hostsJSON), &hosts); err != nil {
+		return Context{}, fmt.Errorf("reading the allowed hosts of task %d's workspace: %w", n, err)
+	}
+	allowed = append(allowed, hosts...)
+	rows, err := h.DB.QueryContext(ctx, `SELECT host FROM outpost_task_hosts WHERE task_number = ?`, n)
+	if err != nil {
+		return Context{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return Context{}, err
+		}
+		allowed = append(allowed, host)
+	}
+	if err := rows.Err(); err != nil {
+		return Context{}, err
+	}
+	return Context{Branch: branch, Repo: RepoDir, Allowed: allowed}, nil
+}
+
+// cloneHost is the host of a clone URL or scp-like address.
+func cloneHost(repo string) string {
+	if h, ok := copyHost(repo); ok {
+		return h
+	}
+	return hostOf(repo)
+}

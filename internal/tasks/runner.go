@@ -100,8 +100,10 @@ type Runner struct {
 	// services are the services started in each task's container.
 	services map[int64]*serviceSet
 	// turns are the messages whose turn each task's agent is taking.
-	turns    map[int64]Message
-	shutdown sync.Once
+	turns map[int64]Message
+	// onSessionStart is the hook of a claude-code session's start.
+	onSessionStart func(ctx context.Context, s SessionStart) (agent.Guard, error)
+	shutdown       sync.Once
 }
 
 // session is what the runner holds of a task's session: the start running
@@ -113,6 +115,8 @@ type session struct {
 	done  chan struct{}
 	run   *agentRun
 	given map[string]string
+	// guard is what the session start hook answered for the session.
+	guard agent.Guard
 	// interrupted is set by Recover for a task whose turn a stopped server
 	// interrupted; the next start ends that turn with MsgRestarted.
 	interrupted bool
@@ -429,6 +433,9 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	if err := r.resumeWork(ctx, t, id, given); err != nil {
 		return err
 	}
+	if err := r.startGuard(ctx, t, id); err != nil {
+		return err
+	}
 	if t.promptSent {
 		// The conversation goes on with the oldest queued message, or the
 		// next one sent; a turn a stopped server interrupted ends first.
@@ -720,7 +727,7 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	}
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
 		Agent: t.agent, Model: t.model, SessionID: sessionID, MCP: mcp,
-		Credential: string(credential), CredentialKind: account.Kind, Env: given,
+		Credential: string(credential), CredentialKind: account.Kind, Env: given, Guard: r.guardOf(t.number),
 		Logger: r.log.With("task", t.number),
 		OnSession: func(sid string) {
 			err := r.exec(context.Background(), `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, sid, t.id)

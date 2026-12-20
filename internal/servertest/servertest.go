@@ -16,8 +16,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -219,6 +221,7 @@ userinfo_url = %q
 		Pre:             pre,
 		AuditPruneEvery: cfg.auditPruneEvery,
 		Engine:          eng,
+		GuardBinary:     stubGuard(t),
 	}
 	for _, fn := range cfg.options {
 		fn(&serverOpts)
@@ -630,4 +633,63 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
 			return h(c)
 		}
 	}
+}
+
+// stubGuardScript stands in for the guard in a test server that does not
+// run the real one: it allows every tool call and every push.
+const stubGuardScript = `#!/bin/sh
+# The test servers' stand-in for outpost guard: it allows everything.
+[ "$2" = pre-push ] && exit 0
+cat > /dev/null
+echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"allowed by the test guard"}}'
+`
+
+// stubGuard writes the stand-in guard for the test and answers its path:
+// copying a server's own test binary into every session would be slow,
+// and it is no guard.
+func stubGuard(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "outpost")
+	if err := os.WriteFile(path, []byte(stubGuardScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+var outpostBinary struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+// OutpostBinary builds cmd/outpost with the tag e2e_local once per test
+// binary and answers its path, for a server whose sessions run the real
+// guard.
+func OutpostBinary(t testing.TB) string {
+	t.Helper()
+	outpostBinary.once.Do(func() {
+		dir, err := os.MkdirTemp("", "outpost-binary-")
+		if err != nil {
+			outpostBinary.err = err
+			return
+		}
+		path := filepath.Join(dir, "outpost")
+		cmd := exec.Command("go", "build", "-tags", "e2e_local", "-o", path, "./cmd/outpost")
+		cmd.Dir = moduleRoot()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			outpostBinary.err = fmt.Errorf("building cmd/outpost: %v\n%s", err, out)
+			return
+		}
+		outpostBinary.path = path
+	})
+	if outpostBinary.err != nil {
+		t.Fatal(outpostBinary.err)
+	}
+	return outpostBinary.path
+}
+
+// moduleRoot is the directory of the module this file is in.
+func moduleRoot() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..")
 }

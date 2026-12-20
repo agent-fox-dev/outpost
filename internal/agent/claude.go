@@ -37,7 +37,8 @@ func claudeCredential(s Session) (map[string]string, error) {
 // Start runs `claude -p --input-format stream-json --output-format
 // stream-json --verbose --permission-mode bypassPermissions --model <model>`
 // with --session-id <a new uuid>, or --resume <s.SessionID>, and, when
-// the session has an MCP server, --mcp-config naming it.
+// the session has an MCP server, --mcp-config naming it, and the
+// guard's arguments.
 func (claudeDriver) Start(ctx context.Context, eng engine.Engine, containerID string, s Session) (Run, error) {
 	cred, err := claudeCredential(s)
 	if err != nil {
@@ -54,6 +55,7 @@ func (claudeDriver) Start(ctx context.Context, eng engine.Engine, containerID st
 	if s.MCP.URL != "" {
 		cmd = append(cmd, "--mcp-config", ClaudeMCPConfig(s.MCP))
 	}
+	cmd = append(cmd, s.Guard.Args...)
 	cmd = append(cmd, sessionArgs...)
 	proc, err := eng.Exec(ctx, containerID, engine.ExecSpec{Cmd: cmd, Env: env(s, cred), Workdir: Workdir, User: User})
 	if err != nil {

@@ -31,7 +31,8 @@ import (
 // host's sh, in place of the image. Each volume is a temporary directory,
 // and every occurrence of a mount path (such as /workspace) in Cmd's
 // arguments, in Workdir and in Env's values is rewritten to its volume's
-// directory. It records every Run for assertions, kills a run's process
+// directory: an occurrence that begins a path, so not the /outpost of
+// .outpost/bin/outpost. It records every Run for assertions, kills a run's process
 // group at its Timeout, can be told that an image lacks git, and can be set
 // unreachable. It is safe for concurrent use.
 //
@@ -51,9 +52,12 @@ type Local struct {
 	runs       []Run
 	running    int
 
-	pathDirs   []string
-	failPull   string
-	failStart  string
+	pathDirs  []string
+	failPull  string
+	failStart string
+	// failExec maps a part of a command line to the error of an exec
+	// whose command line holds it.
+	failExec   map[string]string
 	removeHold *removeHold // holds the next Remove, see HoldRemove
 	containers []*container
 	execs      []ExecRecord
@@ -394,19 +398,44 @@ func (l *Local) run(ctx context.Context, spec engine.RunSpec, mounts map[string]
 
 // rewriter returns a function that replaces every occurrence of a mount
 // path with its directory, the longest path first, so that /workspace/sub
-// mounted beside /workspace keeps its own directory.
+// mounted beside /workspace keeps its own directory. An occurrence counts
+// only where a path begins: at the start, or after a character that
+// cannot be part of a path, and followed by the end, a slash or such a
+// character.
 func rewriter(mounts map[string]string) func(string) string {
 	paths := slices.Collect(maps.Keys(mounts))
 	sort.Slice(paths, func(i, j int) bool { return len(paths[i]) > len(paths[j]) })
-	pairs := make([]string, 0, 2*len(paths))
-	for _, p := range paths {
-		pairs = append(pairs, p, mounts[p])
-	}
-	if len(pairs) == 0 {
+	if len(paths) == 0 {
 		return func(s string) string { return s }
 	}
-	r := strings.NewReplacer(pairs...)
-	return r.Replace
+	return func(s string) string {
+		var b strings.Builder
+		for i := 0; i < len(s); {
+			matched := false
+			if i == 0 || !pathByte(s[i-1]) {
+				for _, p := range paths {
+					end := i + len(p)
+					if strings.HasPrefix(s[i:], p) && (end == len(s) || s[end] == '/' || !pathByte(s[end])) {
+						b.WriteString(mounts[p])
+						i, matched = end, true
+						break
+					}
+				}
+			}
+			if !matched {
+				b.WriteByte(s[i])
+				i++
+			}
+		}
+		return b.String()
+	}
+}
+
+// pathByte reports whether c can be part of a path's component or its
+// separator.
+func pathByte(c byte) bool {
+	return c == '/' || c == '.' || c == '_' || c == '-' || c == '~' ||
+		'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
 // PathDirs adds directories to the front of every later exec's PATH, in
@@ -433,6 +462,17 @@ func (l *Local) FailStart(msg string) {
 	l.failStart = msg
 }
 
+// FailExec makes every later exec whose command line, its words joined
+// by spaces, contains match fail with msg, until Clear.
+func (l *Local) FailExec(match, msg string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failExec == nil {
+		l.failExec = map[string]string{}
+	}
+	l.failExec[match] = msg
+}
+
 // removeHold is a Remove held by HoldRemove.
 type removeHold struct {
 	started chan struct{}
@@ -454,7 +494,7 @@ func (l *Local) HoldRemove() (started <-chan struct{}, release func()) {
 func (l *Local) Clear() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.failPull, l.failStart = "", ""
+	l.failPull, l.failStart, l.failExec = "", "", nil
 }
 
 // Containers returns a copy of every container started so far, in order,
@@ -629,6 +669,13 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
 	if c == nil || !c.rec.Running {
 		l.mu.Unlock()
 		return nil, fmt.Errorf("no running container %s", id)
+	}
+	line := strings.Join(spec.Cmd, " ")
+	for match, msg := range l.failExec {
+		if strings.Contains(line, match) {
+			l.mu.Unlock()
+			return nil, errors.New(msg)
+		}
 	}
 	noGit := l.noGit[c.rec.Image]
 	pathDirs := slices.Clone(l.pathDirs)

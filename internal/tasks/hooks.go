@@ -4,6 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"sync"
+
+	"github.com/agent-fox-dev/outpost/internal/accounts"
+	"github.com/agent-fox-dev/outpost/internal/agent"
+	"github.com/agent-fox-dev/outpost/internal/engine"
 )
 
 // Querier reads the database, in a transaction or not.
@@ -59,4 +63,60 @@ func statusOf(ctx context.Context, q Querier, n int64, state, viewerID string) s
 		return ""
 	}
 	return fn(ctx, q, n, state, viewerID)
+}
+
+// SessionStart is what a session start hook is given: the task, its
+// agent, the container its session runs in and the URL it reaches the
+// server at.
+type SessionStart struct {
+	Number      int64
+	Agent       string
+	ContainerID string
+	Engine      engine.Engine
+	SessionURL  string
+}
+
+// OnSessionStart registers fn to run when a claude-code session of the
+// runner's tasks starts, after .agents/setup and .agents/resume and
+// before the agent: what it answers goes to the agent, and an error fails
+// the start with "guard: <error>". It is the runner's, not the package's,
+// so that each server's runner keeps its own.
+func (r *Runner) OnSessionStart(fn func(ctx context.Context, s SessionStart) (agent.Guard, error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onSessionStart = fn
+}
+
+// startGuard runs the session start hook for task t's session in the
+// container id, and keeps what it answers for the agent's runs.
+func (r *Runner) startGuard(ctx context.Context, t *task, id string) error {
+	r.mu.Lock()
+	fn := r.onSessionStart
+	r.mu.Unlock()
+	var g agent.Guard
+	if fn != nil && t.agent == accounts.AgentClaudeCode {
+		url := ""
+		if r.sessionURL != nil {
+			url = r.sessionURL()
+		}
+		var err error
+		g, err = fn(ctx, SessionStart{Number: t.number, Agent: t.agent, ContainerID: id, Engine: r.engine(), SessionURL: url})
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			return failed("guard: %s", err.Error())
+		}
+	}
+	r.mu.Lock()
+	r.session(t.number).guard = g
+	r.mu.Unlock()
+	return nil
+}
+
+// guardOf is what the session start hook answered for task n's session.
+func (r *Runner) guardOf(n int64) agent.Guard {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.session(n).guard
 }

@@ -1,0 +1,779 @@
+diff --git a/internal/engine/enginetest/local.go b/internal/engine/enginetest/local.go
+index 9c7b44f..6f6a107 100644
+--- a/internal/engine/enginetest/local.go
++++ b/internal/engine/enginetest/local.go
+@@ -54,6 +54,9 @@ type Local struct {
+ 	pathDirs   []string
+ 	failPull   string
+ 	failStart  string
++	// failExec maps a part of a command line to the error of an exec
++	// whose command line holds it.
++	failExec map[string]string
+ 	removeHold *removeHold // holds the next Remove, see HoldRemove
+ 	containers []*container
+ 	execs      []ExecRecord
+@@ -433,6 +436,17 @@ func (l *Local) FailStart(msg string) {
+ 	l.failStart = msg
+ }
+ 
++// FailExec makes every later exec whose command line, its words joined
++// by spaces, contains match fail with msg, until Clear.
++func (l *Local) FailExec(match, msg string) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.failExec == nil {
++		l.failExec = map[string]string{}
++	}
++	l.failExec[match] = msg
++}
++
+ // removeHold is a Remove held by HoldRemove.
+ type removeHold struct {
+ 	started chan struct{}
+@@ -454,7 +468,7 @@ func (l *Local) HoldRemove() (started <-chan struct{}, release func()) {
+ func (l *Local) Clear() {
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	l.failPull, l.failStart = "", ""
++	l.failPull, l.failStart, l.failExec = "", "", nil
+ }
+ 
+ // Containers returns a copy of every container started so far, in order,
+@@ -630,6 +644,13 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
+ 		l.mu.Unlock()
+ 		return nil, fmt.Errorf("no running container %s", id)
+ 	}
++	line := strings.Join(spec.Cmd, " ")
++	for match, msg := range l.failExec {
++		if strings.Contains(line, match) {
++			l.mu.Unlock()
++			return nil, errors.New(msg)
++		}
++	}
+ 	noGit := l.noGit[c.rec.Image]
+ 	pathDirs := slices.Clone(l.pathDirs)
+ 	l.execs = append(l.execs, ExecRecord{
+diff --git a/internal/guard/guard.go b/internal/guard/guard.go
+new file mode 100644
+index 0000000..2232daa
+--- /dev/null
++++ b/internal/guard/guard.go
+@@ -0,0 +1,9 @@
++package guard
++
++import "context"
++
++// Execer reads and writes with a *sql.DB or a *sql.Tx.
++type Execer interface{ Querier }
++
++// Decide decides the undecided action id.
++func Decide(ctx context.Context, q Execer, id string, allow bool, by, reason string) error { return nil }
+diff --git a/internal/guard/guard_test.go b/internal/guard/guard_test.go
+new file mode 100644
+index 0000000..8601bb6
+--- /dev/null
++++ b/internal/guard/guard_test.go
+@@ -0,0 +1,217 @@
++package guard_test
++
++import (
++	"encoding/json"
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// guarded is a server whose claude-code sessions run the real guard, with
++// short timeouts, a workspace allowing h.example, and the members A and
++// B.
++type guarded struct {
++	*servertest.Sessions
++	clock *servertest.Clock
++}
++
++// SessionURL is the URL the test's sessions reach the server at.
++func (g *guarded) SessionURL() string { return g.URL }
++
++func newGuarded(t *testing.T, opts ...func(*server.Options)) *guarded {
++	t.Helper()
++	return newGuardedWith(t, nil, opts...)
++}
++
++func newGuardedWith(t *testing.T, extra []servertest.Option, opts ...func(*server.Options)) *guarded {
++	t.Helper()
++	clk := servertest.NewClock()
++	binary := servertest.OutpostBinary(t)
++	s := servertest.NewSessions(t, append([]servertest.Option{servertest.WithClock(clk), servertest.WithOptions(func(o *server.Options) {
++		o.GuardBinary = binary
++		o.ReviewTimeout, o.GuardRetryWindow = time.Second, time.Second
++		o.GuardRetryEvery, o.GuardPollWait = 100*time.Millisecond, 200*time.Millisecond
++		o.EgressAddr = "127.0.0.1:0"
++		for _, fn := range opts {
++			fn(o)
++		}
++	})}, extra...)...)
++	// The sessions, run on the host by enginetest.Local, reach the server
++	// at its own address.
++	s.Tasks().SetSessionURL(func() string { return s.URL })
++	g := &guarded{Sessions: s, clock: clk}
++	if r := s.Do(t, http.MethodPatch, "/api/v1/workspaces/"+s.Workspace, s.Admin.Key, map[string]any{"allowed_hosts": []string{"h.example"}}); r.Status != http.StatusOK {
++		t.Fatalf("allowing h.example: status %d %s", r.Status, r.Body)
++	}
++	return g
++}
++
++// task creates a task of A with the fields over the defaults and answers
++// its number and session token once its first turn ended.
++func (g *guarded) task(t *testing.T, fields map[string]any) (int64, string) {
++	t.Helper()
++	r := g.create(t, fields)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating a task: status %d %s", r.Status, r.Body)
++	}
++	var v struct {
++		Number int64 `json:"number"`
++	}
++	r.JSON(t, &v)
++	return v.Number, (&modes{g.Sessions}).token(t, v.Number)
++}
++
++// ask posts a tool call to task n's guard with tok.
++func (g *guarded) ask(t *testing.T, n int64, tok, tool string, input map[string]any) *servertest.Response {
++	t.Helper()
++	return g.Do(t, http.MethodPost, "/api/v1/tasks/"+itoa(n)+"/guard", tok, map[string]any{
++		"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input, "cwd": "/outpost/repo",
++	})
++}
++
++// guardEvents are task n's guard transcript events.
++func (g *guarded) guardEvents(t *testing.T, n int64) []map[string]any {
++	t.Helper()
++	rows, err := g.DB().SqlDB.Query(`SELECT e.data FROM outpost_transcript e JOIN outpost_tasks t ON t.id = e.task_id
++		WHERE t.number = ? AND e.kind = 'guard' ORDER BY e.seq`, n)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []map[string]any
++	for rows.Next() {
++		var raw string
++		if err := rows.Scan(&raw); err != nil {
++			t.Fatal(err)
++		}
++		var m map[string]any
++		_ = json.Unmarshal([]byte(raw), &m)
++		out = append(out, m)
++	}
++	return out
++}
++
++// verdict is a guard route's answer.
++type verdict struct {
++	ID     string `json:"id"`
++	Kind   string `json:"kind"`
++	State  string `json:"state"`
++	By     string `json:"by"`
++	Reason string `json:"reason"`
++}
++
++func TestGuard_AllowsAtOnce(t *testing.T) {
++	t.Parallel()
++	g := newGuarded(t)
++	full, fullTok := g.task(t, map[string]any{"mode": "full"})
++	auto, autoTok := g.task(t, nil)
++	switched, switchedTok := g.task(t, map[string]any{"mode": "full", "prompt": "sleep 3"})
++	if r := g.Do(t, http.MethodPatch, "/api/v1/tasks/"+itoa(switched), g.A.Key, map[string]any{"mode": "auto"}); r.Status != http.StatusOK {
++		t.Fatalf("switching to auto during the turn: status %d", r.Status)
++	}
++	for _, tc := range []struct {
++		name  string
++		n     int64
++		tok   string
++		tool  string
++		input map[string]any
++		setup func()
++		want  verdict
++	}{
++		{"full mode", full, fullTok, "Bash", map[string]any{"command": "git push origin main"}, nil, verdict{Kind: "push", State: "allowed", By: "mode"}},
++		{"the turn's mode", switched, switchedTok, "Bash", map[string]any{"command": "git push origin main"}, nil, verdict{Kind: "push", State: "allowed", By: "mode"}},
++		{"an allowed host", auto, autoTok, "Bash", map[string]any{"command": "curl https://pypi.org/x"}, func() {
++			if r := g.Do(t, http.MethodPatch, "/api/v1/workspaces/"+g.Workspace, g.Admin.Key, map[string]any{"allowed_hosts": []string{"pypi.org"}}); r.Status != http.StatusOK {
++				t.Fatalf("allowing pypi.org: status %d", r.Status)
++			}
++		}, verdict{Kind: "none", State: "allowed", By: "rules"}},
++		{"a safe command", auto, autoTok, "Bash", map[string]any{"command": "go test ./..."}, nil, verdict{Kind: "none", State: "allowed", By: "rules"}},
++		{"a write in the repository", auto, autoTok, "Write", map[string]any{"file_path": "/outpost/repo/a.go", "content": "x"}, nil, verdict{Kind: "none", State: "allowed", By: "rules"}},
++	} {
++		if tc.setup != nil {
++			tc.setup()
++		}
++		start := time.Now()
++		r := g.ask(t, tc.n, tc.tok, tc.tool, tc.input)
++		took := time.Since(start)
++		var v verdict
++		r.JSON(t, &v)
++		if r.Status != http.StatusCreated || v.ID == "" || v.Kind != tc.want.Kind || v.State != tc.want.State || v.By != tc.want.By {
++			t.Fatalf("%s: status %d %s", tc.name, r.Status, r.Body)
++		}
++		if took > 100*time.Millisecond {
++			t.Errorf("%s: answered after %v", tc.name, took)
++		}
++	}
++	for _, n := range []int64{full, auto, switched} {
++		if evs := g.guardEvents(t, n); len(evs) != 0 {
++			t.Fatalf("task %d has guard events %v", n, evs)
++		}
++	}
++	var requests int
++	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_asks`).Scan(&requests)
++	if requests != 0 {
++		t.Fatalf("%d requests were made", requests)
++	}
++}
++
++func TestGuard_Rejects(t *testing.T) {
++	t.Parallel()
++	g := newGuarded(t)
++	one, tok := g.task(t, nil)
++	two, _ := g.task(t, nil)
++	if r := g.ask(t, one, g.A.Key, "Bash", map[string]any{"command": "ls"}); r.Status != http.StatusForbidden || r.ErrorMessage() != "only a session may ask the guard" {
++		t.Fatalf("with an API key: status %d %q", r.Status, r.ErrorMessage())
++	}
++	if r := g.ask(t, two, tok, "Bash", map[string]any{"command": "ls"}); r.Status != http.StatusForbidden || r.ErrorMessage() != "this token is limited to task "+itoa(one) {
++		t.Fatalf("on another task: status %d %q", r.Status, r.ErrorMessage())
++	}
++	if r := g.Do(t, http.MethodPost, "/api/v1/tasks/"+itoa(one)+"/guard", tok, map[string]any{"tool_input": map[string]any{}}); r.Status != http.StatusBadRequest || r.ErrorMessage() != "tool_name is required" {
++		t.Fatalf("without tool_name: status %d %q", r.Status, r.ErrorMessage())
++	}
++	base := "/api/v1/tasks/" + itoa(one) + "/guard/"
++	if r := g.Do(t, http.MethodGet, base+"unknown", tok, nil); r.Status != http.StatusNotFound || r.ErrorMessage() != "guarded action not found" {
++		t.Fatalf("an unknown action: status %d %q", r.Status, r.ErrorMessage())
++	}
++	var held verdict
++	r := g.ask(t, one, tok, "Bash", map[string]any{"command": "git push origin main"})
++	r.JSON(t, &held)
++	if r.Status != http.StatusCreated || held.State != "held" || held.Kind != "push" {
++		t.Fatalf("a push: status %d %s", r.Status, r.Body)
++	}
++	for _, w := range []string{"61", "-1", "x"} {
++		if r := g.Do(t, http.MethodGet, base+held.ID+"?wait="+w, tok, nil); r.Status != http.StatusBadRequest || r.ErrorMessage() != "wait must be 0 to 60" {
++			t.Fatalf("wait %s: status %d %q", w, r.Status, r.ErrorMessage())
++		}
++	}
++	for _, w := range []string{"0", "0.2"} {
++		start := time.Now()
++		r := g.Do(t, http.MethodGet, base+held.ID+"?wait="+w, tok, nil)
++		took := time.Since(start)
++		if r.Status != http.StatusOK {
++			t.Fatalf("wait %s: status %d %s", w, r.Status, r.Body)
++		}
++		if w == "0.2" && (took < 200*time.Millisecond || took > time.Second) {
++			t.Fatalf("wait 0.2 on an undecided action answered after %v", took)
++		}
++	}
++	done := make(chan *servertest.Response, 1)
++	go func() { done <- g.Do(t, http.MethodGet, base+held.ID+"?wait=60", tok, nil) }()
++	time.Sleep(100 * time.Millisecond)
++	if _, err := g.DB().SqlDB.Exec(`UPDATE outpost_guard_actions SET state = 'refused', by = 'a', reason = 'no' WHERE id = ?`, held.ID); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case r := <-done:
++		var v verdict
++		r.JSON(t, &v)
++		if r.Status != http.StatusOK || v.State != "refused" {
++			t.Fatalf("wait 60 after the decision: status %d %s", r.Status, r.Body)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("wait 60 did not answer once the action was decided")
++	}
++}
+diff --git a/internal/guard/guardcmd_test.go b/internal/guard/guardcmd_test.go
+new file mode 100644
+index 0000000..6064dc9
+--- /dev/null
++++ b/internal/guard/guardcmd_test.go
+@@ -0,0 +1,177 @@
++package guard_test
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/cli"
++	"github.com/agent-fox-dev/outpost/internal/guard"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// hookAnswer is the guard's answer to the agent's hook.
++type hookAnswer struct {
++	HookSpecificOutput struct {
++		HookEventName            string `json:"hookEventName"`
++		PermissionDecision       string `json:"permissionDecision"`
++		PermissionDecisionReason string `json:"permissionDecisionReason"`
++	} `json:"hookSpecificOutput"`
++}
++
++// runGuard runs `outpost guard` in this process with stdin, and answers
++// its error and standard output.
++func runGuard(stdin string) (error, string) {
++	root := cli.NewRootCommand()
++	var out, errOut bytes.Buffer
++	root.SetArgs([]string{"guard"})
++	root.SetIn(strings.NewReader(stdin))
++	root.SetOut(&out)
++	root.SetErr(&errOut)
++	err := root.ExecuteContext(context.Background())
++	return err, out.String()
++}
++
++// decision parses one hook answer line.
++func decision(t *testing.T, out string) (string, string) {
++	t.Helper()
++	lines := strings.Split(strings.TrimSpace(out), "\n")
++	var a hookAnswer
++	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &a) != nil || a.HookSpecificOutput.HookEventName != "PreToolUse" {
++		t.Fatalf("the guard printed %q, want one hook answer line", out)
++	}
++	return a.HookSpecificOutput.PermissionDecision, a.HookSpecificOutput.PermissionDecisionReason
++}
++
++func hookInput(command string) string {
++	b, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash",
++		"tool_input": map[string]any{"command": command}, "cwd": "/outpost/repo"})
++	return string(b)
++}
++
++// TestGuardCommand runs the guard in this process, its environment set
++// with t.Setenv, so it does not run in parallel.
++func TestGuardCommand(t *testing.T) {
++	g := newGuardedWith(t, []servertest.Option{servertest.WithRecorder()})
++	n, tok := g.task(t, nil)
++	home := t.TempDir()
++	tokenFile := filepath.Join(home, ".outpost", "token")
++	writeToken := func(s string) {
++		if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(tokenFile, []byte(s), 0o600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	writeToken(tok)
++	t.Setenv("HOME", home)
++	t.Setenv("AK_CONFIG_DIR", t.TempDir())
++	t.Setenv("OUTPOST_SESSION_URL", g.URL)
++	t.Setenv("OUTPOST_TASK", itoa(n))
++	t.Setenv("OUTPOST_GUARD_RETRY_WINDOW", "1s")
++	t.Setenv("OUTPOST_GUARD_RETRY_EVERY", "100ms")
++	t.Setenv("OUTPOST_GUARD_POLL_WAIT", "200ms")
++	guardPath := "/api/v1/tasks/" + itoa(n) + "/guard"
++	exchanges := func(method, prefix string) []servertest.Exchange {
++		var out []servertest.Exchange
++		for _, e := range g.Recorder.Exchanges() {
++			if e.Method == method && strings.HasPrefix(e.Path, prefix) {
++				out = append(out, e)
++			}
++		}
++		return out
++	}
++
++	// A safe call is allowed after one POST.
++	err, out := runGuard(hookInput("ls"))
++	if d, _ := decision(t, out); err != nil || d != "allow" || len(exchanges(http.MethodPost, guardPath)) != 1 {
++		t.Fatalf("ls: %v %q, %d POSTs", err, out, len(exchanges(http.MethodPost, guardPath)))
++	}
++
++	// held runs the guard on a push and answers the action's id once it
++	// has polled polls times, then the guard's output.
++	held := func(polls int, meanwhile func(id string)) string {
++		t.Helper()
++		before := len(exchanges(http.MethodGet, guardPath+"/"))
++		done := make(chan string, 1)
++		go func() { _, out := runGuard(hookInput("git push origin main")); done <- out }()
++		eventually(t, "the polls", func() bool { return len(exchanges(http.MethodGet, guardPath+"/"))-before >= polls })
++		gets := exchanges(http.MethodGet, guardPath+"/")
++		meanwhile(strings.TrimPrefix(gets[len(gets)-1].Path, guardPath+"/"))
++		select {
++		case out := <-done:
++			return out
++		case <-time.After(10 * time.Second):
++			t.Fatal("the guard did not answer")
++			return ""
++		}
++	}
++	out = held(3, func(id string) {
++		if err := guard.Decide(context.Background(), g.DB().SqlDB, id, false, "a", "refused by a"); err != nil {
++			t.Fatal(err)
++		}
++	})
++	if d, reason := decision(t, out); d != "deny" || reason != "refused by a" {
++		t.Fatalf("a refused push: %s %q", d, reason)
++	}
++	for _, e := range exchanges(http.MethodGet, guardPath+"/") {
++		if e.Query != "wait=0.2" {
++			t.Fatalf("a poll asked %q, want wait=0.2", e.Query)
++		}
++	}
++
++	// The token is read again for each poll; one that no longer holds
++	// ends the session.
++	out = held(1, func(string) { writeToken("not-a-token") })
++	if d, reason := decision(t, out); d != "deny" || reason != "the session ended" {
++		t.Fatalf("a poll answered 401: %s %q", d, reason)
++	}
++	writeToken(tok)
++
++	// Another 4xx denies with the API's message.
++	out = held(1, func(id string) {
++		if _, err := g.DB().SqlDB.Exec(`DELETE FROM outpost_guard_actions WHERE id = ?`, id); err != nil {
++			t.Fatal(err)
++		}
++	})
++	if d, reason := decision(t, out); d != "deny" || reason != "guarded action not found" {
++		t.Fatalf("a poll answered 404: %s %q", d, reason)
++	}
++
++	// A server that cannot be reached is retried for the retry window.
++	t.Setenv("OUTPOST_SESSION_URL", servertest.ClosedPortURL(t))
++	start := time.Now()
++	err, out = runGuard(hookInput("ls"))
++	took := time.Since(start)
++	d, reason := decision(t, out)
++	if err != nil || d != "deny" || !strings.HasPrefix(reason, "Outpost could not be reached: ") {
++		t.Fatalf("an unreachable server: %v %s %q", err, d, reason)
++	}
++	if took < time.Second || took > 4*time.Second {
++		t.Fatalf("the guard gave up after %v, want the 1 s retry window", took)
++	}
++
++	// The settings reach the session's guard.
++	var claude map[string]string
++	for _, e := range g.Local.Execs() {
++		if len(e.Cmd) > 0 && e.Cmd[0] == "claude" {
++			claude = e.Env
++		}
++	}
++	env, err := os.ReadFile(filepath.Join(g.Local.VolumeDir("outpost-task-"+itoa(n)), "home", ".outpost", "session.env"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	for k, v := range map[string]string{"OUTPOST_GUARD_RETRY_WINDOW": "1s", "OUTPOST_GUARD_RETRY_EVERY": "100ms", "OUTPOST_GUARD_POLL_WAIT": "200ms"} {
++		if claude[k] != v || !strings.Contains(string(env), k+"="+v+"\n") {
++			t.Fatalf("%s: the agent has %q, session.env:\n%s", k, claude[k], env)
++		}
++	}
++}
+diff --git a/internal/guard/install_test.go b/internal/guard/install_test.go
+new file mode 100644
+index 0000000..d92521e
+--- /dev/null
++++ b/internal/guard/install_test.go
+@@ -0,0 +1,211 @@
++package guard_test
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/json"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"reflect"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
++)
++
++const (
++	binPath   = "/outpost/home/.outpost/bin/outpost"
++	hooksPath = "/outpost/home/.outpost/hooks"
++)
++
++// husky is a setup script that leaves the repository with the hooks
++// directory .husky holding a pre-commit and a pre-push hook.
++const husky = `#!/bin/sh
++set -e
++mkdir -p .husky
++printf '#!/bin/sh\necho husky-pre-commit\n' > .husky/pre-commit
++printf '#!/bin/sh\necho husky-pre-push\n' > .husky/pre-push
++chmod +x .husky/pre-commit .husky/pre-push
++git config core.hooksPath .husky
++`
++
++func sum(t *testing.T, path string) [32]byte {
++	t.Helper()
++	data, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return sha256.Sum256(data)
++}
++
++// execsOf are the execs of task n's containers, in order.
++func execsOf(g *guarded, n int64) []enginetest.ExecRecord {
++	ids := map[string]bool{}
++	for _, c := range g.Local.Containers() {
++		if c.Name == tasks.ContainerName(n) {
++			ids[c.ID] = true
++		}
++	}
++	var out []enginetest.ExecRecord
++	for _, e := range g.Local.Execs() {
++		if ids[e.ContainerID] {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// index is the index of the first exec at or after from whose command
++// line contains s, -1 for none.
++func index(execs []enginetest.ExecRecord, from int, s string) int {
++	for i := from; i < len(execs); i++ {
++		if strings.Contains(strings.Join(execs[i].Cmd, " "), s) {
++			return i
++		}
++	}
++	return -1
++}
++
++// flag is the value after name in args.
++func flag(args []string, name string) string {
++	if i := slices.Index(args, name); i >= 0 && i+1 < len(args) {
++		return args[i+1]
++	}
++	return ""
++}
++
++func TestInstall_HookAndBinary(t *testing.T) {
++	t.Parallel()
++	g := newGuarded(t)
++	g.Repo.Commit(t, "main", map[string]string{".agents/setup": husky}, "add a setup script")
++	auto, _ := g.task(t, nil)
++	full, _ := g.task(t, map[string]any{"mode": "full"})
++	g.WaitState(t, auto, "idle")
++	g.WaitState(t, full, "idle")
++	binary := servertest.OutpostBinary(t)
++
++	home := filepath.Join(g.Local.VolumeDir(tasks.ContainerName(auto)), "home")
++	info, err := os.Stat(filepath.Join(home, ".outpost", "bin", "outpost"))
++	if err != nil || info.Mode().Perm() != 0o755 {
++		t.Fatalf("the guard binary: %v, mode %v", err, info)
++	}
++	if sum(t, filepath.Join(home, ".outpost", "bin", "outpost")) != sum(t, binary) {
++		t.Fatal("the guard binary differs from the server's")
++	}
++
++	wantSettings := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{
++		map[string]any{"type": "command", "command": binPath + " guard", "timeout": float64(604800)}}}}}}
++	for _, n := range []int64{auto, full} {
++		execs := execsOf(g, n)
++		setup := index(execs, 0, ".agents/setup")
++		copyAt := index(execs, 0, "outpost/bin")
++		hooksAt := index(execs, 0, "hooks/pre-push")
++		configAt := slices.IndexFunc(execs, func(e enginetest.ExecRecord) bool {
++			return reflect.DeepEqual(e.Cmd, []string{"git", "config", "core.hooksPath", hooksPath})
++		})
++		claudeAt := slices.IndexFunc(execs, func(e enginetest.ExecRecord) bool { return e.Cmd[0] == "claude" })
++		if setup < 0 || claudeAt < 0 || copyAt < setup || hooksAt < setup || configAt < setup ||
++			copyAt > claudeAt || hooksAt > claudeAt || configAt > claudeAt {
++			t.Fatalf("task %d: setup at %d, copy at %d, hooks at %d, git config at %d, claude at %d", n, setup, copyAt, hooksAt, configAt, claudeAt)
++		}
++		claude := execs[claudeAt]
++		var settings map[string]any
++		if err := json.Unmarshal([]byte(flag(claude.Cmd, "--settings")), &settings); err != nil || !reflect.DeepEqual(settings, wantSettings) {
++			t.Fatalf("task %d: --settings %q", n, flag(claude.Cmd, "--settings"))
++		}
++		if flag(claude.Cmd, "--setting-sources") != "user" {
++			t.Fatalf("task %d: --setting-sources %q", n, flag(claude.Cmd, "--setting-sources"))
++		}
++		for k, v := range map[string]string{
++			"OUTPOST_SESSION_URL": g.SessionURL(), "OUTPOST_TASK": itoa(n),
++			"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": hooksPath,
++		} {
++			if claude.Env[k] != v {
++				t.Fatalf("task %d: the agent's %s is %q, want %q", n, k, claude.Env[k], v)
++			}
++		}
++	}
++
++	hooks := filepath.Join(home, ".outpost", "hooks")
++	prePush, err := os.ReadFile(filepath.Join(hooks, "pre-push"))
++	if info, serr := os.Stat(filepath.Join(hooks, "pre-push")); err != nil || serr != nil || info.Mode()&0o111 == 0 ||
++		!strings.Contains(string(prePush), `exec "$HOME/.outpost/bin/outpost" guard pre-push "$@"`) {
++		t.Fatalf("pre-push: %v\n%s", err, prePush)
++	}
++	env, err := os.ReadFile(filepath.Join(home, ".outpost", "session.env"))
++	if err != nil || !strings.Contains(string(env), "OUTPOST_SESSION_URL="+g.SessionURL()+"\n") ||
++		!strings.Contains(string(env), "OUTPOST_TASK="+itoa(auto)+"\n") || !strings.Contains(string(env), "OUTPOST_PREV_HOOKS=") {
++		t.Fatalf("session.env: %v\n%s", err, env)
++	}
++
++	// The hooks the repository had still run; pre-push is the guard's,
++	// which runs the previous one itself.
++	if !strings.Contains(string(env), "OUTPOST_PREV_HOOKS="+filepath.Join(g.Local.VolumeDir(tasks.ContainerName(auto)), "repo", ".husky")+"\n") {
++		t.Fatalf("session.env does not keep the previous hooks directory:\n%s", env)
++	}
++	wrapper := exec.Command(filepath.Join(hooks, "pre-commit"))
++	wrapper.Env = append(os.Environ(), "HOME="+home)
++	if out, err := wrapper.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "husky-pre-commit" {
++		t.Fatalf("the pre-commit wrapper: %v %q", err, out)
++	}
++	if strings.Contains(string(prePush), "husky") {
++		t.Fatalf("pre-push is not the guard's:\n%s", prePush)
++	}
++
++	// A binary whose hash matches is not copied again.
++	g.putToSleep(t, auto)
++	g.SendMessage(t, g.A.Key, auto, "again", "queue")
++	g.WaitState(t, auto, "idle")
++	execs := execsOf(g, auto)
++	first := index(execs, 0, "outpost/bin/outpost.sha256")
++	if second := index(execs, first+1, "outpost/bin/outpost.sha256"); second < 0 {
++		t.Fatal("the second session did not read the binary's hash")
++	}
++	copies := 0
++	for _, e := range execs {
++		if strings.Contains(strings.Join(e.Cmd, " "), "cat > ") && strings.Contains(strings.Join(e.Cmd, " "), "outpost/bin/outpost") {
++			copies++
++		}
++	}
++	if copies != 1 {
++		t.Fatalf("the binary was copied %d times, want once", copies)
++	}
++}
++
++func TestInstall_CopyFails(t *testing.T) {
++	t.Parallel()
++	g := newGuarded(t)
++	g.Local.FailExec("outpost/bin", "no space left on device")
++	r := g.create(t, nil)
++	var v struct {
++		Number int64 `json:"number"`
++	}
++	r.JSON(t, &v)
++	g.WaitState(t, v.Number, "failed")
++	var failure string
++	_ = g.DB().SqlDB.QueryRow(`SELECT failure FROM outpost_tasks WHERE number = ?`, v.Number).Scan(&failure)
++	if !strings.HasPrefix(failure, "guard: ") {
++		t.Fatalf("the failure is %q, want the prefix guard: ", failure)
++	}
++}
++
++// putToSleep moves the clock past every limit and runs the sleep check.
++func (g *guarded) putToSleep(t *testing.T, n int64) {
++	t.Helper()
++	g.clock.Advance(31 * time.Minute)
++	if err := g.Tasks().RunSleepCheck(tasks.WithRunner(context.Background(), g.Tasks())); err != nil {
++		t.Fatal(err)
++	}
++	g.WaitState(t, n, "asleep")
++}
++
++// create posts a claude-code task of A with the fields over the defaults.
++func (g *guarded) create(t *testing.T, fields map[string]any) *servertest.Response {
++	t.Helper()
++	return (&modes{g.Sessions}).create(t, fields)
++}
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index b9bac56..f486711 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -16,8 +16,10 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+ 	"regexp"
++	"runtime"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -219,6 +221,7 @@ userinfo_url = %q
+ 		Pre:             pre,
+ 		AuditPruneEvery: cfg.auditPruneEvery,
+ 		Engine:          eng,
++		GuardBinary:     stubGuard(t),
+ 	}
+ 	for _, fn := range cfg.options {
+ 		fn(&serverOpts)
+@@ -631,3 +634,62 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
+ 		}
+ 	}
+ }
++
++// stubGuardScript stands in for the guard in a test server that does not
++// run the real one: it allows every tool call and every push.
++const stubGuardScript = `#!/bin/sh
++# The test servers' stand-in for outpost guard: it allows everything.
++[ "$2" = pre-push ] && exit 0
++cat > /dev/null
++echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"allowed by the test guard"}}'
++`
++
++// stubGuard writes the stand-in guard for the test and answers its path:
++// copying a server's own test binary into every session would be slow,
++// and it is no guard.
++func stubGuard(t testing.TB) string {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "outpost")
++	if err := os.WriteFile(path, []byte(stubGuardScript), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	return path
++}
++
++var outpostBinary struct {
++	once sync.Once
++	path string
++	err  error
++}
++
++// OutpostBinary builds cmd/outpost with the tag e2e_local once per test
++// binary and answers its path, for a server whose sessions run the real
++// guard.
++func OutpostBinary(t testing.TB) string {
++	t.Helper()
++	outpostBinary.once.Do(func() {
++		dir, err := os.MkdirTemp("", "outpost-binary-")
++		if err != nil {
++			outpostBinary.err = err
++			return
++		}
++		path := filepath.Join(dir, "outpost")
++		cmd := exec.Command("go", "build", "-tags", "e2e_local", "-o", path, "./cmd/outpost")
++		cmd.Dir = moduleRoot()
++		if out, err := cmd.CombinedOutput(); err != nil {
++			outpostBinary.err = fmt.Errorf("building cmd/outpost: %v\n%s", err, out)
++			return
++		}
++		outpostBinary.path = path
++	})
++	if outpostBinary.err != nil {
++		t.Fatal(outpostBinary.err)
++	}
++	return outpostBinary.path
++}
++
++// moduleRoot is the directory of the module this file is in.
++func moduleRoot() string {
++	_, file, _, _ := runtime.Caller(0)
++	return filepath.Join(filepath.Dir(file), "..", "..")
++}

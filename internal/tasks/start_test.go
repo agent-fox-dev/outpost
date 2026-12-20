@@ -207,6 +207,12 @@ func TestStartSession_Isolation(t *testing.T) {
 			}
 			wantAgent := maps.Clone(wantResume)
 			wantAgent["ANTHROPIC_API_KEY"] = credentialOf[task.owner]
+			// The guard's settings, and git's hooks pinned to its own.
+			maps.Copy(wantAgent, map[string]string{
+				"OUTPOST_SESSION_URL": f.s.Server().SessionURL(), "OUTPOST_TASK": fmt.Sprint(n),
+				"OUTPOST_GUARD_RETRY_WINDOW": "1m0s", "OUTPOST_GUARD_RETRY_EVERY": "5s", "OUTPOST_GUARD_POLL_WAIT": "1m0s",
+				"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/outpost/home/.outpost/hooks",
+			})
 			if !maps.Equal(agents[0].Env, wantAgent) {
 				rt.Fatalf("task %d: the agent's environment %v, want %v", n, agents[0].Env, wantAgent)
 			}

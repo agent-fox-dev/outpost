@@ -1,0 +1,209 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// The guard's defaults, when neither its environment nor session.env sets
+// them.
+const (
+	guardRetryWindow = 60 * time.Second
+	guardRetryEvery  = 5 * time.Second
+	guardPollWait    = 60 * time.Second
+	// guardClientTimeout bounds one request: longer than the longest poll.
+	guardClientTimeout = 75 * time.Second
+)
+
+func newGuardCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "guard",
+		Short: "Hold an agent's tool call until Outpost allows it (run by the agent's hook)",
+		Long: "guard reads the agent's PreToolUse hook input on standard input, asks the task's Outpost server about the " +
+			"tool call with the session's token, waits for the verdict, and prints the hook's answer. It runs inside a task's " +
+			"container, configured by OUTPOST_SESSION_URL and OUTPOST_TASK or $HOME/.outpost/session.env.",
+		Annotations: map[string]string{"auth": "none"},
+		Args:        cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			input, err := io.ReadAll(cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			allow, reason := newGuardClient().decide(input)
+			decision := "deny"
+			if allow {
+				decision = "allow"
+			}
+			line, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+				"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,
+			}})
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(line))
+			return err
+		},
+	}
+}
+
+// guardClient asks a task's guard routes.
+type guardClient struct {
+	home, url, task                   string
+	retryWindow, retryEvery, pollWait time.Duration
+	http                              *http.Client
+}
+
+// newGuardClient reads the guard's settings from its environment, else
+// from $HOME/.outpost/session.env.
+func newGuardClient() *guardClient {
+	home, _ := os.UserHomeDir()
+	if h := os.Getenv("HOME"); h != "" {
+		home = h
+	}
+	file := readEnvFile(filepath.Join(home, ".outpost", "session.env"))
+	get := func(k string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return file[k]
+	}
+	duration := func(k string, def time.Duration) time.Duration {
+		if d, err := time.ParseDuration(get(k)); err == nil && d > 0 {
+			return d
+		}
+		return def
+	}
+	return &guardClient{
+		home: home, url: strings.TrimSuffix(get("OUTPOST_SESSION_URL"), "/"), task: get("OUTPOST_TASK"),
+		retryWindow: duration("OUTPOST_GUARD_RETRY_WINDOW", guardRetryWindow),
+		retryEvery:  duration("OUTPOST_GUARD_RETRY_EVERY", guardRetryEvery),
+		pollWait:    duration("OUTPOST_GUARD_POLL_WAIT", guardPollWait),
+		http:        &http.Client{Timeout: guardClientTimeout},
+	}
+}
+
+// readEnvFile reads the KEY=VALUE lines of a file; none for a file that
+// cannot be read.
+func readEnvFile(path string) map[string]string {
+	out := map[string]string{}
+	f, err := os.Open(path)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if k, v, ok := strings.Cut(sc.Text(), "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// guardVerdict is the guard routes' answer.
+type guardVerdict struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	By     string `json:"by"`
+	Reason string `json:"reason"`
+}
+
+// denial is a request's answer that ends the guard with a deny.
+type denial struct{ reason string }
+
+func (d *denial) Error() string { return d.reason }
+
+// decide asks the guard about the hook input and waits for its verdict:
+// allow or deny, with the reason.
+func (g *guardClient) decide(input []byte) (bool, string) {
+	base := g.url + "/api/v1/tasks/" + g.task + "/guard"
+	var v guardVerdict
+	err := g.request(http.MethodPost, base, input, &v)
+	wait := strconv.FormatFloat(g.pollWait.Seconds(), 'f', -1, 64)
+	for err == nil && v.State != "allowed" && v.State != "refused" {
+		err = g.request(http.MethodGet, base+"/"+v.ID+"?wait="+wait, nil, &v)
+	}
+	var d *denial
+	switch {
+	case errors.As(err, &d):
+		return false, d.reason
+	case err != nil:
+		return false, err.Error()
+	case v.State == "allowed":
+		return true, "allowed by " + v.By
+	case v.Reason != "":
+		return false, v.Reason
+	}
+	return false, "refused by " + v.By
+}
+
+// request sends one request with the session's token, read again for
+// each try, and decodes the answer into v. A server that cannot be
+// reached, or answers 5xx, is tried again every retryEvery for
+// retryWindow; a 401 is the session's end and another 4xx is denied with
+// the API's message.
+func (g *guardClient) request(method, url string, body []byte, v any) error {
+	deadline := time.Now().Add(g.retryWindow)
+	for {
+		resp, err := g.send(method, url, body)
+		if err == nil && resp.StatusCode < 500 {
+			defer resp.Body.Close()
+			data, _ := io.ReadAll(resp.Body)
+			switch {
+			case resp.StatusCode == http.StatusUnauthorized:
+				return &denial{"the session ended"}
+			case resp.StatusCode >= 400:
+				var env struct {
+					Error struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				if json.Unmarshal(data, &env) != nil || env.Error.Message == "" {
+					return &denial{fmt.Sprintf("Outpost answered %d", resp.StatusCode)}
+				}
+				return &denial{env.Error.Message}
+			}
+			if err := json.Unmarshal(data, v); err != nil {
+				return &denial{"Outpost could not be reached: " + err.Error()}
+			}
+			return nil
+		}
+		if err == nil {
+			err = fmt.Errorf("Outpost answered %d", resp.StatusCode)
+			resp.Body.Close()
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return &denial{"Outpost could not be reached: " + err.Error()}
+		}
+		time.Sleep(min(g.retryEvery, left))
+	}
+}
+
+func (g *guardClient) send(method, url string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	token, err := os.ReadFile(filepath.Join(g.home, ".outpost", "token"))
+	if err != nil {
+		return nil, fmt.Errorf("reading the session token: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return g.http.Do(req)
+}

@@ -2,6 +2,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
+	"github.com/agent-fox-dev/outpost/internal/guard"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -355,6 +357,25 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 }
 
 // logger is the server's logger, slog.Default() when none is set.
+// startGuard mounts the guard's routes and installs the guard in every
+// claude-code session the runner starts.
+func startGuard(api *apikit.Server, db *apikit.DB, runner *tasks.Runner, opts Options, sessionURL func() string) {
+	binary := opts.GuardBinary
+	if binary == "" {
+		if exe, err := os.Executable(); err == nil {
+			binary = exe
+		}
+	}
+	in := &guard.Installer{
+		Binary:      binary,
+		RetryWindow: cmp.Or(opts.GuardRetryWindow, 60*time.Second),
+		RetryEvery:  cmp.Or(opts.GuardRetryEvery, 5*time.Second),
+		PollWait:    cmp.Or(opts.GuardPollWait, 60*time.Second),
+	}
+	runner.OnSessionStart(in.Install)
+	(&guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now}).Register(api.APIGroup())
+}
+
 func (o Options) logger() *slog.Logger {
 	if o.Logger != nil {
 		return o.Logger
@@ -388,6 +409,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers.RegisterTerminals(api.Echo())
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
+	startGuard(api, db, runner, opts, sessionURL)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}

@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "2026-12-20T18:50:58Z",
+  "updated_at": "2026-12-20T19:15:24Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -296,7 +296,194 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "the copy count matched the hooks script as well as the copy, and the previous hooks are now checked by running the pre-commit wrapper, since in enginetest.Local its path is the volume's; the assertions are unchanged in what they require",
+          "tests": [
+            {
+              "test": "./internal/guard:TestInstall_HookAndBinary",
+              "failed": {
+                "at": "2026-12-20T19:04:37Z",
+                "tree": "1c8f8a251fb3722840edda4290731cdd1857926c",
+                "commit": "62c3cfa5f6f601cef90d97dee736c906f4b641af",
+                "patch": "ea8790a6a3adf8a053299adef76a9083f4ac726c0bf17f87683efee367c593f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:15:19Z",
+                "tree": "2c9474ac22e4945f7daa31dbd978700ea269db9d"
+              }
+            },
+            {
+              "test": "./internal/guard:TestInstall_CopyFails",
+              "failed": {
+                "at": "2026-12-20T19:04:37Z",
+                "tree": "1c8f8a251fb3722840edda4290731cdd1857926c",
+                "commit": "62c3cfa5f6f601cef90d97dee736c906f4b641af",
+                "patch": "ea8790a6a3adf8a053299adef76a9083f4ac726c0bf17f87683efee367c593f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:15:19Z",
+                "tree": "2c9474ac22e4945f7daa31dbd978700ea269db9d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/install_test.go",
+              "red": "8172465b9f73b602db554813c6d61f4d6ecef5105995c15deec9d6edea5c8c81",
+              "green": "e9ada4978e184205c6e5c4f667e3156052229194e7838f22529c7caf3b1653ee"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/guard:TestGuardCommand",
+              "failed": {
+                "at": "2026-12-20T19:04:37Z",
+                "tree": "1c8f8a251fb3722840edda4290731cdd1857926c",
+                "commit": "62c3cfa5f6f601cef90d97dee736c906f4b641af",
+                "patch": "ea8790a6a3adf8a053299adef76a9083f4ac726c0bf17f87683efee367c593f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:15:19Z",
+                "tree": "2c9474ac22e4945f7daa31dbd978700ea269db9d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/guardcmd_test.go",
+              "red": "15f864b3d4f9b73f6678fe21465709186a26d47f000ac1d7207e3ce9077df804"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "the fixture's token wait read the volume's directory before the volume existed, and the mode switch now waits for the turn to start, as the check describes",
+          "tests": [
+            {
+              "test": "./internal/guard:TestGuard_AllowsAtOnce",
+              "failed": {
+                "at": "2026-12-20T19:04:37Z",
+                "tree": "1c8f8a251fb3722840edda4290731cdd1857926c",
+                "commit": "62c3cfa5f6f601cef90d97dee736c906f4b641af",
+                "patch": "ea8790a6a3adf8a053299adef76a9083f4ac726c0bf17f87683efee367c593f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:15:19Z",
+                "tree": "2c9474ac22e4945f7daa31dbd978700ea269db9d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/guard_test.go",
+              "red": "18e4c8c04e85f9360bad302aaa2de0f4ef106d0238e2d343fe1e5219358414cf",
+              "green": "556224a0afa35e2ab26ab52cdf5cdf23546616c7fa0e5b830fd2eeb6be69ed25"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "the fixture's token wait read the volume's directory before the volume existed",
+          "tests": [
+            {
+              "test": "./internal/guard:TestGuard_Rejects",
+              "failed": {
+                "at": "2026-12-20T19:04:37Z",
+                "tree": "1c8f8a251fb3722840edda4290731cdd1857926c",
+                "commit": "62c3cfa5f6f601cef90d97dee736c906f4b641af",
+                "patch": "ea8790a6a3adf8a053299adef76a9083f4ac726c0bf17f87683efee367c593f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:15:19Z",
+                "tree": "2c9474ac22e4945f7daa31dbd978700ea269db9d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/guard_test.go",
+              "red": "18e4c8c04e85f9360bad302aaa2de0f4ef106d0238e2d343fe1e5219358414cf",
+              "green": "556224a0afa35e2ab26ab52cdf5cdf23546616c7fa0e5b830fd2eeb6be69ed25"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "149a0fa9459882fb54fe3b0ce194ee144ff378421873b266bb647e4dee28dfcb"
+        },
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "f69f1764497a8665d58a46788e70507b939c3174d75a59a6200cac158dee6272"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "04a6885629e6280fcb9809e6f4819f561e64e090720293cbf91ade8722091f08"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "3f09d3ed0f941881d6db795f606f50dff70157e846115aa242c88907d3693f1a"
+        },
+        {
+          "path": "internal/cli/guard.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "c06dcbb30a8c666fdc0bbcb693beaa076ed12fef3d0f4758098f5ecbc5f6ece1"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "0488f90f077d94ce379ca58d77b36e268befb80f96130d70f997b87e8f18e167"
+        },
+        {
+          "path": "internal/guard/guard.go",
+          "sha256": "eb40469e662c255243c64bd0803ab9f13eb23289f60af7b2e2961f2b2c19ef46"
+        },
+        {
+          "path": "internal/guard/guard_test.go",
+          "sha256": "18e4c8c04e85f9360bad302aaa2de0f4ef106d0238e2d343fe1e5219358414cf"
+        },
+        {
+          "path": "internal/guard/guardcmd_test.go",
+          "sha256": "15f864b3d4f9b73f6678fe21465709186a26d47f000ac1d7207e3ce9077df804"
+        },
+        {
+          "path": "internal/guard/install.go",
+          "absent": true
+        },
+        {
+          "path": "internal/guard/install_test.go",
+          "sha256": "8172465b9f73b602db554813c6d61f4d6ecef5105995c15deec9d6edea5c8c81"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "4cb2769ddf3006b4c5eb26826ddb8a6312652a88fe96bd7770ab5836b424321f"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "c3371fc93513775cca87c34baa892f8d73238657dc00df1114deba1c3515069f"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "bffe49ec5973219429d3233a953904291737dd8454564a3436ad3379a29f821a"
+        },
+        {
+          "path": "internal/tasks/hooks.go",
+          "sha256": "eb43a3a6b0363c63d5cd64bcf37ccb7feceea8bdf2fa1f1f3d4bbdc41d82a160"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "9a035bd89c1d24d585a10073a36408afaed12c740aa9b532ff44e9cc2065d4a0"
+        }
+      ]
     },
     {
       "id": 4,

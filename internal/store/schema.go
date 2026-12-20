@@ -262,6 +262,32 @@ var schema = []string{
 		host        TEXT NOT NULL,
 		PRIMARY KEY (task_number, host)
 	)`,
+	// outpost_guard_actions holds the tool calls the guard was asked
+	// about that it did not allow at once: a risky action of an auto turn,
+	// held until the reviewer or the owner decides it. kind is push,
+	// network or write; git_push marks a push from `git push`, which the
+	// pre-push hook consumes once allowed; call is the hook's JSON. state
+	// is held, asked (the owner was asked through request_id), allowed or
+	// refused; by is mode, rules, reviewer or the deciding member's id.
+	// created_at and decided_at are RFC 3339 UTC with milliseconds.
+	`CREATE TABLE IF NOT EXISTS outpost_guard_actions (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	turn INTEGER NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('push', 'network', 'write')),
+	git_push INTEGER NOT NULL DEFAULT 0,
+	consumed INTEGER NOT NULL DEFAULT 0,
+	summary TEXT NOT NULL,
+	host TEXT NOT NULL DEFAULT '',
+	call TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('held', 'asked', 'allowed', 'refused')),
+	by TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	request_id TEXT,
+	created_at TEXT NOT NULL,
+	decided_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_guard_actions_task ON outpost_guard_actions (task_number, state, created_at)`,
 	`CREATE TABLE IF NOT EXISTS outpost_asks (
 	id TEXT NOT NULL PRIMARY KEY,
 	type TEXT NOT NULL CHECK (type IN ('request', 'decision')),

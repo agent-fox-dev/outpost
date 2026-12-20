@@ -1338,6 +1338,76 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/guard:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: askGuard
+      summary: Ask the guard about a tool call (outpost guard)
+      description: |
+        The task's session token only: anyone else is answered 403 "only a
+        session may ask the guard", and a session token of another task
+        403 "this token is limited to task <n>". The body is the agent's
+        PreToolUse hook input, or the pre-push hook's call. The call is
+        classified as push, network, write or none. In a turn that started
+        in mode `full` it is allowed at once by `mode`; a call that is not
+        risky is allowed at once by `rules`; neither is recorded. A
+        pre-push check is allowed at once when the turn holds an allowed
+        `git push` it has not used, which it uses. Any other risky call is
+        held, a network call reusing the undecided action of its host.
+        400 "tool_name is required".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool_name]
+              properties:
+                hook_event_name: { type: string }
+                tool_name: { type: string, minLength: 1 }
+                tool_input: { type: object, additionalProperties: true }
+                cwd: { type: string }
+      responses:
+        "201":
+          description: The action's state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardVerdict"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/guard/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: pollGuard
+      summary: Wait for a held action's verdict
+      description: |
+        The task's session token only, as for POST. Answers the action
+        once it is allowed or refused, or after `wait` seconds of real time
+        with its state then. 400 "wait must be 0 to 60"; 404 "guarded
+        action not found".
+      parameters:
+        - name: wait
+          in: query
+          description: A decimal number of seconds from 0 to 60; 0 by default.
+          schema: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
+      responses:
+        "200":
+          description: The action's state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardVerdict"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /requests/{id}/answer:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -3022,6 +3092,17 @@ components:
         state: { type: string, enum: [scheduled, done, cancelled] }
         created_at: { type: string, format: date-time }
 
+    GuardVerdict:
+      type: object
+      required: [id, kind, state, by, reason]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [none, push, network, write] }
+        state: { type: string, enum: [held, asked, allowed, refused] }
+        by:
+          type: string
+          description: mode, rules, reviewer or the deciding member's username; empty while undecided.
+        reason: { type: string }
     Request:
       type: object
       required: [id, task_number, kind, question, options, to, state, created_at]

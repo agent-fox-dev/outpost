@@ -382,6 +382,9 @@ type claudeAgent struct {
 	rec     *recorder
 	tools   int
 	mcp     mcpServer
+	// hooks are the PreToolUse hooks of --settings, run before each call
+	// of the form `tool <Name> <JSON input>`.
+	hooks []toolHook
 
 	mu      sync.Mutex
 	inTurn  bool
@@ -395,21 +398,32 @@ type claudeAgent struct {
 func claude(args []string) int {
 	var print, verbose bool
 	values := map[string]string{}
+	var positional []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "-p", "--print":
 			print = true
 		case "--verbose":
 			verbose = true
-		case "--input-format", "--output-format", "--permission-mode", "--model", "--session-id", "--resume", "--mcp-config":
+		case "--input-format", "--output-format", "--permission-mode", "--model", "--session-id", "--resume", "--mcp-config",
+			"--settings", "--setting-sources":
 			if i+1 >= len(args) {
 				return usage("%s needs a value", a)
 			}
 			values[a] = args[i+1]
 			i++
 		default:
-			return usage("unknown argument %q", a)
+			if strings.HasPrefix(a, "-") {
+				return usage("unknown argument %q", a)
+			}
+			positional = append(positional, a)
 		}
+	}
+	if values["--output-format"] == "json" {
+		return review(print, values, positional)
+	}
+	if len(positional) > 0 {
+		return usage("unknown argument %q", positional[0])
 	}
 	switch {
 	case !print || !verbose:
@@ -436,6 +450,13 @@ func claude(args []string) int {
 		}
 	}
 	a := &claudeAgent{session: session, model: values["--model"], rec: newRecorder("claude", args)}
+	if raw := values["--settings"]; raw != "" {
+		hooks, err := preToolHooks(raw)
+		if err != nil {
+			return usage("--settings: %v", err)
+		}
+		a.hooks = hooks
+	}
 	if raw := values["--mcp-config"]; raw != "" {
 		var cfg struct {
 			MCPServers map[string]struct {
@@ -541,9 +562,19 @@ func (a *claudeAgent) say(text string) {
 
 func (a *claudeAgent) turn(text string) {
 	start := time.Now()
-	d := parse(text)
 	answer := "echo: " + text
 	isError := false
+	d := parse(text)
+	parts := strings.Split(text, " ; ")
+	if _, _, ok := toolCall(parse(parts[0])); ok {
+		// A prompt of tool calls is split into its commands at ' ; '.
+		for _, part := range parts {
+			if name, input, ok := toolCall(parse(part)); ok {
+				a.call(name, input)
+			}
+		}
+		d = directive{}
+	}
 	switch d.verb {
 	case "sleep":
 		time.Sleep(time.Duration(d.n * float64(time.Second)))
@@ -729,5 +760,191 @@ func codex(args []string) int {
 		message(answer)
 	}
 	out.line(map[string]any{"type": "turn.completed", "usage": map[string]any{"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}})
+	return 0
+}
+
+// toolCall answers the tool name and JSON input of a directive of the
+// form `tool <Name> <JSON input>`; a `tool <shell command>` is not one.
+func toolCall(d directive) (string, json.RawMessage, bool) {
+	if d.verb != "tool" {
+		return "", nil, false
+	}
+	name, rest, found := strings.Cut(d.arg, " ")
+	rest = strings.TrimSpace(rest)
+	if !found || name == "" || !strings.HasPrefix(rest, "{") || !json.Valid([]byte(rest)) {
+		return "", nil, false
+	}
+	return name, json.RawMessage(rest), true
+}
+
+// toolHook is a PreToolUse hook of --settings.
+type toolHook struct {
+	matcher, command string
+}
+
+// preToolHooks reads the PreToolUse hooks of a --settings JSON object.
+func preToolHooks(raw string) ([]toolHook, error) {
+	var settings struct {
+		Hooks struct {
+			PreToolUse []struct {
+				Matcher string `json:"matcher"`
+				Hooks   []struct {
+					Type    string `json:"type"`
+					Command string `json:"command"`
+				} `json:"hooks"`
+			} `json:"PreToolUse"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return nil, err
+	}
+	var out []toolHook
+	for _, m := range settings.Hooks.PreToolUse {
+		for _, h := range m.Hooks {
+			if h.Type == "command" {
+				out = append(out, toolHook{matcher: m.Matcher, command: h.Command})
+			}
+		}
+	}
+	return out, nil
+}
+
+// runHooks runs the PreToolUse hooks matching the tool with the call on
+// standard input, as Claude Code does: a hook answering deny, or exiting
+// 2, stops the call, with the reason.
+func (a *claudeAgent) runHooks(name string, input json.RawMessage) (bool, string) {
+	cwd, _ := os.Getwd()
+	payload, _ := json.Marshal(map[string]any{
+		"session_id": a.session, "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": input, "cwd": cwd,
+	})
+	for _, h := range a.hooks {
+		if h.matcher != "*" && h.matcher != "" && h.matcher != name {
+			continue
+		}
+		cmd := exec.Command("sh", "-c", h.command)
+		cmd.Stdin = bytes.NewReader(payload)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 2 {
+			return false, strings.TrimSpace(stderr.String())
+		}
+		var answer struct {
+			HookSpecificOutput struct {
+				PermissionDecision       string `json:"permissionDecision"`
+				PermissionDecisionReason string `json:"permissionDecisionReason"`
+			} `json:"hookSpecificOutput"`
+		}
+		if json.Unmarshal(out, &answer) == nil && answer.HookSpecificOutput.PermissionDecision == "deny" {
+			return false, answer.HookSpecificOutput.PermissionDecisionReason
+		}
+	}
+	return true, ""
+}
+
+// call makes one tool call: its hooks first, then, unless they denied it,
+// the call itself; Bash runs its command, Write and NotebookEdit write
+// their file, and any other tool does nothing.
+func (a *claudeAgent) call(name string, input json.RawMessage) {
+	a.tools++
+	id := fmt.Sprintf("toolu_fake_%d", a.tools)
+	a.out.line(map[string]any{
+		"type": "assistant", "session_id": a.session, "parent_tool_use_id": nil,
+		"message": map[string]any{"type": "message", "role": "assistant", "model": a.model,
+			"content": []any{map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}}},
+	})
+	result, isError := "", false
+	if ok, reason := a.runHooks(name, input); !ok {
+		result, isError = reason, true
+	} else {
+		var in map[string]any
+		_ = json.Unmarshal(input, &in)
+		str := func(k string) string { v, _ := in[k].(string); return v }
+		switch name {
+		case "Bash":
+			out, code := runTool(str("command"))
+			result, isError = out, code != 0
+		case "Write":
+			result, isError = writeTool(str("file_path"), str("content"))
+		case "NotebookEdit":
+			result, isError = writeTool(str("notebook_path"), str("new_source"))
+		default:
+			result = "ok"
+		}
+	}
+	a.out.line(map[string]any{
+		"type": "user", "session_id": a.session, "parent_tool_use_id": nil,
+		"message": map[string]any{"role": "user", "content": []any{map[string]any{
+			"tool_use_id": id, "type": "tool_result", "content": result, "is_error": isError}}},
+	})
+}
+
+// fakeRoot is where the container's /outpost is: OUTPOST_FAKE_ROOT, else
+// the directory above HOME.
+func fakeRoot() string {
+	if r := os.Getenv("OUTPOST_FAKE_ROOT"); r != "" {
+		return r
+	}
+	return filepath.Dir(home())
+}
+
+// writeTool writes content to path, a path under /outpost/ mapped to
+// fakeRoot.
+func writeTool(path, content string) (string, bool) {
+	if rest, ok := strings.CutPrefix(path, "/outpost/"); ok {
+		path = filepath.Join(fakeRoot(), rest)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err.Error(), true
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return err.Error(), true
+	}
+	return "wrote " + path, false
+}
+
+// review is claude -p <prompt> --output-format json acting as the
+// reviewer: it answers, in the shape of `claude -p --output-format json`,
+// the verdict written in $HOME/.fake-reviewer: allow, refuse, garbage,
+// hang or allow-after <duration>.
+func review(print bool, values map[string]string, positional []string) int {
+	switch {
+	case !print:
+		return usage("--output-format json needs -p")
+	case len(positional) != 1:
+		return usage("want one prompt, got %d", len(positional))
+	case values["--model"] == "":
+		return usage("no --model")
+	}
+	start := time.Now()
+	raw, _ := os.ReadFile(filepath.Join(home(), ".fake-reviewer"))
+	verb, arg, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	result := `{"verdict": "allow", "reason": "fake reviewer allows"}`
+	switch verb {
+	case "refuse":
+		result = `{"verdict": "refuse", "reason": "fake reviewer refuses"}`
+	case "garbage":
+		result = "I would rather not say."
+	case "hang":
+		select {}
+	case "allow-after":
+		d, err := time.ParseDuration(arg)
+		if err != nil {
+			return usage("allow-after %q: %v", arg, err)
+		}
+		time.Sleep(d)
+	}
+	// The verdict comes inside the model's text, as a real reviewer's.
+	text := "Here is my verdict:\n```json\n" + result + "\n```"
+	if verb == "garbage" {
+		text = result
+	}
+	out, _ := json.Marshal(map[string]any{
+		"type": "result", "subtype": "success", "is_error": false, "duration_ms": time.Since(start).Milliseconds(),
+		"duration_api_ms": time.Since(start).Milliseconds(), "num_turns": 1, "result": text,
+		"session_id": uuid.NewString(), "total_cost_usd": 0, "usage": map[string]any{"input_tokens": 0, "output_tokens": 0},
+	})
+	fmt.Println(string(out))
 	return 0
 }
