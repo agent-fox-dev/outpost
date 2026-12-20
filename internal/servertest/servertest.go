@@ -173,6 +173,12 @@ func WithUpstream(u *intercepttest.Upstream) Option {
 	})
 }
 
+// WithCodexRefreshTimeout bounds how long a refresh of a Codex login
+// waits for the token endpoint.
+func WithCodexRefreshTimeout(d time.Duration) Option {
+	return WithOptions(func(o *server.Options) { o.CodexTimeout = d })
+}
+
 // WithCABundlePaths makes paths where the server looks for a task image's
 // CA bundle.
 func WithCABundlePaths(paths ...string) Option {

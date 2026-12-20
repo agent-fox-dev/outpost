@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
@@ -379,5 +380,151 @@ func TestProxy_EndedTasksGetNoCredential(t *testing.T) {
 	p.archived(t, v.Number)
 	if tn := p.connect(t, auth, "api.anthropic.com:443"); tn.status != http.StatusProxyAuthRequired {
 		t.Fatalf("the archived task's CONNECT: %d %q, want 407", tn.status, tn.body)
+	}
+}
+
+// tokenEndpoint makes u's auth.openai.com the Codex token endpoint: after
+// the delay it answers status, and on 200 new tokens, the access token
+// numbered by the refresh and valid an hour after now.
+func tokenEndpoint(u *intercepttest.Upstream, now func() time.Time, status int, delay time.Duration) {
+	var mu sync.Mutex
+	refreshes := 0
+	u.Handle("auth.openai.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		if status != http.StatusOK {
+			http.Error(w, "refused", status)
+			return
+		}
+		mu.Lock()
+		refreshes++
+		n := refreshes
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"access_token":  servertest.CodexJWT(map[string]any{"exp": now().Add(time.Hour).Unix(), "jti": fmt.Sprintf("refreshed-%d", n)}),
+			"refresh_token": fmt.Sprintf("rotated-%d", n),
+			"id_token":      servertest.CodexJWT(map[string]any{"email": servertest.CodexEmail}),
+		})
+	}))
+}
+
+// storedLogin reads the login task n's codex account holds.
+func (p *egressed) storedLogin(t *testing.T) string {
+	t.Helper()
+	var sealed []byte
+	if err := p.s.DB().SqlDB.QueryRow(`SELECT sealed FROM outpost_agent_accounts WHERE agent = 'codex' AND kind = 'subscription'`).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.s.Vault().Open(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// codexBearer sends a request with the CODEX_ACCESS_TOKEN placeholder to
+// chatgpt.com as task auth and answers the token chatgpt.com received.
+func (p *egressed) codexBearer(t *testing.T, auth string) string {
+	t.Helper()
+	before := len(p.u.Requests("chatgpt.com"))
+	if status, body := p.through(t, auth, "chatgpt.com", get(t, "chatgpt.com", "/backend-api/codex/responses",
+		"Authorization", "Bearer outpost:credential:CODEX_ACCESS_TOKEN")); status != http.StatusOK {
+		t.Fatalf("the request to chatgpt.com: %d %q", status, body)
+	}
+	got := p.u.Requests("chatgpt.com")
+	if len(got) != before+1 {
+		t.Fatalf("chatgpt.com received %d requests, want one", len(got)-before)
+	}
+	token, _ := strings.CutPrefix(got[len(got)-1].Header.Get("Authorization"), "Bearer ")
+	return token
+}
+
+func TestProxy_CodexAccessToken(t *testing.T) {
+	t.Parallel()
+	clock := servertest.NewClock()
+	// On a whole second, as a JWT's exp is, so that "5 minutes left" is
+	// exactly that.
+	clock.Set(clock.Now().Truncate(time.Second))
+	p := newEgressed(t, nil, servertest.WithClock(clock))
+	tokenEndpoint(p.u, clock.Now, http.StatusOK, 0)
+	n, login := p.codexTask(t, servertest.CodexAuthJSON(t, clock.Now().Add(10*time.Minute)), map[string]any{"mode": "full"})
+	p.waitState(t, n, "idle")
+	auth := p.auth(t, n)
+
+	if got := p.codexBearer(t, auth); got != login.AccessToken || len(p.u.Requests("auth.openai.com")) != 0 {
+		t.Fatalf("chatgpt.com received %q with %d refreshes, want the login's token and none", got, len(p.u.Requests("auth.openai.com")))
+	}
+	clock.Advance(5 * time.Minute)
+	if got := p.codexBearer(t, auth); got != login.AccessToken || len(p.u.Requests("auth.openai.com")) != 0 {
+		t.Fatalf("with 5 minutes left chatgpt.com received %q with %d refreshes", got, len(p.u.Requests("auth.openai.com")))
+	}
+	clock.Advance(time.Minute)
+	got := p.codexBearer(t, auth)
+	refreshed, _ := accounts.ParseAuthJSON([]byte(p.storedLogin(t)))
+	if len(p.u.Requests("auth.openai.com")) != 1 || got == login.AccessToken || got != refreshed.AccessToken {
+		t.Fatalf("with 4 minutes left chatgpt.com received %q after %d refreshes; the stored token is %q", got, len(p.u.Requests("auth.openai.com")), refreshed.AccessToken)
+	}
+}
+
+func TestProxy_CodexRefreshFails(t *testing.T) {
+	t.Parallel()
+	const notice = "could not be refreshed: "
+	for _, tc := range []struct {
+		name   string
+		status int
+		delay  time.Duration
+		fails  bool
+	}{
+		{"the endpoint answers 400", http.StatusBadRequest, 0, true},
+		{"the endpoint answers too late", http.StatusOK, 110 * time.Millisecond, true},
+		{"the endpoint answers in time", http.StatusOK, 90 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := servertest.NewClock()
+			p := newEgressed(t, nil, servertest.WithClock(clock), servertest.WithCodexRefreshTimeout(100*time.Millisecond))
+			tokenEndpoint(p.u, clock.Now, tc.status, tc.delay)
+			original := servertest.CodexAuthJSON(t, clock.Now().Add(time.Minute))
+			n, login := p.codexTask(t, original, map[string]any{"mode": "full"})
+			p.waitState(t, n, "idle")
+			auth := p.auth(t, n)
+			notices := func() []string {
+				var out []string
+				for _, e := range ofKind(p.transcript(t, p.memberKey, n), "notice") {
+					if text, _ := e.Data["text"].(string); strings.Contains(text, notice) {
+						out = append(out, text)
+					}
+				}
+				return out
+			}
+			if !tc.fails {
+				if p.storedLogin(t) == original || len(notices()) != 0 {
+					t.Fatalf("the refresh in time: stored login changed %v, notices %q", p.storedLogin(t) != original, notices())
+				}
+				return
+			}
+			for range 2 {
+				if got := p.codexBearer(t, auth); got != login.AccessToken {
+					t.Fatalf("chatgpt.com received %q, want the old token", got)
+				}
+			}
+			got := notices()
+			if p.storedLogin(t) != original || len(got) != 1 {
+				t.Fatalf("the stored login changed: %v; notices %q, want one", p.storedLogin(t) != original, got)
+			}
+			if !strings.HasPrefix(got[0], "the ChatGPT login of account ") || !strings.HasSuffix(got[0], "; reconnect the account") {
+				t.Fatalf("the notice is %q", got[0])
+			}
+			clock.Advance(59 * time.Minute)
+			p.codexBearer(t, auth)
+			if got := notices(); len(got) != 1 {
+				t.Fatalf("59 minutes on: notices %q, want still one", got)
+			}
+			clock.Advance(2 * time.Minute)
+			p.codexBearer(t, auth)
+			if got := notices(); len(got) != 2 {
+				t.Fatalf("61 minutes on: notices %q, want two", got)
+			}
+		})
 	}
 }

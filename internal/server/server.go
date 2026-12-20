@@ -4,12 +4,14 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,6 +146,9 @@ type Options struct {
 	// in order; nil means /etc/ssl/certs/ca-certificates.crt,
 	// /etc/pki/tls/certs/ca-bundle.crt and /etc/ssl/cert.pem.
 	CABundlePaths []string
+	// CodexTimeout bounds a refresh of a Codex ChatGPT login; zero means
+	// 10 s.
+	CodexTimeout time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -381,6 +386,23 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 }
 
 // logger is the server's logger, slog.Default() when none is set.
+// codexLogins refreshes the Codex ChatGPT logins at the default token
+// endpoint, reached as the egress proxy reaches the hosts it intercepts
+// for: through its dialer, trusting UpstreamRoots.
+func codexLogins(db *apikit.DB, v *vault.Vault, opts Options) *accounts.CodexLogins {
+	dial := opts.EgressDial
+	if dial == nil {
+		dial = guard.DialUpstream
+	}
+	return &accounts.CodexLogins{
+		DB: db.SqlDB, Vault: v, Now: opts.Now, Timeout: opts.CodexTimeout,
+		Client: &http.Client{Transport: &http.Transport{
+			DialContext: dial, TLSClientConfig: &tls.Config{RootCAs: opts.UpstreamRoots, MinVersion: tls.VersionTLS12},
+			ForceAttemptHTTP2: true,
+		}},
+	}
+}
+
 // startGuard mounts the guard's routes, starts the egress proxy and
 // installs the guard in every claude-code session the runner starts.
 func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
@@ -453,7 +475,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 		Now: opts.Now, IdleScale: opts.IdleScale,
 		SleepCheckEvery: opts.SleepCheckEvery, CheckinTick: opts.CheckinTick, CIPollEvery: opts.CIPollEvery,
 		TaskNetwork: opts.TaskNetwork, PreviewWait: opts.PreviewWait, TerminalWait: opts.TerminalWait,
-		ProxyCA: ca.CertPEM(), CABundlePaths: opts.CABundlePaths,
+		ProxyCA: ca.CertPEM(), CABundlePaths: opts.CABundlePaths, CodexLogins: codexLogins(db, v, opts),
 	}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
 	runner.SetSessionURL(sessionURL)

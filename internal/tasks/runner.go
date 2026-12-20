@@ -89,11 +89,14 @@ type Runner struct {
 	sessionURL func() string
 	egressPort func() string
 
-	mu       sync.Mutex
-	closed   bool
-	locks    map[int64]*sync.Mutex
-	sessions map[int64]*session
-	procs    map[*trackedProc]struct{}
+	mu     sync.Mutex
+	closed bool
+	// refreshNoticed is when each task was last told that a Codex login
+	// could not be refreshed.
+	refreshNoticed map[int64]time.Time
+	locks          map[int64]*sync.Mutex
+	sessions       map[int64]*session
+	procs          map[*trackedProc]struct{}
 	// holds counts the holds open on each task (Hold), scripts the
 	// workspace scripts running for it.
 	holds   map[int64]int
@@ -304,13 +307,78 @@ func (r *Runner) Credential(ctx context.Context, n int64, name string) (string, 
 		return "", false
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	s, ok := r.sessions[n]
-	if !ok {
-		return "", false
+	var account storedAccount
+	var v string
+	if ok {
+		if s.run != nil {
+			account = s.run.account
+		}
+		v, ok = s.given[name]
 	}
-	v, ok := s.given[name]
+	r.mu.Unlock()
+	if name == accounts.CodexAccessToken && isCodexLogin(account) && r.opts.CodexLogins != nil {
+		tokens, err := r.opts.CodexLogins.Current(ctx, account.ID)
+		var refresh *accounts.RefreshError
+		switch {
+		case errors.As(err, &refresh):
+			r.refreshNotice(ctx, n, account.ID, refresh)
+		case err != nil:
+			r.log.Warn("reading a codex login", "task", n, "error", err)
+			return "", false
+		}
+		return tokens.AccessToken, true
+	}
 	return v, ok
+}
+
+// isCodexLogin reports whether the account is a Codex ChatGPT login.
+func isCodexLogin(a storedAccount) bool {
+	return a.Agent == accounts.AgentCodex && a.Kind == accounts.KindSubscription
+}
+
+// codexCredential answers the session's credential of a Codex ChatGPT
+// login: the container's auth.json, made after any refresh. A login that
+// cannot be read fails the start; a refresh that fails goes on with the
+// stored tokens and tells the member.
+func (r *Runner) codexCredential(ctx context.Context, t *task, account storedAccount, stored []byte) (string, error) {
+	if r.opts.CodexLogins == nil {
+		return string(stored), nil
+	}
+	tokens, err := r.opts.CodexLogins.Current(ctx, account.ID)
+	var refresh *accounts.RefreshError
+	switch {
+	case errors.As(err, &refresh):
+		r.refreshNotice(ctx, t.number, account.ID, refresh)
+	case err != nil && strings.HasPrefix(err.Error(), "codex login: "):
+		return "", failed("%s", err.Error())
+	case err != nil:
+		return "", err
+	}
+	return string(accounts.ContainerAuthJSON(tokens, r.now())), nil
+}
+
+// refreshNotice tells task n's member that the Codex login of the account
+// could not be refreshed, at most once an hour.
+func (r *Runner) refreshNotice(ctx context.Context, n int64, accountID string, refresh *accounts.RefreshError) {
+	now := r.now()
+	r.mu.Lock()
+	last, told := r.refreshNoticed[n]
+	if told && now.Sub(last) < time.Hour {
+		r.mu.Unlock()
+		return
+	}
+	if r.refreshNoticed == nil {
+		r.refreshNoticed = map[int64]time.Time{}
+	}
+	r.refreshNoticed[n] = now
+	r.mu.Unlock()
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		r.log.Warn("telling a codex login's refresh failed", "task", n, "error", err)
+		return
+	}
+	r.notice(ctx, t, "the ChatGPT login of account "+accountID+" could not be refreshed: "+refresh.Reason+"; reconnect the account")
 }
 
 // session returns task n's session, made when it has none; r.mu is held.
@@ -776,9 +844,15 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 // held. The agent's session id is stored as soon as the driver knows it,
 // before the agent writes any event.
 func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string, resume bool, account storedAccount) (*agentRun, error) {
-	credential, err := r.vault.Open(account.sealed)
+	opened, err := r.vault.Open(account.sealed)
 	if err != nil {
 		return nil, fmt.Errorf("opening the credential of task %d: %w", t.number, err)
+	}
+	credential := string(opened)
+	if t.agent == accounts.AgentCodex && isCodexLogin(account) {
+		if credential, err = r.codexCredential(ctx, t, account, opened); err != nil {
+			return nil, err
+		}
 	}
 	driver, err := agent.For(t.agent)
 	if err != nil {
@@ -796,7 +870,7 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	}
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
 		Agent: t.agent, Model: t.model, SessionID: sessionID, MCP: mcp,
-		Credential: string(credential), CredentialKind: account.Kind, Env: given, Guard: r.guardOf(t.number),
+		Credential: credential, CredentialKind: account.Kind, Env: given, Guard: r.guardOf(t.number),
 		Logger: r.log.With("task", t.number),
 		OnSession: func(sid string) {
 			err := r.exec(context.Background(), `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, sid, t.id)

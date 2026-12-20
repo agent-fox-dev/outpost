@@ -87,6 +87,9 @@ type Options struct {
 	// CABundlePaths are where a task's image may keep its CA bundle, tried
 	// in order.
 	CABundlePaths []string
+	// CodexLogins refreshes the Codex ChatGPT logins on the server; nil
+	// gives a session the stored login as it is.
+	CodexLogins *accounts.CodexLogins
 }
 
 // DefaultCABundlePaths are where images keep their CA bundle: Debian and

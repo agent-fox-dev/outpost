@@ -1,6 +1,8 @@
 package tasks_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
@@ -392,6 +395,100 @@ func TestStartSession_Isolation(t *testing.T) {
 	})
 }
 
+// codexTask creates a codex task of the member on a ChatGPT login of the
+// auth.json given, and answers its number and the login's tokens.
+func (f *fixture) codexTask(t *testing.T, auth string, extra map[string]any) (int64, accounts.Tokens) {
+	t.Helper()
+	f.s.ConnectAccountCredential(t, f.memberKey, "codex", "subscription", "login", auth)
+	login, _ := accounts.ParseAuthJSON([]byte(auth))
+	body := map[string]any{"workspace": "web", "agent": "codex", "model": "gpt-5-codex", "prompt": "hello"}
+	maps.Copy(body, extra)
+	return f.create(t, f.memberKey, body).Number, login
+}
+
+// jwtPart decodes the part of a JWT.
+func jwtPart(t *testing.T, part string) map[string]any {
+	t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(part)
+	if err != nil {
+		t.Fatalf("the JWT part %q: %v", part, err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("the JWT part %s: %v", b, err)
+	}
+	return m
+}
+
+func TestStartSession_CodexLogin(t *testing.T) {
+	t.Parallel()
+	clock := servertest.NewClock()
+	f := newFixture(t, servertest.WithClock(clock))
+	f.gitWorkspace(t, "web", nil)
+	n, login := f.codexTask(t, servertest.CodexAuthJSON(t, clock.Now().Add(2*time.Hour)), nil)
+	f.waitState(t, n, "idle")
+
+	path := filepath.Join(f.eng.VolumeDir(containerName(n)), "home", ".codex", "auth.json")
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("auth.json: %v, mode %v; want 0600", err, info.Mode().Perm())
+	}
+	b, _ := os.ReadFile(path)
+	for _, token := range []string{login.AccessToken, login.RefreshToken, login.IDToken} {
+		if strings.Contains(string(b), token) {
+			t.Fatalf("auth.json holds the login's token %q", token)
+		}
+	}
+	var auth struct {
+		AuthMode    string            `json:"auth_mode"`
+		APIKey      json.RawMessage   `json:"OPENAI_API_KEY"`
+		Tokens      map[string]string `json:"tokens"`
+		LastRefresh string            `json:"last_refresh"`
+	}
+	if err := json.Unmarshal(b, &auth); err != nil {
+		t.Fatalf("auth.json %s: %v", b, err)
+	}
+	if auth.AuthMode != "chatgptAuthTokens" || string(auth.APIKey) != "null" || auth.Tokens["access_token"] != "outpost:credential:CODEX_ACCESS_TOKEN" ||
+		auth.Tokens["refresh_token"] != "" || auth.Tokens["account_id"] != login.AccountID || auth.LastRefresh != clock.Now().Format(time.RFC3339) {
+		t.Fatalf("auth.json is %s", b)
+	}
+	parts := strings.Split(auth.Tokens["id_token"], ".")
+	if len(parts) != 3 || parts[2] != "placeholder" || jwtPart(t, parts[0])["alg"] != "none" {
+		t.Fatalf("the id token is %q", auth.Tokens["id_token"])
+	}
+	claims := jwtPart(t, parts[1])
+	authClaim, _ := json.Marshal(claims["https://api.openai.com/auth"])
+	want, _ := json.Marshal(servertest.CodexAuthClaim)
+	if claims["iss"] != "https://auth.openai.com" || claims["aud"] != "codex" || claims["exp"] != float64(clock.Now().Add(time.Hour).Unix()) ||
+		claims["email"] != servertest.CodexEmail || string(authClaim) != string(want) {
+		t.Fatalf("the id token's claims are %v", claims)
+	}
+}
+
+func TestStartSession_CodexLoginLacksField(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gitWorkspace(t, "web", nil)
+	for _, field := range []string{"access_token", "refresh_token", "account_id"} {
+		t.Run(field, func(t *testing.T) {
+			var auth map[string]any
+			_ = json.Unmarshal([]byte(servertest.CodexAuthJSON(t, time.Now().Add(time.Hour))), &auth)
+			delete(auth["tokens"].(map[string]any), field)
+			b, _ := json.Marshal(auth)
+			_, key := f.s.MakeMember(t, "m-"+strings.ReplaceAll(field, "_", "-"))
+			f.s.ConnectAccountCredential(t, key, "codex", "subscription", "login", string(b))
+			n := f.create(t, key, map[string]any{"workspace": "web", "agent": "codex", "model": "gpt-5-codex", "prompt": "hello"}).Number
+			f.waitState(t, n, "failed")
+			if got, want := f.stored(t, n, "failure"), "codex login: auth.json lacks tokens."+field; got != want {
+				t.Fatalf("the failure is %q, want %q", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(f.eng.VolumeDir(containerName(n)), "home", ".codex", "auth.json")); err == nil {
+				t.Fatal("the failed start wrote auth.json")
+			}
+		})
+	}
+}
+
 func TestStartSession_AgentCredential(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -412,8 +509,16 @@ func TestStartSession_AgentCredential(t *testing.T) {
 		t.Run(tc.agent+" "+tc.kind, func(t *testing.T) {
 			t.Parallel()
 			_, key := f.s.MakeMember(t, tc.login)
-			f.s.ConnectAccount(t, key, tc.agent, tc.kind, "acct-"+tc.login)
 			credential := servertest.AccountCredential("acct-" + tc.login)
+			var login accounts.Tokens
+			if tc.variable == "" {
+				// A Codex subscription is a ChatGPT login's auth.json.
+				credential = servertest.CodexAuthJSON(t, time.Now().Add(2*time.Hour))
+				login, _ = accounts.ParseAuthJSON([]byte(credential))
+				f.s.ConnectAccountCredential(t, key, tc.agent, tc.kind, "acct-"+tc.login, credential)
+			} else {
+				f.s.ConnectAccount(t, key, tc.agent, tc.kind, "acct-"+tc.login)
+			}
 			v := f.create(t, key, map[string]any{"workspace": "web", "agent": tc.agent, "model": tc.model, "prompt": "hello"})
 			n := v.Number
 			f.waitState(t, n, "idle")
@@ -429,6 +534,16 @@ func TestStartSession_AgentCredential(t *testing.T) {
 				got := run.Env[place]
 				if place == "" {
 					got = string(auth)
+				}
+				if place == "" && tc.variable == "" {
+					// The container's auth.json holds none of the login's
+					// tokens.
+					for _, token := range []string{login.AccessToken, login.RefreshToken, login.IDToken} {
+						if token == "" || strings.Contains(got, token) {
+							t.Errorf("auth.json holds the login's token %q", token)
+						}
+					}
+					continue
 				}
 				if want := place == tc.variable; (got == credential) != want {
 					t.Errorf("%q holds %q; the credential belongs there: %v", place, got, want)

@@ -3,7 +3,7 @@
   "spec_id": "20",
   "spec_name": "credential_proxy",
   "schema_version": 3,
-  "updated_at": "2026-12-20T22:39:40Z",
+  "updated_at": "2026-12-20T22:49:31Z",
   "activation": {
     "profile": "full",
     "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
@@ -643,7 +643,238 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_CodexLogin",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            },
+            {
+              "test": "./internal/tasks:TestStartSession_AgentCredential",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            },
+            {
+              "test": "./internal/accounts:TestContainerAuthJSON",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "02bc7b4aed52b079e0706546e8396325d5505ff54f675ec4ed0cdb4a73fc17ef"
+            },
+            {
+              "path": "internal/accounts/codexlogin_test.go",
+              "red": "35b54e2507885e1b584a1ba86ed9f31160264ccc7feedb522da0b487c59df692"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestCodexLogins_RefreshesNearTheEnd",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/codexlogin_test.go",
+              "red": "35b54e2507885e1b584a1ba86ed9f31160264ccc7feedb522da0b487c59df692"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "the access-token test puts its clock on a whole second, as a JWT exp is, so that \"5 minutes left\" is exact",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_CodexAccessToken",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "845f2be71ae739b52063ae22cd933ba2edf28f39ab9ecc7f599d0eb4c0e930ca",
+              "green": "27a0a3e705692a3b5b7e89ed3c4f7ca6776c6a39decd070ba5be2fd302139183"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/accounts:TestCodexLogins_RefreshesOnce",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/accounts/codexlogin_test.go",
+              "red": "35b54e2507885e1b584a1ba86ed9f31160264ccc7feedb522da0b487c59df692"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "changed_after_red": "the access-token test puts its clock on a whole second, as a JWT exp is, so that \"5 minutes left\" is exact",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_CodexRefreshFails",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            },
+            {
+              "test": "./internal/accounts:TestCodexLogins_TenSecondsByDefault",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "845f2be71ae739b52063ae22cd933ba2edf28f39ab9ecc7f599d0eb4c0e930ca",
+              "green": "27a0a3e705692a3b5b7e89ed3c4f7ca6776c6a39decd070ba5be2fd302139183"
+            },
+            {
+              "path": "internal/accounts/codexlogin_test.go",
+              "red": "35b54e2507885e1b584a1ba86ed9f31160264ccc7feedb522da0b487c59df692"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_CodexLoginLacksField",
+              "failed": {
+                "at": "2026-12-20T22:44:35Z",
+                "tree": "4cb6593426ab5984640022f058a88e1f28871ad2",
+                "commit": "74abae025d8c5022930525f51c4edd1d7427b2a4",
+                "patch": "9c2fd6955cf667c00ad96b9dc2c66303f0ebe2b53277899aacf9900c853ded10"
+              },
+              "passed": {
+                "at": "2026-12-20T22:49:26Z",
+                "tree": "4a73793c80f145ab67a7822f85add6ad6cc57be8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "02bc7b4aed52b079e0706546e8396325d5505ff54f675ec4ed0cdb4a73fc17ef"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/accounts/codexlogin.go",
+          "sha256": "4cb4cf84258f9701e42d072f19ea975d7c14aa2e2b4ff80534e13c58f2533f95"
+        },
+        {
+          "path": "internal/accounts/codexlogin_test.go",
+          "sha256": "35b54e2507885e1b584a1ba86ed9f31160264ccc7feedb522da0b487c59df692"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "b0b5229b2dafc6c761f60bbb02ce58f724afe0e6d33ca0e1e221fe865c620786"
+        },
+        {
+          "path": "internal/servertest/fixtures.go",
+          "sha256": "58fa6d4d6b1441297f574bca6484bb231487ebb548a14136311c3d7fe514c339"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "94d245de8aa234bb4fd9fb464358812c7e5210b8b7d9c4cc23796a943d43b313"
+        },
+        {
+          "path": "internal/tasks/proxy_e2e_test.go",
+          "sha256": "845f2be71ae739b52063ae22cd933ba2edf28f39ab9ecc7f599d0eb4c0e930ca"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "5d2bded8f6ce25d03d54e97a371674f81c1db732182340137debce26378c3688"
+        },
+        {
+          "path": "internal/tasks/start_test.go",
+          "sha256": "02bc7b4aed52b079e0706546e8396325d5505ff54f675ec4ed0cdb4a73fc17ef"
+        }
+      ]
     },
     {
       "id": 5,

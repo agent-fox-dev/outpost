@@ -1,11 +1,16 @@
 package servertest
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // MillisUTC matches an RFC 3339 UTC time with milliseconds, the times of
@@ -36,6 +41,60 @@ func (s *Server) ConnectAccount(t testing.TB, credential, agent, kind, name stri
 	return s.created(t, "/api/v1/me/accounts", credential, map[string]any{
 		"agent": agent, "kind": kind, "name": name, "credential": AccountCredential(name),
 	})
+}
+
+// ConnectAccountCredential connects an agent account with the credential
+// given for the holder of memberKey, as ConnectAccount does with its
+// fixed one.
+func (s *Server) ConnectAccountCredential(t testing.TB, memberKey, agent, kind, name, credential string) Account {
+	t.Helper()
+	return s.created(t, "/api/v1/me/accounts", memberKey, map[string]any{
+		"agent": agent, "kind": kind, "name": name, "credential": credential,
+	})
+}
+
+// CodexJWT is a JWT of the claims, signed with nothing a test checks.
+func CodexJWT(claims map[string]any) string {
+	enc := func(v any) string {
+		b, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	return enc(map[string]any{"alg": "RS256", "typ": "JWT"}) + "." + enc(claims) + ".c2lnbmF0dXJl"
+}
+
+// CodexEmail and CodexAuthClaim are the claims of CodexAuthJSON's id
+// token that the container's synthesized id token copies.
+const CodexEmail = "member@example.test"
+
+// CodexAuthClaim is the https://api.openai.com/auth claim of
+// CodexAuthJSON's id token.
+var CodexAuthClaim = map[string]any{"chatgpt_plan_type": "plus", "chatgpt_account_id": "chatgpt-account"}
+
+// CodexAuthJSON is the auth.json of a Codex ChatGPT login whose access
+// token expires at expires: tokens of its own, an id token with an email
+// and an https://api.openai.com/auth claim, and an account id.
+func CodexAuthJSON(t testing.TB, expires time.Time) string {
+	t.Helper()
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	id := hex.EncodeToString(b)
+	auth, err := json.Marshal(map[string]any{
+		"OPENAI_API_KEY": nil,
+		"tokens": map[string]any{
+			"id_token": CodexJWT(map[string]any{"iss": "https://auth.openai.com", "aud": "codex-" + id, "exp": expires.Unix(),
+				"email": CodexEmail, "https://api.openai.com/auth": CodexAuthClaim}),
+			"access_token":  CodexJWT(map[string]any{"exp": expires.Unix(), "jti": "access-" + id}),
+			"refresh_token": "refresh-" + id,
+			"account_id":    "account-" + id,
+		},
+		"last_refresh": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(auth)
 }
 
 // AddTeamKey adds a team key with TeamKeyCredential(agent, name) through
