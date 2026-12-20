@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "sleep_wake_and_waiting",
   "schema_version": 3,
-  "updated_at": "2026-12-20T16:33:15Z",
+  "updated_at": "2026-12-20T16:38:39Z",
   "activation": {
     "profile": "full",
     "intent_hash": "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c",
@@ -1046,7 +1046,107 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWaitCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-20T16:35:26Z",
+                "tree": "2e62f704e7429ed5b27720dfc369bd4130818f6b",
+                "commit": "c7f5ff52be3c236a12fde6a005615ac4c14e6559",
+                "patch": "24828d7a8c222d9c5beb420c7aa0820868c4f510cb25dead209512eaabc407de"
+              },
+              "passed": {
+                "at": "2026-12-20T16:38:31Z",
+                "tree": "760e01f12bebfe39461a2b873c44dd9a6cb09d1d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_wait_test.go",
+              "red": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestTerminalCommand",
+              "failed": {
+                "at": "2026-12-20T16:35:26Z",
+                "tree": "2e62f704e7429ed5b27720dfc369bd4130818f6b",
+                "commit": "c7f5ff52be3c236a12fde6a005615ac4c14e6559",
+                "patch": "24828d7a8c222d9c5beb420c7aa0820868c4f510cb25dead209512eaabc407de"
+              },
+              "passed": {
+                "at": "2026-12-20T16:38:31Z",
+                "tree": "760e01f12bebfe39461a2b873c44dd9a6cb09d1d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_wait_test.go",
+              "red": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWaitCommands_Errors",
+              "failed": {
+                "at": "2026-12-20T16:35:26Z",
+                "tree": "2e62f704e7429ed5b27720dfc369bd4130818f6b",
+                "commit": "c7f5ff52be3c236a12fde6a005615ac4c14e6559",
+                "patch": "24828d7a8c222d9c5beb420c7aa0820868c4f510cb25dead209512eaabc407de"
+              },
+              "passed": {
+                "at": "2026-12-20T16:38:31Z",
+                "tree": "760e01f12bebfe39461a2b873c44dd9a6cb09d1d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_wait_test.go",
+              "red": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "c4fc109c3bd4a5d569a9c6db49a277331ace0a836b3ed19b5f1f3e2f6d93c0ce"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "f197330aa26b2d9e04812bee9432e90bf2920e35f600840bac5b58b28e2ac232"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "feb7ed94ac3cdbca46140ae21d86d3089ece034ea6ffcce0fdce439983f443dd"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "fe60c82390716b4e72534ae958706e4ba1345d02b8f81bfd4b6526f12e70c952"
+        },
+        {
+          "path": "internal/cli/tasks_wait.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/tasks_wait_test.go",
+          "sha256": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+        }
+      ]
     },
     {
       "id": 7,
