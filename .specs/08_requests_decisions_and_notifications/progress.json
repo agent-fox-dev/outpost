@@ -3,7 +3,7 @@
   "spec_id": "08",
   "spec_name": "requests_decisions_and_notifications",
   "schema_version": 3,
-  "updated_at": "2026-12-20T18:12:45Z",
+  "updated_at": "2026-12-20T18:15:41Z",
   "activation": {
     "profile": "full",
     "intent_hash": "85651c5a8b1976a7351f6f48a3983ea2c2ee8aa661a25649a0cb63b4980beca3",
@@ -918,7 +918,45 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_AskAndAnswer",
+              "passed": {
+                "at": "2026-12-20T18:15:37Z",
+                "tree": "364986b0008b96e9b90d46de0b8b77b6a19f2738"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "0bcfe9f60a67ac9a1b5134d3908c02abdda5422cfa8e683afbc12b1c0128cc55"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./internal/decisions:TestDecisionFlow",
+              "passed": {
+                "at": "2026-12-20T18:15:37Z",
+                "tree": "364986b0008b96e9b90d46de0b8b77b6a19f2738"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/decisions/e2e_test.go",
+              "red": "bbbe4f5371b4aa63acda4f8e308a6ce1bc439f7d6011d2955fa3a6c22c5b568f"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
