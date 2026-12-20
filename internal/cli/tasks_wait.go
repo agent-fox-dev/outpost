@@ -190,9 +190,28 @@ func newTerminalCmd() *cobra.Command {
 			path := field(answer, "url")
 			base := strings.TrimRight(client.EndpointURL(), "/")
 			socket := "ws" + strings.TrimPrefix(base, "http") + path
-			return runTerminal(cmd.Context(), socket, in, cmd.OutOrStdout())
+			err = runTerminal(cmd.Context(), socket, in, cmd.OutOrStdout())
+			var refused *apikit.APIError
+			if errors.As(err, &refused) {
+				return apikit.CLIHandleError(cmd, err)
+			}
+			return err
 		},
 	}
+}
+
+// socketRefused is the API's error of a terminal socket the server
+// answered with an error status: its envelope's code and message, else
+// the status.
+func socketRefused(resp *http.Response) *apikit.APIError {
+	var envelope struct {
+		Error apikit.APIError `json:"error"`
+	}
+	if resp.Body != nil && json.NewDecoder(resp.Body).Decode(&envelope) == nil &&
+		envelope.Error.Code != 0 && envelope.Error.Message != "" {
+		return &envelope.Error
+	}
+	return &apikit.APIError{Code: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
 }
 
 // runTerminal dials the terminal's WebSocket and relays the local
@@ -200,8 +219,11 @@ func newTerminalCmd() *cobra.Command {
 // then its input as binary frames, writing the output to out. It ends
 // when the shell does, the local terminal restored.
 func runTerminal(ctx context.Context, socket string, in *os.File, out io.Writer) error {
-	conn, _, err := websocket.Dial(ctx, socket, nil)
+	conn, resp, err := websocket.Dial(ctx, socket, nil)
 	if err != nil {
+		if resp != nil && resp.StatusCode >= 400 {
+			return socketRefused(resp)
+		}
 		return fmt.Errorf("opening the terminal: %w", err)
 	}
 	defer conn.CloseNow()

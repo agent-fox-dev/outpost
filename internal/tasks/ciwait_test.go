@@ -177,92 +177,44 @@ type ciCase struct {
 	lines  []string                 // the message's check lines
 }
 
+// doneRun is a completed check run with its conclusion.
+func doneRun(name, conclusion string) fakegithub.CheckRun {
+	return fakegithub.CheckRun{Name: name, Status: "completed", Conclusion: conclusion}
+}
+
 func TestCIWait_Result(t *testing.T) {
 	t.Parallel()
-	done := func(name, conclusion string) fakegithub.CheckRun {
-		return fakegithub.CheckRun{Name: name, Status: "completed", Conclusion: conclusion}
-	}
 	many := []fakegithub.CheckRun{}
 	for i := 1; i <= 30; i++ {
-		many = append(many, done(fmt.Sprintf("job-%02d", i), "success"))
+		many = append(many, doneRun(fmt.Sprintf("job-%02d", i), "success"))
 	}
-	many = append(many, done("job-31", "failure"))
+	many = append(many, doneRun("job-31", "failure"))
 	manyLines := []string{}
 	for _, r := range many {
 		manyLines = append(manyLines, r.Name+": "+r.Conclusion)
 	}
 	github := []ciCase{
-		{name: "all success", runs: []fakegithub.CheckRun{done("test", "success"), done("lint", "success")},
+		{name: "all success", runs: []fakegithub.CheckRun{doneRun("test", "success"), doneRun("lint", "success")},
 			state: "passed", lines: []string{"lint: success", "test: success"}},
-		{name: "one failure", runs: []fakegithub.CheckRun{done("test", "failure"), done("lint", "success")},
+		{name: "one failure", runs: []fakegithub.CheckRun{doneRun("test", "failure"), doneRun("lint", "success")},
 			state: "failed", lines: []string{"lint: success", "test: failure"}},
-		{name: "one cancelled", runs: []fakegithub.CheckRun{done("test", "cancelled"), done("lint", "success")},
+		{name: "one cancelled", runs: []fakegithub.CheckRun{doneRun("test", "cancelled"), doneRun("lint", "success")},
 			state: "failed", lines: []string{"lint: success", "test: cancelled"}},
-		{name: "neutral and skipped with a success", runs: []fakegithub.CheckRun{done("a", "neutral"), done("b", "skipped"), done("c", "success")},
+		{name: "neutral and skipped with a success", runs: []fakegithub.CheckRun{doneRun("a", "neutral"), doneRun("b", "skipped"), doneRun("c", "success")},
 			state: "passed", lines: []string{"a: neutral", "b: skipped", "c: success"}},
-		{name: "neutral and skipped alone", runs: []fakegithub.CheckRun{done("a", "neutral"), done("b", "skipped")},
+		{name: "neutral and skipped alone", runs: []fakegithub.CheckRun{doneRun("a", "neutral"), doneRun("b", "skipped")},
 			state: "failed", lines: []string{"a: neutral", "b: skipped"}},
 		{name: "31 runs over two pages", runs: many, state: "failed", lines: manyLines},
 	}
 	for _, tc := range github {
 		t.Run("github "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			f, clock := newClockFixture(t)
-			g := fakegithub.New(t)
-			repo := f.githubWorkspace(t, g, "gh")
-			n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
-			f.waitState(t, n, "idle")
-			ref := fmt.Sprintf("outpost/%d", n)
-			sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
-			w := f.waiting(t, n, ref)
-			f.putToSleep(t, clock, n)
-
-			// A run still in progress keeps the wait waiting.
-			g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{{Name: "test", Status: "in_progress"}})
-			clock.Advance(time.Minute)
-			f.pollCI(t)
-			if got := f.storedWaits(t, n)[0].State; got != "waiting" {
-				t.Fatalf("with a run in progress the wait is %s, want waiting", got)
-			}
-			f.wantState(t, n, "asleep", "while CI runs")
-
-			g.SetCheckRuns("acme/gh", sha, tc.runs)
-			clock.Advance(time.Minute)
-			f.pollCI(t)
-			want := "CI for " + ref + " at " + sha[:7] + ": " + tc.state + "\n" + strings.Join(tc.lines, "\n")
-			eventually(t, "the CI result delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
-			if got := f.ciTurns(t, n); got[0] != want {
-				t.Fatalf("the agent received %q, want %q", got[0], want)
-			}
-			if got := f.storedWaits(t, n)[0]; got.ID != w.ID || got.State != tc.state {
-				t.Fatalf("the wait is %+v, want %s", got, tc.state)
-			}
-			if indexOf(f.storedEvents(t, n), "notice", "woken by a CI result") < 0 {
-				t.Fatalf("no notice %q", "woken by a CI result")
-			}
-			if u := userEvent(t, f.storedEvents(t, n), want); u.Author == nil || *u.Author != "outpost" {
-				t.Fatalf("the CI message is by %v, want outpost", u.Author)
-			}
+			ciResultOnGitHub(t, tc)
 		})
 	}
-
 	t.Run("github on an awake task", func(t *testing.T) {
 		t.Parallel()
-		f, clock := newClockFixture(t)
-		g := fakegithub.New(t)
-		repo := f.githubWorkspace(t, g, "gh")
-		n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
-		f.waitState(t, n, "idle")
-		ref := fmt.Sprintf("outpost/%d", n)
-		sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
-		f.waiting(t, n, ref)
-		g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{done("test", "success")})
-		clock.Advance(time.Minute)
-		f.pollCI(t)
-		eventually(t, "the CI result as a turn", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
-		if indexOf(f.storedEvents(t, n), "notice", "woken by a CI result") >= 0 {
-			t.Fatal("an awake task was woken")
-		}
+		ciResultOnAnAwakeTask(t)
 	})
 
 	parley := []ciCase{
@@ -276,39 +228,144 @@ func TestCIWait_Result(t *testing.T) {
 	for _, tc := range parley {
 		t.Run("parley "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			f, clock := newClockFixture(t)
-			p := fakeparley.New(t)
-			f.parleyWorkspace(t, p, "pw", nil)
-			n := f.create(t, f.memberKey, taskBody("pw", "hello", nil)).Number
-			f.waitState(t, n, "idle")
-			ref, fork := fmt.Sprintf("outpost/%d", n), fmt.Sprintf("pw--t%d", n)
-			sha := p.Repo(fork).Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
-			f.waiting(t, n, ref)
-			f.putToSleep(t, clock, n)
-			// The change's first version had another head; its checks are
-			// those of the version at the waited commit.
-			p.AddChange("pw", fakeparley.Change{Number: 3, State: "open", SourceWorkspace: fork, SourceBranch: ref, Version: 2, HeadSHA: sha})
-			p.SetChangeChecks("pw", 3, 1, []fakeparley.CheckResult{{Name: "test", Status: "failed"}})
-			p.SetChangeChecks("pw", 3, 2, tc.checks)
-			clock.Advance(time.Minute)
-			f.pollCI(t)
-			if tc.state == "waiting" {
-				time.Sleep(200 * time.Millisecond)
-				if got := f.storedWaits(t, n)[0].State; got != "waiting" {
-					t.Fatalf("with a check pending the wait is %s", got)
-				}
-				f.wantState(t, n, "asleep", "while a check is pending")
-				return
-			}
-			want := "CI for " + ref + " at " + sha[:7] + ": " + tc.state + "\n" + strings.Join(tc.lines, "\n")
-			eventually(t, "the CI result delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
-			if got := f.ciTurns(t, n); got[0] != want {
-				t.Fatalf("the agent received %q, want %q", got[0], want)
-			}
-			if got := f.storedWaits(t, n)[0].State; got != tc.state {
-				t.Fatalf("the wait is %s, want %s", got, tc.state)
-			}
+			ciResultOnParley(t, tc)
 		})
+	}
+}
+
+// ciResultOnGitHub has an asleep task wait for its branch on GitHub, first
+// with a run in progress and then with the case's runs, and checks what
+// the woken agent receives.
+func ciResultOnGitHub(t *testing.T, tc ciCase) {
+	f, clock := newClockFixture(t)
+	g := fakegithub.New(t)
+	repo := f.githubWorkspace(t, g, "gh")
+	n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
+	f.waitState(t, n, "idle")
+	ref := fmt.Sprintf("outpost/%d", n)
+	sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
+	w := f.waiting(t, n, ref)
+	f.putToSleep(t, clock, n)
+
+	// A run still in progress keeps the wait waiting.
+	g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{{Name: "test", Status: "in_progress"}})
+	clock.Advance(time.Minute)
+	f.pollCI(t)
+	if got := f.storedWaits(t, n)[0].State; got != "waiting" {
+		t.Fatalf("with a run in progress the wait is %s, want waiting", got)
+	}
+	f.wantState(t, n, "asleep", "while CI runs")
+
+	g.SetCheckRuns("acme/gh", sha, tc.runs)
+	clock.Advance(time.Minute)
+	f.pollCI(t)
+	want := f.wantCIResult(t, n, ref, sha, tc)
+	if got := f.storedWaits(t, n)[0]; got.ID != w.ID {
+		t.Fatalf("the wait is %+v, want wait %d", got, w.ID)
+	}
+	if indexOf(f.storedEvents(t, n), "notice", "woken by a CI result") < 0 {
+		t.Fatalf("no notice %q", "woken by a CI result")
+	}
+	if u := userEvent(t, f.storedEvents(t, n), want); u.Author == nil || *u.Author != "outpost" {
+		t.Fatalf("the CI message is by %v, want outpost", u.Author)
+	}
+}
+
+// ciResultOnAnAwakeTask checks that a result reaches an idle task as a
+// turn, without waking it.
+func ciResultOnAnAwakeTask(t *testing.T) {
+	f, clock := newClockFixture(t)
+	g := fakegithub.New(t)
+	repo := f.githubWorkspace(t, g, "gh")
+	n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
+	f.waitState(t, n, "idle")
+	ref := fmt.Sprintf("outpost/%d", n)
+	sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
+	f.waiting(t, n, ref)
+	g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{doneRun("test", "success")})
+	clock.Advance(time.Minute)
+	f.pollCI(t)
+	eventually(t, "the CI result as a turn", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
+	if indexOf(f.storedEvents(t, n), "notice", "woken by a CI result") >= 0 {
+		t.Fatal("an awake task was woken")
+	}
+}
+
+// ciResultOnParley has an asleep task wait for its branch in its Parley
+// fork, whose change's second version carries the case's checks.
+func ciResultOnParley(t *testing.T, tc ciCase) {
+	f, clock := newClockFixture(t)
+	p := fakeparley.New(t)
+	f.parleyWorkspace(t, p, "pw", nil)
+	n := f.create(t, f.memberKey, taskBody("pw", "hello", nil)).Number
+	f.waitState(t, n, "idle")
+	ref, fork := fmt.Sprintf("outpost/%d", n), fmt.Sprintf("pw--t%d", n)
+	sha := p.Repo(fork).Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
+	f.waiting(t, n, ref)
+	f.putToSleep(t, clock, n)
+	// The change's first version had another head; its checks are
+	// those of the version at the waited commit.
+	p.AddChange("pw", fakeparley.Change{Number: 3, State: "open", SourceWorkspace: fork, SourceBranch: ref, Version: 2, HeadSHA: sha})
+	p.SetChangeChecks("pw", 3, 1, []fakeparley.CheckResult{{Name: "test", Status: "failed"}})
+	p.SetChangeChecks("pw", 3, 2, tc.checks)
+	clock.Advance(time.Minute)
+	f.pollCI(t)
+	if tc.state == "waiting" {
+		time.Sleep(200 * time.Millisecond)
+		if got := f.storedWaits(t, n)[0].State; got != "waiting" {
+			t.Fatalf("with a check pending the wait is %s", got)
+		}
+		f.wantState(t, n, "asleep", "while a check is pending")
+		return
+	}
+	f.wantCIResult(t, n, ref, sha, tc)
+}
+
+// wantCIResult waits for task n's agent to receive the case's CI message
+// for the ref at sha, as its one CI turn, and for the wait to end in the
+// case's state; it answers the message.
+func (f *fixture) wantCIResult(t *testing.T, n int64, ref, sha string, tc ciCase) string {
+	t.Helper()
+	want := "CI for " + ref + " at " + sha[:7] + ": " + tc.state + "\n" + strings.Join(tc.lines, "\n")
+	eventually(t, "the CI result delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
+	if got := f.ciTurns(t, n); got[0] != want {
+		t.Fatalf("the agent received %q, want %q", got[0], want)
+	}
+	if got := f.storedWaits(t, n)[0].State; got != tc.state {
+		t.Fatalf("the wait is %s, want %s", got, tc.state)
+	}
+	return want
+}
+
+func TestCIWait_TimeoutWhileTheHubFails(t *testing.T) {
+	t.Parallel()
+	f, clock := newClockFixture(t)
+	g := fakegithub.New(t)
+	repo := f.githubWorkspace(t, g, "gh")
+	n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
+	f.waitState(t, n, "idle")
+	ref := fmt.Sprintf("outpost/%d", n)
+	sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
+	start := clock.Now()
+	f.waiting(t, n, ref)
+
+	// The hub answers, with an error, from here on.
+	g.SetError(fakegithub.RouteCommit, http.StatusUnauthorized, "Bad credentials")
+	g.SetError(fakegithub.RouteCheckRuns, http.StatusUnauthorized, "Bad credentials")
+	clock.Set(start.Add(30 * time.Minute))
+	_ = f.s.Tasks().RunCIPoll(f.runCtx())
+	if got := f.storedWaits(t, n)[0].State; got != "waiting" {
+		t.Fatalf("30 minutes in the wait is %s, want waiting", got)
+	}
+	clock.Set(start.Add(60 * time.Minute))
+	_ = f.s.Tasks().RunCIPoll(f.runCtx())
+	want := "No CI result for " + ref + " at " + sha[:7] + " after 60 minutes"
+	eventually(t, "the timeout delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
+	if got := f.ciTurns(t, n); got[0] != want {
+		t.Fatalf("the agent received %q, want %q", got[0], want)
+	}
+	if got := f.storedWaits(t, n)[0].State; got != "timed_out" {
+		t.Fatalf("the wait is %s, want timed_out", got)
 	}
 }
 

@@ -90,7 +90,7 @@ func TestServices_StartOnEveryStart(t *testing.T) {
 	f, clock := newClockFixture(t)
 	port := freePort(t)
 	yaml := "services:\n" + webService("web", port) + "  - name: worker\n    command: sleep 600\n"
-	f.gitWorkspace(t, "web", map[string]string{servicesPath: yaml})
+	f.gitWorkspace(t, "web", map[string]string{servicesPath: yaml, resumePath: "#!/bin/sh\necho resume\n"})
 	f.sealSecret(t, "member", f.memberID, "SERVICE_TOKEN", "s3cret", nil)
 	n := f.create(t, f.memberKey, taskBody("web", "hello", nil)).Number
 	f.waitState(t, n, "idle")
@@ -98,6 +98,26 @@ func TestServices_StartOnEveryStart(t *testing.T) {
 	msgs := f.received(t, n)
 	if len(msgs) == 0 || !msgs[0].Ports[port] {
 		t.Fatalf("the web service did not accept a connection before the first turn: %+v", msgs)
+	}
+	// The services start after .agents/resume and before the agent.
+	order := map[string]int{}
+	for i, e := range f.execsOf(n) {
+		cmd := strings.Join(e.Cmd, " ")
+		for _, what := range []string{"web", "worker"} {
+			if _, seen := order[what]; !seen && strings.Contains(cmd, homeDir+"/.outpost/services/"+what+".log") {
+				order[what] = i
+			}
+		}
+		if _, seen := order["resume"]; !seen && isScriptRun(e, resumePath) {
+			order["resume"] = i
+		}
+		if _, seen := order["agent"]; !seen && len(e.Cmd) > 0 && e.Cmd[0] == "claude" {
+			order["agent"] = i
+		}
+	}
+	if len(order) != 4 || order["resume"] > order["web"] || order["resume"] > order["worker"] ||
+		order["web"] > order["agent"] || order["worker"] > order["agent"] {
+		t.Fatalf("the first start ran, by exec index, %v; want resume, then web and worker, then the agent", order)
 	}
 	for _, name := range []string{"web", "worker"} {
 		execs := f.serviceExecs(n, name)

@@ -203,19 +203,12 @@ func (r *Runner) pollWait(ctx context.Context, n int64, w CIWait) error {
 	case err == nil && head != w.SHA:
 		return r.replaceWait(ctx, t, w, head, now)
 	case err != nil && !errors.Is(err, hub.ErrRefNotFound):
-		// The commit's CI may still be read when its ref is gone; a hub
-		// that does not answer is asked again at the next poll.
-		if errors.Is(err, hub.ErrUnreachable) {
-			return r.timeOutWait(ctx, t, w, started, now)
-		}
-		return err
+		// The commit's CI may still be read when its ref is gone.
+		return r.unanswered(ctx, t, w, started, now, err)
 	}
 	res, err := hb.CIStatus(ctx, hub.CIRef{SourceWorkspace: source, Ref: w.Ref, SHA: w.SHA})
 	if err != nil {
-		if errors.Is(err, hub.ErrUnreachable) {
-			return r.timeOutWait(ctx, t, w, started, now)
-		}
-		return err
+		return r.unanswered(ctx, t, w, started, now, err)
 	}
 	if res.State == hub.CIPassed || res.State == hub.CIFailed {
 		checks := slices.Clone(res.Checks)
@@ -237,6 +230,20 @@ func (r *Runner) timeOutWait(ctx context.Context, t *task, w CIWait, started, no
 	}
 	msg := fmt.Sprintf("No CI result for %s at %s after %d minutes", w.Ref, sha7(w.SHA), int(CIWaitLimit/time.Minute))
 	return r.endWait(ctx, t, w, WaitTimedOut, msg, now)
+}
+
+// unanswered handles a poll the hub answered with err: the wait times
+// out once its limit is past, whatever the error; before that a hub that
+// does not answer is asked again at the next poll, and any other error is
+// answered, to be logged.
+func (r *Runner) unanswered(ctx context.Context, t *task, w CIWait, started, now time.Time, err error) error {
+	if now.Sub(started) >= r.scaled(CIWaitLimit) {
+		return r.timeOutWait(ctx, t, w, started, now)
+	}
+	if errors.Is(err, hub.ErrUnreachable) {
+		return nil
+	}
+	return err
 }
 
 // endWait sets the waiting wait's state, then sends the message to the

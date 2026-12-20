@@ -432,8 +432,10 @@ found`.
   port in the task's container, holding the task awake and waking it when
   asleep (502 `preview unreachable: <reason>` when the port does not
   answer within 30 s). A port no service declares answers 400 `port <p> is
-  not a service of this task`; an unknown, expired or revoked ticket 404
-  `preview not found`.
+  not a service of this task`; an unknown or expired ticket, or one whose
+  task is archived or whose member left the team, 404 `preview not
+  found`. A session token cannot open a preview or a terminal (403 `a
+  session token cannot open previews or terminals`).
 - **Terminal.** `POST /api/v1/tasks/{n}/terminal` answers 201 `{url:
   "/t/<ticket>", expires_at}`, usable once within 5 minutes, waking an
   asleep task. A WebSocket on the URL runs a login shell as uid 1000 in

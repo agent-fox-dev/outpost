@@ -248,3 +248,60 @@ func TestPreview_BadTickets(t *testing.T) {
 	clock.Set(opened.Add(8*time.Hour + time.Second))
 	notFound("an expired ticket", p.URL)
 }
+
+func TestPreview_WakesATaskFallingAsleep(t *testing.T) {
+	t.Parallel()
+	f, clock := newClockFixture(t)
+	n, port := f.webTask(t, "web", "")
+	p := f.previewOf(t, n, port)
+
+	// The sleep check decides to sleep the task and is held while it
+	// removes the container; the task is still idle meanwhile.
+	started, release := f.eng.HoldRemove()
+	defer release()
+	clock.Advance(31 * time.Minute)
+	slept := make(chan error, 1)
+	go func() { slept <- f.s.Tasks().RunSleepCheck(f.runCtx()) }()
+	<-started
+	done := make(chan proxied, 1)
+	go func() { done <- f.through(t, http.MethodGet, p.URL, "/during", "") }()
+	time.Sleep(time.Second)
+	release()
+	if err := <-slept; err != nil {
+		t.Fatalf("the sleep check: %v", err)
+	}
+	got := <-done
+	if got.status != http.StatusOK || got.body != "GET /during\n" {
+		t.Fatalf("a preview request while the task fell asleep: %d %q", got.status, got.body)
+	}
+	if indexOf(f.storedEvents(t, n), "notice", "woken by a preview") < 0 {
+		t.Fatalf("no notice %q: %v", "woken by a preview", noticesOf(f.storedEvents(t, n)))
+	}
+}
+
+func TestTickets_RefusedToTheSessionToken(t *testing.T) {
+	t.Parallel()
+	f, _ := newClockFixture(t)
+	n, port := f.webTask(t, "web", "")
+	tok := f.sessionToken(t, n)
+	for _, r := range []struct {
+		what string
+		path string
+		body map[string]any
+	}{
+		{"a preview", taskPath(n, "previews"), map[string]any{"port": port}},
+		{"a terminal", taskPath(n, "terminal"), nil},
+	} {
+		res := f.s.Do(t, http.MethodPost, r.path, tok, r.body)
+		if res.Status != http.StatusForbidden || res.ErrorMessage() != "a session token cannot open previews or terminals" {
+			t.Fatalf("%s opened with the session token: status %d %q, want 403", r.what, res.Status, res.ErrorMessage())
+		}
+	}
+	var tickets int
+	if err := f.s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_tickets`).Scan(&tickets); err != nil {
+		t.Fatal(err)
+	}
+	if tickets != 0 {
+		t.Fatalf("%d tickets were minted for the session token", tickets)
+	}
+}

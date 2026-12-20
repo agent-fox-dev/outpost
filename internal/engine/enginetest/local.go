@@ -54,6 +54,7 @@ type Local struct {
 	pathDirs   []string
 	failPull   string
 	failStart  string
+	removeHold *removeHold // holds the next Remove, see HoldRemove
 	containers []*container
 	execs      []ExecRecord
 	nextID     int
@@ -432,6 +433,23 @@ func (l *Local) FailStart(msg string) {
 	l.failStart = msg
 }
 
+// removeHold is a Remove held by HoldRemove.
+type removeHold struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+// HoldRemove makes the next Remove wait, before it does anything, until
+// release is called; started is closed when that Remove begins to wait.
+func (l *Local) HoldRemove() (started <-chan struct{}, release func()) {
+	h := &removeHold{started: make(chan struct{}), release: make(chan struct{})}
+	l.mu.Lock()
+	l.removeHold = h
+	l.mu.Unlock()
+	var once sync.Once
+	return h.started, func() { once.Do(func() { close(h.release) }) }
+}
+
 // Clear undoes FailPull and FailStart.
 func (l *Local) Clear() {
 	l.mu.Lock()
@@ -569,6 +587,14 @@ func (l *Local) Stop(_ context.Context, id string) error {
 func (l *Local) Remove(ctx context.Context, id string) error {
 	if err := l.check(); err != nil {
 		return err
+	}
+	l.mu.Lock()
+	h := l.removeHold
+	l.removeHold = nil
+	l.mu.Unlock()
+	if h != nil {
+		close(h.started)
+		<-h.release
 	}
 	l.mu.Lock()
 	c := l.find(id)

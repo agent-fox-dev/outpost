@@ -7,8 +7,8 @@ where the specification said something else or nothing, with where it lives.
 
 - A client action is a person's request to `/tasks/:n` of their own task.
   A request made with a session token is not one: `sessions.Limit` marks
-  it, and `sessions.TaskOf` reads the mark. The `/tasks` group's `touch`
-  middleware stamps `last_client_at`. Of the event streams, only a
+  it, and `sessions.TaskOf` reads the mark. The `/tasks` group's
+  `clientAction` middleware stamps `last_client_at`. Of the event streams, only a
   person's stream holds the task awake. (`internal/tasks/sleep.go`)
 - `last_turn_end_at` is stamped whenever the runner moves a task to idle.
   The sleep check runs every `SleepCheckEvery` (1 minute) and applies the
@@ -41,7 +41,8 @@ where the specification said something else or nothing, with where it lives.
 ## CI waits
 
 - A hub that does not answer during a poll leaves the wait for the next
-  poll, and the 60 minutes still end it. A wait whose ref was deleted
+  poll; a hub that answers an error is logged and asked again. Either way,
+  once the 60 minutes are over the wait times out (`unanswered`). A wait whose ref was deleted
   keeps reading its commit's CI. (`internal/tasks/ciwait.go`)
 - An archived task's waits are never polled into a message. POST on an
   archived task answers 409 `task is archived`.
@@ -55,9 +56,9 @@ where the specification said something else or nothing, with where it lives.
   (`--task-network`). The server reaches a service through
   `Engine.Address`, the container's address on that network.
   `compose.yaml` puts the server on the same network. On Podman the network
-  is created when missing. When a container has several networks,
-  `Address` reads the address on that network by name.
-  (`internal/engine/podman.go`)
+  is created when missing. `Address` answers the address on the first of
+  the container's networks, by name, that has one; a task's container is
+  on its one network. (`internal/engine/podman.go`)
 - A start waits up to 5 s (`ServiceReadyWait`) for the declared ports, so
   each service listens before the agent's first message.
   (`internal/tasks/services.go`)
@@ -66,6 +67,19 @@ where the specification said something else or nothing, with where it lives.
   (`internal/tasks/tickets.go`)
 - A proxied request loses its `Authorization` and `Cookie` headers.
   (`internal/tasks/preview.go`)
+- A session token cannot open a preview or a terminal: 403 `a session
+  token cannot open previews or terminals`. Both are opened by people, and
+  a request through either holds the task awake, so an agent opening its
+  own would keep its task from sleeping. (`preview.go`, `terminal.go`)
+- A request through a preview or a terminal socket takes its hold first
+  and then always calls `Wake`, which takes the task's lock. A task the
+  sleep check is putting to sleep meanwhile (it stays `idle` while its
+  container is removed) is `asleep` by the time `Wake` has the lock, so it
+  is woken rather than missed. A failed task answers 502 with the reason
+  at once. (`preview.go`, `terminal.go`)
+- The terminal gets the secrets of the session's latest start. When this
+  server did not start the session (it restarted since), they are read
+  again, as for the agent (`Runner.sessionSecrets`, `runner.go`).
 - The terminal socket also wakes a task that fell asleep after its ticket
   was minted. The shell starts before the WebSocket is accepted, so a 502
   is still an HTTP answer. (`internal/tasks/terminal.go`)
@@ -74,6 +88,8 @@ where the specification said something else or nothing, with where it lives.
   terminal does. (`internal/engine/enginetest/local.go`)
 - `outpost tasks terminal`'s test drives the command against a fake
   terminal server in the test, so it sees the frames the command sends.
+  A socket the server refuses (404, 502) prints the API's error envelope
+  and exits 1, as an API error does. (`internal/cli/tasks_wait.go`)
   (`internal/cli/tasks_wait_test.go`)
 - The fake agent doubles as `fakeweb`, a web service for the tests. It
   records, for each message, which declared ports accepted a connection.

@@ -68,6 +68,11 @@ func init() {
 		InputSchema: Object(map[string]Property{"number": number}),
 		Method:      http.MethodPost, Path: "/tasks/{number}/archive",
 	})
+}
+
+// The tools of a task's check-ins and CI waits, after the tasks' own.
+func init() {
+	number := Property{Type: Integer, Description: "The task's number.", Required: true}
 	MustRegister(Tool{
 		Name: "schedule_checkin",
 		Description: "Schedule a check-in: when it falls due, the task's agent is resumed with the message " +

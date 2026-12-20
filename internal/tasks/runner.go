@@ -420,6 +420,31 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := r.resumeWork(ctx, t, id, given); err != nil {
+		return err
+	}
+	if t.promptSent {
+		// The conversation goes on with the oldest queued message, or the
+		// next one sent; a turn a stopped server interrupted ends first.
+		unlock := r.lock(t.number)
+		defer unlock()
+		if interrupted {
+			r.notice(ctx, t, MsgRestarted)
+		}
+		return r.advance(ctx, t.number, StateStarting)
+	}
+	if interrupted {
+		unlock := r.lock(t.number)
+		r.notice(ctx, t, MsgRestarted)
+		unlock()
+	}
+	return r.startAgent(ctx, t, id, given)
+}
+
+// resumeWork runs the workspace's scripts and services in the started
+// container and, for a woken task, appends what woke it, before the agent
+// gets anything.
+func (r *Runner) resumeWork(ctx context.Context, t *task, id string, given map[string]string) error {
 	if err := r.runScripts(ctx, t, id, given); err != nil {
 		return err
 	}
@@ -440,22 +465,7 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 			return err
 		}
 	}
-	if t.promptSent {
-		// The conversation goes on with the oldest queued message, or the
-		// next one sent; a turn a stopped server interrupted ends first.
-		unlock := r.lock(t.number)
-		defer unlock()
-		if interrupted {
-			r.notice(ctx, t, MsgRestarted)
-		}
-		return r.advance(ctx, t.number, StateStarting)
-	}
-	if interrupted {
-		unlock := r.lock(t.number)
-		r.notice(ctx, t, MsgRestarted)
-		unlock()
-	}
-	return r.startAgent(ctx, t, id, given)
+	return nil
 }
 
 // prepare gives the volume to the agent's user, makes HOME, and, when the
@@ -552,6 +562,29 @@ func reservedName(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(name, "OUTPOST_")
+}
+
+// sessionSecrets answers the secrets of task t's latest start, or, when
+// this runner did not start it (a server restarted since), the secrets
+// read again and kept for the session.
+func (r *Runner) sessionSecrets(ctx context.Context, t *task) (map[string]string, error) {
+	r.mu.Lock()
+	var given map[string]string
+	if s, ok := r.sessions[t.number]; ok {
+		given = s.given
+	}
+	r.mu.Unlock()
+	if given != nil {
+		return given, nil
+	}
+	given, err := r.secretsFor(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.session(t.number).given = given
+	r.mu.Unlock()
+	return given, nil
 }
 
 // secretsFor reads the secrets the session receives, leaves out each one
@@ -901,20 +934,9 @@ func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
 	if t.containerID == "" {
 		return nil, errors.New("the task has no container")
 	}
-	r.mu.Lock()
-	var given map[string]string
-	if s, ok := r.sessions[t.number]; ok {
-		given = s.given
-	}
-	r.mu.Unlock()
-	if given == nil {
-		var err error
-		if given, err = r.secretsFor(ctx, t); err != nil {
-			return nil, err
-		}
-		r.mu.Lock()
-		r.session(t.number).given = given
-		r.mu.Unlock()
+	given, err := r.sessionSecrets(ctx, t)
+	if err != nil {
+		return nil, err
 	}
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()

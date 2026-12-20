@@ -14,6 +14,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
@@ -37,6 +38,9 @@ var TerminalShell = []string{"sh", "-lc", "exec ${SHELL:-sh} -l"}
 // expires_at}; an asleep task is woken ("the terminal") before the answer,
 // which does not wait for it.
 func (h *Handlers) openTerminal(c echo.Context) error {
+	if _, session := sessions.TaskOf(c); session {
+		return echo.NewHTTPError(http.StatusForbidden, MsgSessionTicket)
+	}
 	t, err := h.owned(c)
 	if err != nil {
 		return err
@@ -105,12 +109,12 @@ func (h *Handlers) serveTerminal(c echo.Context) error {
 		return apikit.WriteAPIError(c, http.StatusNotFound, MsgTerminalNotFound)
 	}
 
+	// The hold comes first, then the wake: a task the sleep check is
+	// putting to sleep meanwhile is asleep once Wake has its lock.
 	release := h.Runner.Hold(t.number)
 	defer release()
-	if t.state == StateAsleep {
-		if err := h.Runner.Wake(ctx, t.number, "the terminal"); err != nil {
-			return apikit.WriteAPIError(c, http.StatusBadGateway, "terminal unavailable: "+err.Error())
-		}
+	if err := h.Runner.Wake(ctx, t.number, "the terminal"); err != nil {
+		return apikit.WriteAPIError(c, http.StatusBadGateway, "terminal unavailable: "+err.Error())
 	}
 	id, given, err := h.Runner.awaitContainer(ctx, t.number, TerminalWait)
 	if err != nil {
@@ -212,13 +216,8 @@ func (r *Runner) awaitContainer(ctx context.Context, n int64, wait time.Duration
 			return "", nil, err
 		}
 		if t.containerID != "" && (t.state == StateIdle || t.state == StateWorking) {
-			r.mu.Lock()
-			var given map[string]string
-			if s := r.sessions[n]; s != nil {
-				given = s.given
-			}
-			r.mu.Unlock()
-			return t.containerID, given, nil
+			given, err := r.sessionSecrets(ctx, t)
+			return t.containerID, given, err
 		}
 		if !time.Now().Before(deadline) {
 			return "", nil, fmt.Errorf("task %d is %s after %v", n, t.state, wait)

@@ -14,6 +14,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
@@ -29,6 +30,10 @@ const PreviewWait = 30 * time.Second
 // task, or not a preview ticket.
 const MsgPreviewNotFound = "preview not found"
 
+// MsgSessionTicket refuses a preview or terminal to a session token: they
+// are opened by people, and a request through one holds the task awake.
+const MsgSessionTicket = "a session token cannot open previews or terminals"
+
 // msgNotAService refuses a preview of a port no service declares.
 func msgNotAService(port int) string {
 	return fmt.Sprintf("port %d is not a service of this task", port)
@@ -39,6 +44,9 @@ func msgNotAService(port int) string {
 // declared, valid PreviewTTL, answered as {url: "/p/<ticket>/", port,
 // expires_at}. An asleep task is not woken: its stored services answer.
 func (h *Handlers) openPreview(c echo.Context) error {
+	if _, session := sessions.TaskOf(c); session {
+		return echo.NewHTTPError(http.StatusForbidden, MsgSessionTicket)
+	}
 	t, err := h.owned(c)
 	if err != nil {
 		return err
@@ -113,12 +121,12 @@ func (h *Handlers) servePreview(c echo.Context) error {
 		return apikit.WriteAPIError(c, http.StatusNotFound, MsgPreviewNotFound)
 	}
 
+	// The hold comes first, then the wake: a task the sleep check is
+	// putting to sleep meanwhile is asleep once Wake has its lock.
 	release := h.Runner.Hold(t.number)
 	defer release()
-	if t.state == StateAsleep {
-		if err := h.Runner.Wake(ctx, t.number, "a preview"); err != nil {
-			return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())
-		}
+	if err := h.Runner.Wake(ctx, t.number, "a preview"); err != nil {
+		return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())
 	}
 	addr, err := h.Runner.reach(ctx, t.number, tk.port, PreviewWait)
 	if err != nil {

@@ -125,6 +125,15 @@ func get(v any, key string) string {
 	}
 }
 
+// checkinLine is the plain line of a check-in in an answer.
+func checkinLine(c any) string {
+	every := "once"
+	if e := get(c, "every_minutes"); e != "" {
+		every = "every " + e + "m"
+	}
+	return get(c, "id") + " " + get(c, "next_at") + " " + every + " " + get(c, "note")
+}
+
 func TestWaitCommands_CallTheirEndpoints(t *testing.T) {
 	f := newWaitFixture(t)
 	s := f.s
@@ -148,14 +157,6 @@ func TestWaitCommands_CallTheirEndpoints(t *testing.T) {
 		r.JSON(t, &c)
 		return c
 	}
-	checkinLine := func(c any) string {
-		every := "once"
-		if e := get(c, "every_minutes"); e != "" {
-			every = "every " + e + "m"
-		}
-		return get(c, "id") + " " + get(c, "next_at") + " " + every + " " + get(c, "note")
-	}
-
 	cases := []struct {
 		name  string
 		setup func(t *testing.T) fixture
@@ -441,5 +442,41 @@ func TestTerminalCommand(t *testing.T) {
 	}
 	if posts, opened, _ := ft.seen(); posts != 1 || opened != 1 {
 		t.Fatalf("%d POSTs of the terminal and %d WebSockets opened, want 1 and 1", posts, opened)
+	}
+}
+
+func TestTerminalCommand_SocketRefused(t *testing.T) {
+	t.Setenv("AK_CONFIG_DIR", t.TempDir())
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/tasks/3/terminal", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"url":"/t/the-ticket","expires_at":"2026-12-20T10:05:00.000Z"}`)
+	})
+	mux.HandleFunc("GET /t/the-ticket", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"error":{"code":502,"message":"terminal unavailable: task 3 is queued after 1m0s"}}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ptmx.Close(); tty.Close() })
+
+	root := cli.NewRootCommand()
+	root.SetIn(tty)
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	root.SetArgs([]string{"--endpoint-url", srv.URL, "--api-key", "ak_00000000_0000", "tasks", "terminal", "3"})
+	err = root.ExecuteContext(context.Background())
+	if code := apikit.CLIExitCode(err); code != 1 {
+		t.Fatalf("exit code %d (%v), want 1", code, err)
+	}
+	if out := stdout.String() + stderr.String(); !strings.Contains(out, "terminal unavailable: task 3 is queued after 1m0s") {
+		t.Fatalf("the output %q does not hold the API's message", out)
 	}
 }

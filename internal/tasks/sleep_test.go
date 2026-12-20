@@ -244,6 +244,72 @@ type step struct {
 	until  int    // a hold's closing minute
 }
 
+// ruleRun plays the steps of one run of the sleep rule on task n and
+// keeps what the rule reads: the minutes of the last turn and the last
+// client action, and the holds open.
+type ruleRun struct {
+	f                          *fixture
+	rt                         *rapid.T
+	ctx                        context.Context
+	n                          int64
+	token                      string
+	lastTurn, lastClient, open int
+	releases                   map[int][]func() // the holds closing at each minute
+}
+
+// release closes the holds that end at the minute: a client action then.
+func (r *ruleRun) release(minute int) {
+	for _, release := range r.releases[minute] {
+		release()
+		r.open--
+		r.lastClient = minute
+	}
+	delete(r.releases, minute)
+}
+
+// releaseAll closes every hold still open.
+func (r *ruleRun) releaseAll() {
+	for _, rs := range r.releases {
+		for _, release := range rs {
+			release()
+		}
+	}
+}
+
+// play makes the step happen at the minute.
+func (r *ruleRun) play(t *testing.T, s step, minute int) {
+	f, n := r.f, r.n
+	switch s.kind {
+	case "turn":
+		// The agent's own request: a message with the session token,
+		// which is no client action.
+		results := len(ofKind(f.storedEvents(t, n), "result"))
+		if res := f.s.Do(t, http.MethodPost, messagesPath(n), r.token, map[string]any{"text": "turn"}); res.Status != http.StatusCreated {
+			r.rt.Fatalf("a message with the session token: status %d: %s", res.Status, res.Body)
+		}
+		eventually(t, "the turn's result", func() bool {
+			return len(ofKind(f.storedEvents(t, n), "result")) == results+1 && f.state(t, n) == "idle"
+		})
+		r.lastTurn = minute
+	case "person":
+		f.get(t, f.memberKey, n)
+		r.lastClient = minute
+	case "session":
+		if res := f.s.Do(t, http.MethodGet, taskPath(n), r.token, nil); res.Status != http.StatusOK {
+			r.rt.Fatalf("a request with the session token: status %d: %s", res.Status, res.Body)
+		}
+	case "hold":
+		release := tasks.Hold(r.ctx, n)
+		if s.until == minute {
+			release()
+			r.lastClient = minute
+		} else {
+			r.open++
+			r.releases[s.until] = append(r.releases[s.until], release)
+		}
+	}
+}
+
 func TestSleep_Rule(t *testing.T) {
 	fewChecks(t, 12)
 	f, clock := newClockFixture(t)
@@ -271,63 +337,22 @@ func TestSleep_Rule(t *testing.T) {
 		}
 		tok := f.sessionToken(t, n)
 		start := clock.Now()
-		lastTurn, lastClient, open := 0, 0, 0
-		releases := map[int][]func(){}
-		defer func() {
-			for _, rs := range releases {
-				for _, release := range rs {
-					release()
-				}
-			}
-		}()
+		r := &ruleRun{f: f, rt: rt, ctx: ctx, n: n, token: tok, releases: map[int][]func(){}}
+		defer r.releaseAll()
 		for minute := 1; minute <= 90; minute++ {
 			clock.Set(start.Add(time.Duration(minute) * time.Minute))
-			for _, release := range releases[minute] {
-				release()
-				open--
-				lastClient = minute
-			}
-			delete(releases, minute)
+			r.release(minute)
 			for _, s := range steps {
-				if s.minute != minute {
-					continue
-				}
-				switch s.kind {
-				case "turn":
-					// The agent's own request: a message with the
-					// session token, which is no client action.
-					results := len(ofKind(f.storedEvents(t, n), "result"))
-					if r := f.s.Do(t, http.MethodPost, messagesPath(n), tok, map[string]any{"text": "turn"}); r.Status != http.StatusCreated {
-						rt.Fatalf("a message with the session token: status %d: %s", r.Status, r.Body)
-					}
-					eventually(t, "the turn's result", func() bool {
-						return len(ofKind(f.storedEvents(t, n), "result")) == results+1 && f.state(t, n) == "idle"
-					})
-					lastTurn = minute
-				case "person":
-					f.get(t, f.memberKey, n)
-					lastClient = minute
-				case "session":
-					if r := f.s.Do(t, http.MethodGet, taskPath(n), tok, nil); r.Status != http.StatusOK {
-						rt.Fatalf("a request with the session token: status %d: %s", r.Status, r.Body)
-					}
-				case "hold":
-					release := tasks.Hold(ctx, n)
-					if s.until == minute {
-						release()
-						lastClient = minute
-					} else {
-						open++
-						releases[s.until] = append(releases[s.until], release)
-					}
+				if s.minute == minute {
+					r.play(t, s, minute)
 				}
 			}
 			f.sleepCheck(t)
-			want := open == 0 && minute-lastTurn >= timeout && minute-lastClient >= 15
+			want := r.open == 0 && minute-r.lastTurn >= timeout && minute-r.lastClient >= 15
 			got := f.state(t, n) == "asleep"
 			if got != want {
 				rt.Fatalf("minute %d (timeout %d, last turn %d, last client %d, holds %d): asleep %v, want %v",
-					minute, timeout, lastTurn, lastClient, open, got, want)
+					minute, timeout, r.lastTurn, r.lastClient, r.open, got, want)
 			}
 			if got {
 				return
