@@ -21,8 +21,8 @@ import (
 // TerminalTTL is how long a terminal ticket may be used, once.
 const TerminalTTL = 5 * time.Minute
 
-// TerminalWait bounds how long a terminal waits for its task's container
-// to run before 502.
+// TerminalWait is the default of Options.TerminalWait: how long a
+// terminal waits for its task's container to run before 502.
 const TerminalWait = 60 * time.Second
 
 // MsgTerminalNotFound answers a WebSocket under /t/ whose ticket is
@@ -116,7 +116,7 @@ func (h *Handlers) serveTerminal(c echo.Context) error {
 	if err := h.Runner.Wake(ctx, t.number, "the terminal"); err != nil {
 		return apikit.WriteAPIError(c, http.StatusBadGateway, "terminal unavailable: "+err.Error())
 	}
-	id, given, err := h.Runner.awaitContainer(ctx, t.number, TerminalWait)
+	id, given, err := h.Runner.awaitContainer(ctx, t.number, h.Runner.opts.TerminalWait)
 	if err != nil {
 		return apikit.WriteAPIError(c, http.StatusBadGateway, "terminal unavailable: "+err.Error())
 	}

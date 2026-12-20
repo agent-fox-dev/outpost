@@ -94,6 +94,11 @@ type Options struct {
 	// TaskNetwork is the container network every task joins, on which the
 	// server reaches the tasks' services; empty means outpost.
 	TaskNetwork string
+	// PreviewWait and TerminalWait bound how long a preview request waits
+	// for its port and a terminal for its task's container; zero means
+	// 30 s and 60 s.
+	PreviewWait  time.Duration
+	TerminalWait time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -319,7 +324,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
 		Now: opts.Now, IdleScale: opts.IdleScale,
 		SleepCheckEvery: opts.SleepCheckEvery, CheckinTick: opts.CheckinTick, CIPollEvery: opts.CIPollEvery,
-		TaskNetwork: opts.TaskNetwork,
+		TaskNetwork: opts.TaskNetwork, PreviewWait: opts.PreviewWait, TerminalWait: opts.TerminalWait,
 	}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
 	runner.SetSessionURL(sessionURL)

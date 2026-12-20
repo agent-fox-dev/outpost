@@ -21,8 +21,9 @@ import (
 // PreviewTTL is how long a preview ticket is valid.
 const PreviewTTL = 8 * time.Hour
 
-// PreviewWait bounds how long a preview request waits for its port to
-// answer, the task woken when asleep, before 502.
+// PreviewWait is the default of Options.PreviewWait: how long a preview
+// request waits for its port to answer, the task woken when asleep,
+// before 502.
 const PreviewWait = 30 * time.Second
 
 // MsgPreviewNotFound answers a request under /p/ whose ticket is unknown,
@@ -128,7 +129,7 @@ func (h *Handlers) servePreview(c echo.Context) error {
 	if err := h.Runner.Wake(ctx, t.number, "a preview"); err != nil {
 		return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())
 	}
-	addr, err := h.Runner.reach(ctx, t.number, tk.port, PreviewWait)
+	addr, err := h.Runner.reach(ctx, t.number, tk.port, h.Runner.opts.PreviewWait)
 	if err != nil {
 		return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())
 	}

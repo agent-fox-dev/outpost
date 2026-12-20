@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
@@ -147,6 +148,10 @@ func TestPreview_Proxy(t *testing.T) {
 
 	t.Run("not listening", func(t *testing.T) {
 		t.Parallel()
+		// The wait is shortened to keep the test fast; the 502 comes
+		// once it is over.
+		const wait = 3 * time.Second
+		f, _ := newClockFixture(t, servertest.WithOptions(func(o *server.Options) { o.PreviewWait = wait }))
 		idle := freePort(t)
 		m, _ := f.webTask(t, "quiet", fmt.Sprintf("  - name: idle\n    command: sleep 600\n    port: %d\n", idle))
 		q := f.previewOf(t, m, idle)
@@ -156,8 +161,8 @@ func TestPreview_Proxy(t *testing.T) {
 		if got.status != http.StatusBadGateway || !strings.HasPrefix(got.errorOf(), "preview unreachable: ") {
 			t.Fatalf("a port nothing listens on: status %d %q, want 502 preview unreachable", got.status, got.errorOf())
 		}
-		if took < 29*time.Second || took > 45*time.Second {
-			t.Fatalf("the 502 came after %v, want about 30 s", took)
+		if took < wait || took > wait+15*time.Second {
+			t.Fatalf("the 502 came after %v, want about %v", took, wait)
 		}
 	})
 

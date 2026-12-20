@@ -76,6 +76,10 @@ type Options struct {
 	// TaskNetwork is the network every task's container joins, on which
 	// the server reaches its services.
 	TaskNetwork string
+	// PreviewWait and TerminalWait bound how long a preview request waits
+	// for its port and a terminal for its task's container.
+	PreviewWait  time.Duration
+	TerminalWait time.Duration
 }
 
 // DefaultTaskNetwork is the network task containers join by default.
@@ -112,6 +116,12 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.CIPollEvery <= 0 {
 		o.CIPollEvery = CIPollEvery
+	}
+	if o.PreviewWait <= 0 {
+		o.PreviewWait = PreviewWait
+	}
+	if o.TerminalWait <= 0 {
+		o.TerminalWait = TerminalWait
 	}
 	return o
 }

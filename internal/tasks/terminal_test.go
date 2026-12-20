@@ -246,7 +246,10 @@ func terminalOfAnAsleepTask(t *testing.T) {
 // terminalThatDoesNotComeUp checks the 502 of a task that does not come
 // up within 60 s.
 func terminalThatDoesNotComeUp(t *testing.T) {
-	f, _ := newClockFixture(t, servertest.WithOptions(func(o *server.Options) { o.MaxAwake = 1 }))
+	// The wait is shortened to keep the test fast; the 502 comes once it
+	// is over.
+	const wait = 3 * time.Second
+	f, _ := newClockFixture(t, servertest.WithOptions(func(o *server.Options) { o.MaxAwake, o.TerminalWait = 1, wait }))
 	f.gitWorkspace(t, "web", nil)
 	first := f.create(t, f.memberKey, taskBody("web", "hello", nil)).Number
 	f.waitState(t, first, "idle")
@@ -255,13 +258,13 @@ func terminalThatDoesNotComeUp(t *testing.T) {
 
 	a := f.openTerminal(t, n)
 	start := time.Now()
-	conn, status, msg := f.dialTerminal(t, a.URL, 90*time.Second)
+	conn, status, msg := f.dialTerminal(t, a.URL, wait+30*time.Second)
 	took := time.Since(start)
 	if conn != nil || status != http.StatusBadGateway || !strings.HasPrefix(msg, "terminal unavailable: ") {
 		t.Fatalf("a task that does not come up: status %d %q, want 502 terminal unavailable", status, msg)
 	}
-	if took < 59*time.Second || took > 75*time.Second {
-		t.Fatalf("the 502 came after %v, want about 60 s", took)
+	if took < wait || took > wait+15*time.Second {
+		t.Fatalf("the 502 came after %v, want about %v", took, wait)
 	}
 }
 

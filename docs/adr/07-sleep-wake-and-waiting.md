@@ -77,6 +77,10 @@ where the specification said something else or nothing, with where it lives.
   container is removed) is `asleep` by the time `Wake` has the lock, so it
   is woken rather than missed. A failed task answers 502 with the reason
   at once. (`preview.go`, `terminal.go`)
+- How long a preview request waits for its port (30 s) and a terminal for
+  its task's container (60 s) are `Options.PreviewWait` and
+  `Options.TerminalWait`, so the tests of the 502 pass a few seconds
+  rather than wait out the full times. (`internal/tasks/tasks.go`)
 - The terminal gets the secrets of the session's latest start. When this
   server did not start the session (it restarted since), they are read
   again, as for the agent (`Runner.sessionSecrets`, `runner.go`).
