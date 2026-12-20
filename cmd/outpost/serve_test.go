@@ -755,3 +755,38 @@ func TestServe_PingsTheEngine(t *testing.T) {
 		}
 	})
 }
+
+func TestServe_TaskLimitsFromFlagsOrEnvironment(t *testing.T) {
+	env := map[string]string{"OUTPOST_TASK_CPUS": "1.5", "OUTPOST_TASK_MEMORY_MB": "2048", "OUTPOST_MAX_AWAKE": "3"}
+	getenv := func(k string) string { return env[k] }
+	cases := []struct {
+		name string
+		args []string
+		env  func(string) string
+		want limits
+	}{
+		{"unset", nil, func(string) string { return "" }, limits{}},
+		{"environment", nil, getenv, limits{cpus: 1.5, memoryMB: 2048, maxAwake: 3}},
+		{"flags win", []string{"--task-cpus", "4", "--task-memory-mb", "8192", "--max-awake", "10"}, getenv,
+			limits{cpus: 4, memoryMB: 8192, maxAwake: 10}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newServeCmd()
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			cpus, _ := cmd.Flags().GetFloat64("task-cpus")
+			mem, _ := cmd.Flags().GetInt("task-memory-mb")
+			awake, _ := cmd.Flags().GetInt("max-awake")
+			got, err := taskLimits(cmd, cpus, mem, awake, tc.env)
+			if err != nil || got != tc.want {
+				t.Fatalf("taskLimits = %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+	bad := func(string) string { return "many" }
+	if _, err := taskLimits(newServeCmd(), 0, 0, 0, bad); err == nil {
+		t.Fatal("a value that is not a number was taken")
+	}
+}

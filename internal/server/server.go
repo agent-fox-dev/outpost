@@ -20,6 +20,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
+	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 	"github.com/agent-fox-dev/outpost/internal/workspaces"
@@ -48,6 +49,16 @@ type Options struct {
 	// Engine is the container engine the server runs containers on; nil
 	// means engine.Unavailable, whose every call fails as unreachable.
 	Engine engine.Engine
+	// TaskCPUs and TaskMemoryMB limit each task's container; zero means 2
+	// CPUs and 4096 MiB.
+	TaskCPUs     float64
+	TaskMemoryMB int
+	// MaxAwake is how many tasks may have a running container at once;
+	// zero means 40.
+	MaxAwake int
+	// SweepEvery is how often the running server deletes the volumes of
+	// tasks archived long ago; zero means tasks.SweepEvery.
+	SweepEvery time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -71,6 +82,7 @@ type Server struct {
 
 	pruneEvery time.Duration
 	stopPruner func()
+	runner     *tasks.Runner
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -199,6 +211,15 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
 	ws.Register(api.APIGroup())
 
+	// The task endpoints sit behind membership; only a task's owner reads
+	// or drives it. The runner runs the sessions until Shutdown.
+	taskOpts := taskOptions(opts)
+	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
+	taskHandlers := &tasks.Handlers{
+		DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, Opts: taskOpts, Runner: runner, TeamID: teamID,
+	}
+	taskHandlers.Register(api.APIGroup())
+
 	// The pruner starts last, once nothing can fail: Shutdown, or the end of
 	// Start, stops it.
 	pruneEvery := opts.AuditPruneEvery
@@ -206,7 +227,26 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery = audit.PruneEvery
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
-	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop}, nil
+	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop, runner: runner}, nil
+}
+
+// taskOptions are the server's task settings, each zero one at its
+// default: 2 CPUs, 4096 MiB, 40 awake tasks and tasks.SweepEvery.
+func taskOptions(opts Options) tasks.Options {
+	o := tasks.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery}
+	if o.CPUs <= 0 {
+		o.CPUs = tasks.DefaultCPUs
+	}
+	if o.MemoryMB <= 0 {
+		o.MemoryMB = tasks.DefaultMemoryMB
+	}
+	if o.MaxAwake <= 0 {
+		o.MaxAwake = tasks.DefaultMaxAwake
+	}
+	if o.SweepEvery <= 0 {
+		o.SweepEvery = tasks.SweepEvery
+	}
+	return o
 }
 
 // requirePermission is middleware that refuses a PAT without the permission
@@ -254,12 +294,21 @@ func printAdminToken(stdout io.Writer) error {
 	return nil
 }
 
+// runnerStopTimeout bounds how long the end of Start waits for the task
+// runner's goroutines.
+const runnerStopTimeout = 10 * time.Second
+
 // Start serves until shutdown. A failure to serve is a *StartError.
 func (s *Server) Start() error {
 	defer s.db.Close()
-	// Deferred last, so it runs first: the pruner stops before the database
-	// closes.
+	// Deferred after the database's close, so they run first: the pruner
+	// and the task runner stop before the database closes.
 	defer s.stopPruner()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
+		defer cancel()
+		_ = s.runner.Shutdown(ctx)
+	}()
 	if err := s.api.Start(); err != nil {
 		return startErr(err)
 	}
@@ -269,10 +318,12 @@ func (s *Server) Start() error {
 // Addr is the address the server listens on, once Start has bound it.
 func (s *Server) Addr() string { return s.api.Addr() }
 
-// Shutdown stops the audit pruner, then the server.
+// Shutdown stops the task runner, which writes nothing after, then the
+// audit pruner, then the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	runnerErr := s.runner.Shutdown(ctx)
 	s.stopPruner()
-	return s.api.Shutdown(ctx)
+	return errors.Join(runnerErr, s.api.Shutdown(ctx))
 }
 
 // Echo is the server's Echo instance.
@@ -293,3 +344,7 @@ func (s *Server) Engine() engine.Engine { return s.engine }
 // AuditPruneEvery is how often the running server removes old audit
 // entries.
 func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
+
+// Tasks is the runner of the tasks' sessions: tests start a task's
+// session through it, as a task's retry and wake do.
+func (s *Server) Tasks() *tasks.Runner { return s.runner }

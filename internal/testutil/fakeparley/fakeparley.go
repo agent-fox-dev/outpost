@@ -15,6 +15,8 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,12 +29,14 @@ import (
 )
 
 // The routes of the hub, as SetError, SetDelay and RequestsTo name them.
+// RouteForks creates a task fork.
 const (
 	RouteWorkspace = "GET /api/v1/workspaces/{slug}"
 	RouteSync      = "POST /api/v1/workspaces/{slug}/sync"
 	RoutePolicy    = "GET /api/v1/workspaces/{slug}/policy"
 	RoutePutPolicy = "PUT /api/v1/workspaces/{slug}/policy"
 	RouteIssues    = "GET /api/v1/workspaces/{slug}/issues"
+	RouteForks     = "POST /api/v1/workspaces/{slug}/forks"
 	// RouteGit is every request of git over HTTP, under /git/.
 	RouteGit = "git"
 )
@@ -138,6 +142,9 @@ type Hub struct {
 	delays     map[string]time.Duration
 	requests   []Request
 	pageSize   int
+
+	dir    string     // where forks' repositories go
+	forkMu sync.Mutex // serializes the creation of forks
 }
 
 type scripted struct {
@@ -154,6 +161,7 @@ func New(t testing.TB) *Hub {
 		errors:     map[string]scripted{},
 		delays:     map[string]time.Duration{},
 		pageSize:   200,
+		dir:        t.TempDir(),
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -369,6 +377,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RoutePolicy, h.route(RoutePolicy, h.getPolicy))
 	mux.HandleFunc(RoutePutPolicy, h.route(RoutePutPolicy, h.putPolicy))
 	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
+	mux.HandleFunc(RouteForks, h.route(RouteForks, h.createFork))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -531,6 +540,51 @@ func (h *Hub) getWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer(w, http.StatusOK, h.workspaceObject(ws))
+}
+
+// createFork creates the task fork {name} of a workspace: the workspace
+// <slug>--<name> of the same organization, whose repository is a clone of
+// the parent's, answered 201 as a workspace object. A fork that exists
+// answers 409.
+func (h *Hub) createFork(w http.ResponseWriter, r *http.Request) {
+	parent, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+		fail(w, http.StatusBadRequest, "invalid_request", "name is required")
+		return
+	}
+	slug := parent.slug + "--" + body.Name
+	h.forkMu.Lock()
+	defer h.forkMu.Unlock()
+	h.mu.Lock()
+	_, exists := h.workspaces[slug]
+	h.mu.Unlock()
+	if exists {
+		fail(w, http.StatusConflict, "conflict", "workspace "+slug+" exists")
+		return
+	}
+	dir := filepath.Join(h.dir, slug+".git")
+	for _, args := range [][]string{
+		{"clone", "--quiet", "--bare", parent.repo.Dir, dir},
+		{"-C", dir, "config", "http.receivepack", "true"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Env = gitrepo.Env()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fail(w, http.StatusInternalServerError, "internal", fmt.Sprintf("git %s: %v: %s", args[0], err, out))
+			return
+		}
+	}
+	fork := &workspace{slug: slug, org: parent.org, repo: &gitrepo.Repo{Dir: dir}, policy: normalized(map[string]any{})}
+	h.mu.Lock()
+	h.workspaces[slug] = fork
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, h.workspaceObject(fork))
 }
 
 func (h *Hub) syncWorkspace(w http.ResponseWriter, r *http.Request) {

@@ -54,6 +54,10 @@ const (
 	// workspace whose branch protection lacks Outpost's checks for work
 	// items all the same.
 	ActionWorkspaceAcceptWeakPolicy = "workspace.accept_weak_policy"
+	// ActionSecretUse is a task's session receiving a secret.
+	ActionSecretUse = "secret.use"
+	// ActionTeamAccountUse is a task's session running on a team key.
+	ActionTeamAccountUse = "team_account.use"
 )
 
 // The kinds of subject.

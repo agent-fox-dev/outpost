@@ -80,13 +80,30 @@ func (g *gitHub) readRepo(ctx context.Context) error {
 // FollowsOrigin checks that the branch exists: on GitHub the repository is
 // origin.
 func (g *gitHub) FollowsOrigin(ctx context.Context, branch string) error {
+	ok, err := g.HasBranch(ctx, branch)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("branch %s not found", branch)
+	}
+	return nil
+}
+
+// HasBranch reads the branch; GitHub answers 404 for one that does not
+// exist.
+func (g *gitHub) HasBranch(ctx context.Context, branch string) (bool, error) {
 	_, err := g.call.do(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)), nil, nil)
 	var se *StatusError
 	if errors.As(err, &se) && se.Status == http.StatusNotFound {
-		return fmt.Errorf("branch %s not found", branch)
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
+
+// CreateFork fails with ErrNoForks: Outpost makes no forks on GitHub, and
+// a task works on a branch of the repository.
+func (g *gitHub) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
 
 // CloneURL is the repository's clone_url, once Reachable read it; before,
 // on github.com, https://github.com/<owner>/<name>.git.

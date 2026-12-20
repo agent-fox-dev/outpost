@@ -1,0 +1,775 @@
+package tasks
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/agent-fox-dev/outpost/internal/accounts"
+	"github.com/agent-fox-dev/outpost/internal/agent"
+	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/secrets"
+	"github.com/agent-fox-dev/outpost/internal/vault"
+	"github.com/agent-fox-dev/outpost/internal/workspaces"
+)
+
+// Where a task's volume is mounted, and where its repository is cloned
+// before it is moved into place.
+const (
+	VolumeMount = "/outpost"
+	cloneDir    = VolumeMount + "/repo.tmp"
+)
+
+// rootPreparation gives the volume to the user every exec after it runs
+// as, unless it is theirs already. It runs as root on every start.
+const rootPreparation = `[ "$(stat -c %u:%g /outpost)" = 1000:1000 ] || chown 1000:1000 /outpost`
+
+// rootUser is the user of the root preparation.
+const rootUser = "0:0"
+
+// failureLines is how many of a failed step's last lines of output its
+// failure holds.
+const failureLines = 20
+
+// stopTimeout bounds the engine calls made after a start was abandoned,
+// such as removing its container.
+const stopTimeout = 30 * time.Second
+
+// ContainerName is the name of task n's container and of its volume.
+func ContainerName(n int64) string { return fmt.Sprintf("outpost-task-%d", n) }
+
+// errStopping is the error of a write the runner refused because it is
+// shutting down.
+var errStopping = errors.New("the task runner is shutting down")
+
+// Runner runs the tasks' sessions. It admits tasks to the awake limit,
+// starts each one's session in a goroutine of its own, follows its agent's
+// events into the transcript, and moves the task's state.
+//
+// Each task has a lock (lock) under which a turn starts. A stop the runner
+// causes itself is marked expected (stopAgent), so the end of an agent it
+// stopped is not handled as the agent's own. Once Shutdown has begun, the
+// runner writes no state, transcript event or notice.
+type Runner struct {
+	db      *sql.DB
+	vault   *vault.Vault
+	eng     engine.Engine
+	openHub func(hub.Spec) (hub.Hub, error)
+	opts    Options
+	log     *slog.Logger
+
+	// base is the context of every start; Shutdown cancels it.
+	base   context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	// admitMu decides admission to the awake limit.
+	admitMu sync.Mutex
+
+	// writeMu is held shared by every write of the runner and exclusively
+	// by Shutdown, which sets stopping under it.
+	writeMu  sync.RWMutex
+	stopping bool
+
+	mu       sync.Mutex
+	closed   bool
+	locks    map[int64]*sync.Mutex
+	sessions map[int64]*session
+	procs    map[*trackedProc]struct{}
+	shutdown sync.Once
+}
+
+// session is what the runner holds of a task's session: the start running
+// for it and the agent run it started.
+type session struct {
+	cancel context.CancelFunc
+	run    *agentRun
+}
+
+// agentRun is an agent run the runner follows.
+type agentRun struct {
+	run agent.Run
+	// expected is set before the runner stops the run itself.
+	expected atomic.Bool
+}
+
+// NewRunner returns the runner of the tasks stored in db, running their
+// containers on eng.
+func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.Spec) (hub.Hub, error), opts Options) *Runner {
+	if eng == nil {
+		eng = engine.Unavailable
+	}
+	if openHub == nil {
+		openHub = hub.Open
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Runner{
+		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.withDefaults(), log: slog.Default(),
+		base: ctx, cancel: cancel,
+		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
+	}
+}
+
+// Options are the runner's settings, defaults filled.
+func (r *Runner) Options() Options { return r.opts }
+
+// lock takes task n's lock and returns its release.
+func (r *Runner) lock(n int64) func() {
+	r.mu.Lock()
+	l, ok := r.locks[n]
+	if !ok {
+		l = &sync.Mutex{}
+		r.locks[n] = l
+	}
+	r.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// write runs fn unless the runner is shutting down, when it answers
+// errStopping.
+func (r *Runner) write(fn func() error) error {
+	r.writeMu.RLock()
+	defer r.writeMu.RUnlock()
+	if r.stopping {
+		return errStopping
+	}
+	return fn()
+}
+
+// exec runs a statement through write.
+func (r *Runner) exec(ctx context.Context, query string, args ...any) error {
+	return r.write(func() error {
+		_, err := r.db.ExecContext(context.WithoutCancel(ctx), query, args...)
+		return err
+	})
+}
+
+// appendEvent appends an event to the task's transcript through write; a
+// failure is logged, since the session goes on without it.
+func (r *Runner) appendEvent(ctx context.Context, t *task, kind, author string, data map[string]any) {
+	err := r.write(func() error {
+		_, err := AppendEvent(context.WithoutCancel(ctx), r.db, t.id, kind, author, data)
+		return err
+	})
+	if err != nil && !errors.Is(err, errStopping) {
+		r.log.Warn("appending to the transcript", "task", t.number, "kind", kind, "error", err)
+	}
+}
+
+// notice appends a notice holding text.
+func (r *Runner) notice(ctx context.Context, t *task, text string) {
+	r.appendEvent(ctx, t, agent.KindNotice, "", map[string]any{"text": text})
+}
+
+// awake are the states of a task whose container runs, or is being
+// started.
+const awake = `'` + StateStarting + `', '` + StateWorking + `', '` + StateIdle + `'`
+
+// Admit admits queued task n to the awake limit: under the runner's
+// admission lock it counts the tasks starting, working or idle and, below
+// Options.MaxAwake, sets the task starting and launches its start in a
+// goroutine of its own. It answers the task's state.
+func (r *Runner) Admit(ctx context.Context, n int64) (string, error) {
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
+	state := StateQueued
+	err := r.write(func() error {
+		var count int
+		if err := r.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM outpost_tasks WHERE state IN (`+awake+`) AND archived_at IS NULL`).Scan(&count); err != nil {
+			return err
+		}
+		if count >= r.opts.MaxAwake {
+			return nil
+		}
+		res, err := r.db.ExecContext(ctx,
+			`UPDATE outpost_tasks SET state = ? WHERE number = ? AND state = ? AND archived_at IS NULL`,
+			StateStarting, n, StateQueued)
+		if err != nil {
+			return err
+		}
+		if changed, _ := res.RowsAffected(); changed == 1 {
+			state = StateStarting
+			return nil
+		}
+		return r.db.QueryRowContext(ctx, `SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&state)
+	})
+	if err != nil {
+		return "", err
+	}
+	if state == StateStarting {
+		r.launch(n)
+	}
+	return state, nil
+}
+
+// Start starts task n's session again: it sets the task starting and
+// launches its start in a goroutine of its own, which removes any
+// container of the task first. On a volume that ran .agents/setup only
+// .agents/resume runs, and once the prompt was sent the agent waits for
+// the next message.
+func (r *Runner) Start(ctx context.Context, n int64) error {
+	err := r.write(func() error {
+		res, err := r.db.ExecContext(ctx,
+			`UPDATE outpost_tasks SET state = ?, failure = NULL WHERE number = ? AND archived_at IS NULL`, StateStarting, n)
+		if err != nil {
+			return err
+		}
+		if changed, _ := res.RowsAffected(); changed == 0 {
+			return errNoTask
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	r.launch(n)
+	return nil
+}
+
+// launch runs the start of task n in a goroutine of its own, with a
+// context that ends at Shutdown or when the task's start is cancelled.
+// A start already running for the task is cancelled.
+func (r *Runner) launch(n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	s := r.session(n)
+	if s.cancel != nil {
+		s.cancel()
+	}
+	ctx, cancel := context.WithCancel(r.base)
+	s.cancel = cancel
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer cancel()
+		r.start(ctx, n)
+	}()
+}
+
+// goTask runs fn in a goroutine the runner waits for at Shutdown, with a
+// context Shutdown ends.
+func (r *Runner) goTask(fn func(ctx context.Context)) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return errStopping
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		fn(r.base)
+	}()
+	return nil
+}
+
+// isClosed reports whether Shutdown has begun.
+func (r *Runner) isClosed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
+}
+
+// session returns task n's session, made when it has none; r.mu is held.
+func (r *Runner) session(n int64) *session {
+	s, ok := r.sessions[n]
+	if !ok {
+		s = &session{}
+		r.sessions[n] = s
+	}
+	return s
+}
+
+// stopAgent marks the agent run of task n expected to end and closes it.
+func (r *Runner) stopAgent(n int64) {
+	r.mu.Lock()
+	var ar *agentRun
+	if s, ok := r.sessions[n]; ok {
+		ar, s.run = s.run, nil
+	}
+	r.mu.Unlock()
+	if ar != nil {
+		ar.expected.Store(true)
+		ar.run.Close()
+	}
+}
+
+// startFailure is a start that failed with the message the task shows.
+type startFailure struct{ msg string }
+
+func (e *startFailure) Error() string { return e.msg }
+
+func failed(format string, args ...any) error {
+	return &startFailure{msg: fmt.Sprintf(format, args...)}
+}
+
+// withOutput is a failure's message with the last lines of the output.
+func withOutput(msg, output string) string {
+	if last := strings.TrimRight(engine.LastLines(output, failureLines), "\n"); last != "" {
+		return msg + "\n" + last
+	}
+	return msg
+}
+
+// start runs task n's start. A failure sets the task failed, with a
+// notice of its message, unless the start was abandoned: the runner
+// shutting down, or the task's start cancelled.
+func (r *Runner) start(ctx context.Context, n int64) {
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		r.log.Warn("starting a task", "task", n, "error", err)
+		return
+	}
+	err = r.startSession(ctx, t)
+	if err == nil || ctx.Err() != nil || errors.Is(err, errStopping) {
+		return
+	}
+	msg := err.Error()
+	var sf *startFailure
+	if !errors.As(err, &sf) {
+		r.log.Warn("starting a task", "task", n, "error", err)
+	}
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ?, failure = ? WHERE id = ?`, StateFailed, msg, t.id); err != nil {
+		r.log.Warn("recording a failed start", "task", n, "error", err)
+		return
+	}
+	r.notice(ctx, t, msg)
+}
+
+// startSession prepares the task's container and volume, runs the
+// scripts and starts the agent; see the steps below. Any failure after its
+// container started removes the container and keeps the volume.
+func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
+	r.stopAgent(t.number)
+	eng := r.engine()
+	name := ContainerName(t.number)
+	ws, err := workspaces.ForSession(ctx, r.db, r.vault, t.workspaceID)
+	if err != nil {
+		return err
+	}
+
+	// Any container of the task goes first: one task, one container.
+	if t.containerID != "" {
+		if err := eng.Remove(ctx, t.containerID); err != nil {
+			return failed("%s", err.Error())
+		}
+	}
+	if _, err := eng.EnsureVolume(ctx, name); err != nil {
+		return failed("%s", err.Error())
+	}
+	id, err := eng.Start(ctx, engine.ContainerSpec{
+		Name: name, Image: ws.Image, Volumes: map[string]string{name: VolumeMount},
+		CPUs: r.opts.CPUs, MemoryMB: r.opts.MemoryMB,
+	})
+	if err != nil {
+		return failed("%s", err.Error())
+	}
+	defer func() {
+		// A start the runner's shutdown ended leaves the container; any
+		// other failure removes it.
+		if err != nil && !r.isClosed() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+			defer cancel()
+			if rerr := eng.Remove(rctx, id); rerr != nil {
+				r.log.Warn("removing the container of a failed start", "task", t.number, "error", rerr)
+			}
+		}
+	}()
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET container_id = ? WHERE id = ?`, id, t.id); err != nil {
+		return err
+	}
+	t.containerID = id
+
+	if err := r.prepare(ctx, t, ws, id); err != nil {
+		return err
+	}
+	given, err := r.secretsFor(ctx, t)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.runScripts(ctx, t, id, given); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.promptSent {
+		// The conversation goes on with the next message.
+		return r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND state = ?`, StateIdle, t.id, StateStarting)
+	}
+	return r.startAgent(ctx, t, id, given)
+}
+
+// prepare gives the volume to the agent's user, makes HOME, and, when the
+// volume holds no repository yet, clones the base branch (on Parley from
+// the task's fork) and checks out the task's branch.
+func (r *Runner) prepare(ctx context.Context, t *task, ws workspaces.Session, id string) error {
+	steps := []struct {
+		what string
+		spec engine.ExecSpec
+	}{
+		{"preparing the volume", engine.ExecSpec{Cmd: []string{"sh", "-c", rootPreparation},
+			Env: map[string]string{"PATH": agent.Path}, User: rootUser}},
+		{"making HOME", engine.ExecSpec{Cmd: []string{"mkdir", "-p", agent.Home},
+			Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User}},
+	}
+	for _, s := range steps {
+		code, out, err := r.runExec(ctx, id, s.spec, 0)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return failed("%s", withOutput(fmt.Sprintf("%s: exit code %d", s.what, code), out))
+		}
+	}
+	code, _, err := r.runExec(ctx, id, engine.ExecSpec{
+		Cmd: []string{"test", "-d", agent.Workdir}, Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User,
+	}, 0)
+	if err != nil || code == 0 {
+		return err
+	}
+	return r.clone(ctx, t, ws, id)
+}
+
+// clone clones the task's base branch into the volume with the hub's
+// credential and nothing else, and checks out the task's branch.
+func (r *Runner) clone(ctx context.Context, t *task, ws workspaces.Session, id string) error {
+	hb, err := r.openHub(ws.Spec)
+	if err != nil {
+		return err
+	}
+	url := t.forkURL
+	switch {
+	case ws.Hub == hub.KindParley && url == "":
+		if url, err = hb.CreateFork(ctx, fmt.Sprintf("t%d", t.number)); err != nil {
+			return failed("fork: %s", err.Error())
+		}
+		if err := r.exec(ctx, `UPDATE outpost_tasks SET fork_url = ? WHERE id = ?`, url, t.id); err != nil {
+			return err
+		}
+		t.forkURL = url
+	case ws.Hub != hub.KindParley:
+		if url = hb.CloneURL(); url == "" {
+			if err := hb.Reachable(ctx); err != nil {
+				return failed("clone: %s", err.Error())
+			}
+			url = hb.CloneURL()
+		}
+	}
+	steps := []struct {
+		what string
+		spec engine.ExecSpec
+	}{
+		{"clone", engine.ExecSpec{
+			Cmd: []string{"sh", "-c", `rm -rf "$2" && git clone --quiet --branch "$0" -- "$1" "$2"`, t.baseBranch, url, cloneDir},
+			Env: baseEnv(hb.CloneEnv()), Workdir: VolumeMount, User: agent.User,
+		}},
+		{"checkout", engine.ExecSpec{
+			Cmd: []string{"git", "checkout", "--quiet", "-b", t.branch},
+			Env: baseEnv(nil), Workdir: cloneDir, User: agent.User,
+		}},
+		{"move", engine.ExecSpec{
+			Cmd: []string{"mv", cloneDir, agent.Workdir},
+			Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User,
+		}},
+	}
+	for _, s := range steps {
+		code, out, err := r.runExec(ctx, id, s.spec, 0)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return failed("%s", withOutput(fmt.Sprintf("%s: exit code %d", s.what, code), out))
+		}
+	}
+	return nil
+}
+
+// reservedName reports whether a secret is named like a variable Outpost
+// sets in a session: HOME, PATH, OUTPOST_*, or an agent's credential
+// variable.
+func reservedName(name string) bool {
+	switch name {
+	case "HOME", "PATH", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY":
+		return true
+	}
+	return strings.HasPrefix(name, "OUTPOST_")
+}
+
+// secretsFor reads the secrets the session receives, leaves out each one
+// named like a variable Outpost sets with a notice, and records the use of
+// every secret given and of a team key in the audit log, the task's owner
+// the actor.
+func (r *Runner) secretsFor(ctx context.Context, t *task) (map[string]string, error) {
+	sources, err := secrets.ForSessionSources(ctx, r.db, r.vault, t.ownerID, t.workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	account, err := accountOf(ctx, r.db, t.accountID)
+	if err != nil {
+		return nil, err
+	}
+	given := map[string]string{}
+	var entries []audit.Entry
+	actor := audit.Actor{Kind: audit.ActorMember, ID: t.ownerID}
+	details := map[string]any{"task": t.number}
+	for _, s := range sources {
+		if reservedName(s.Name) {
+			r.notice(ctx, t, "secret "+s.Name+" is named like a variable Outpost sets; not given")
+			continue
+		}
+		given[s.Name] = s.Value
+		e := audit.Entry{Actor: actor, Action: audit.ActionSecretUse, SubjectKind: audit.SubjectTeamSecret, SubjectID: s.Name, Details: details}
+		if s.Scope == secrets.ScopeMember {
+			e.SubjectKind, e.SubjectID = audit.SubjectMemberSecret, t.ownerID+":"+s.Name
+		}
+		entries = append(entries, e)
+	}
+	if account.Team {
+		entries = append(entries, audit.Entry{Actor: actor, Action: audit.ActionTeamAccountUse,
+			SubjectKind: audit.SubjectTeamKey, SubjectID: account.ID, Details: details})
+	}
+	err = r.write(func() error {
+		tx, err := r.db.BeginTx(context.WithoutCancel(ctx), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, e := range entries {
+			if err := audit.Record(context.WithoutCancel(ctx), tx, e); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	return given, err
+}
+
+// storedAccount is an account or team key with its sealed credential.
+type storedAccount struct {
+	ID     string
+	Agent  string
+	Kind   string
+	Team   bool
+	sealed []byte
+}
+
+// accountOf reads the account id.
+func accountOf(ctx context.Context, db *sql.DB, id string) (storedAccount, error) {
+	var a storedAccount
+	var owner string
+	err := db.QueryRowContext(ctx, `SELECT id, owner_id, agent, kind, sealed FROM outpost_agent_accounts WHERE id = ?`, id).
+		Scan(&a.ID, &owner, &a.Agent, &a.Kind, &a.sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, failed("the task's account was removed; connect an account and retry")
+	}
+	a.Team = owner == ""
+	return a, err
+}
+
+// startAgent starts the agent with the task's credential and the secrets,
+// and sends the prompt as its first turn, under the task's lock.
+func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[string]string) error {
+	account, err := accountOf(ctx, r.db, t.accountID)
+	if err != nil {
+		return err
+	}
+	credential, err := r.vault.Open(account.sealed)
+	if err != nil {
+		return fmt.Errorf("opening the credential of task %d: %w", t.number, err)
+	}
+	driver, err := agent.For(t.agent)
+	if err != nil {
+		return err
+	}
+	sessionID := t.sessionID
+	if t.agent == accounts.AgentCodex {
+		sessionID = t.agentSessionID
+	}
+	unlock := r.lock(t.number)
+	defer unlock()
+	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
+		Agent: t.agent, Model: t.model, SessionID: sessionID,
+		Credential: string(credential), CredentialKind: account.Kind, Env: given,
+		Logger: r.log.With("task", t.number),
+	})
+	if err != nil {
+		return failed("agent: %s", err.Error())
+	}
+	ar := &agentRun{run: run}
+	r.mu.Lock()
+	closed := r.closed
+	if !closed {
+		r.session(t.number).run = ar
+		r.wg.Add(1)
+	}
+	r.mu.Unlock()
+	if closed {
+		ar.expected.Store(true)
+		run.Close()
+		return errStopping
+	}
+	go func() {
+		defer r.wg.Done()
+		r.follow(t, ar)
+	}()
+
+	r.appendEvent(ctx, t, agent.KindUser, t.ownerID, map[string]any{"text": t.prompt, "mode": "queue"})
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ?`, StateWorking, t.id); err != nil {
+		return err
+	}
+	if err := run.Turn(t.prompt); err != nil {
+		return failed("agent: %s", err.Error())
+	}
+	return r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = 1 WHERE id = ?`, t.id)
+}
+
+// follow stores the run's events in the task's transcript until the run
+// ends, keeps the agent's session id, and sets the task idle at each
+// turn's result. A run that ends without the runner stopping it leaves a
+// working task idle; the driver has written the notice of an agent that
+// exited without a result.
+func (r *Runner) follow(t *task, ar *agentRun) {
+	ctx := context.Background()
+	column := "session_id"
+	stored := t.sessionID
+	if t.agent == accounts.AgentCodex {
+		column, stored = "agent_session_id", t.agentSessionID
+	}
+	for ev := range ar.run.Events() {
+		if ar.expected.Load() {
+			continue
+		}
+		if ev.SessionID != "" && ev.SessionID != stored {
+			if err := r.exec(ctx, `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, ev.SessionID, t.id); err == nil {
+				stored = ev.SessionID
+			}
+		}
+		r.appendEvent(ctx, t, ev.Kind, "", eventData(ev))
+		if ev.Kind == agent.KindResult {
+			r.turnEnded(ctx, t)
+		}
+	}
+	_ = ar.run.Wait()
+	r.mu.Lock()
+	if s, ok := r.sessions[t.number]; ok && s.run == ar {
+		s.run = nil
+	}
+	r.mu.Unlock()
+	if !ar.expected.Load() {
+		r.turnEnded(ctx, t)
+	}
+}
+
+// turnEnded sets a working task idle, under its lock.
+func (r *Runner) turnEnded(ctx context.Context, t *task) {
+	unlock := r.lock(t.number)
+	defer unlock()
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND state = ?`, StateIdle, t.id, StateWorking); err != nil &&
+		!errors.Is(err, errStopping) {
+		r.log.Warn("ending a turn", "task", t.number, "error", err)
+	}
+}
+
+// Shutdown stops the runner: from its first moment the runner writes no
+// state, transcript event or notice; it then ends every start, closes
+// every agent run, marked expected, kills every exec it started, and waits
+// for its goroutines until ctx ends. The containers stay.
+func (r *Runner) Shutdown(ctx context.Context) error {
+	r.shutdown.Do(func() {
+		r.writeMu.Lock()
+		r.stopping = true
+		r.writeMu.Unlock()
+
+		r.mu.Lock()
+		r.closed = true
+		var runs []*agentRun
+		for _, s := range r.sessions {
+			if s.run != nil {
+				runs = append(runs, s.run)
+				s.run = nil
+			}
+		}
+		procs := make([]*trackedProc, 0, len(r.procs))
+		for p := range r.procs {
+			procs = append(procs, p)
+		}
+		r.mu.Unlock()
+
+		r.cancel()
+		for _, ar := range runs {
+			ar.expected.Store(true)
+			ar.run.Close()
+		}
+		for _, p := range procs {
+			_ = p.Kill()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// engine is the engine every call of the runner goes through: it keeps
+// each exec until it has ended, so that Shutdown can kill it.
+func (r *Runner) engine() engine.Engine { return trackingEngine{Engine: r.eng, r: r} }
+
+type trackingEngine struct {
+	engine.Engine
+	r *Runner
+}
+
+func (e trackingEngine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (engine.Proc, error) {
+	p, err := e.Engine.Exec(ctx, id, spec)
+	if err != nil {
+		return nil, err
+	}
+	tp := &trackedProc{Proc: p, r: e.r}
+	e.r.mu.Lock()
+	closed := e.r.closed
+	if !closed {
+		e.r.procs[tp] = struct{}{}
+	}
+	e.r.mu.Unlock()
+	if closed {
+		_ = p.Kill()
+	}
+	return tp, nil
+}
+
+// trackedProc is an exec the runner keeps until it has ended.
+type trackedProc struct {
+	engine.Proc
+	r *Runner
+}
+
+func (p *trackedProc) Wait() (int, error) {
+	code, err := p.Proc.Wait()
+	p.r.mu.Lock()
+	delete(p.r.procs, p)
+	p.r.mu.Unlock()
+	return code, err
+}

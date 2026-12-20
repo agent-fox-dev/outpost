@@ -105,3 +105,76 @@ the specification said something else or nothing, with where it lives.
 - The fake agent refuses `--session-id` of a session it started before and
   `--resume` (or `exec resume`) of one it never started, as the real CLIs
   do. (`internal/agent/agenttest/fakeagent/main.go`)
+
+## Creating and starting tasks
+
+- `internal/tasks` finds a task's workspace through
+  `workspaces.ForSession(ctx, db, vault, ref)`, which answers the workspace
+  by id, else by name, with its hub spec and the credential opened, and
+  404 "workspace not found" for neither. (`internal/workspaces/session.go`)
+- The create checks the body in the contract's order and writes nothing
+  before every check passed. Beyond the contract: an absent `workspace`
+  answers 404 "workspace not found"; a `base_branch` that is not a string,
+  or blank, answers 400 "base_branch must be a branch name"; a hub that
+  answers the base-branch question with an error status (not unreachable)
+  answers 502 with the hub's error. A prompt with no line that is not blank
+  gives the title "Task <number>". (`internal/tasks/tasks.go`)
+- `Hub.HasBranch` on Parley reads the workspace (for its clone URL) unless
+  `Reachable` did, then lists the branch with `git ls-remote` on the clone
+  URL with the workspace's credential; an unreachable error names the hub
+  URL. On GitHub it reads `GET /repos/{o}/{r}/branches/{b}` (404 is false),
+  on plain Git `git ls-remote refs/heads/<b>`. `FollowsOrigin` on GitHub
+  and Git is built on it. (`internal/hub`)
+- `Hub.CreateFork(ctx, name)` posts `{name}` to Parley's
+  `POST /api/v1/workspaces/{slug}/forks` and answers the fork's `hub_url`,
+  its clone URL. A 409 is taken as "the fork exists" (unverified against
+  Parley) and the fork `GET /api/v1/workspaces/<slug>--<name>` is read for
+  its `hub_url`. GitHub and Git answer `hub.ErrNoForks`. The fake Parley's
+  forks route makes the fork a bare clone of the parent's repository.
+  (`internal/hub/parley.go`, `internal/testutil/fakeparley/fakeparley.go`)
+- `outpost_tasks` holds a `prompt` column beside those the plan lists: a
+  start that has not sent the prompt (the first, or one after a failed
+  start) needs it. `session_id` is Claude Code's session id and
+  `agent_session_id` Codex's thread id, each stored from the first event
+  that carries it. `state` has no CHECK, so that later states need no table
+  rebuild. (`internal/store/schema.go`)
+- A start runs these execs: the root preparation as `0:0` with PATH only;
+  then, as `1000:1000` with `HOME=/outpost/home` and Outpost's PATH,
+  `mkdir -p /outpost/home`, `test -d /outpost/repo`, and when the
+  repository is missing `sh -c 'rm -rf "$2" && git clone --quiet --branch
+  "$0" -- "$1" "$2"' <base> <url> /outpost/repo.tmp` in `/outpost` with the
+  hub's `CloneEnv` and nothing else, `git checkout --quiet -b outpost/<n>`
+  in `/outpost/repo.tmp`, and `mv /outpost/repo.tmp /outpost/repo`. A
+  failed step's failure holds its last 20 lines of output.
+  (`internal/tasks/runner.go`)
+- A workspace script runs when `test -f /outpost/repo/.agents/<name>`
+  exits 0, as `sh -c 'if [ -x "$0" ]; then exec "$0"; else exec sh "$0";
+  fi' /outpost/repo/.agents/<name>` in `/outpost/repo`, with standard error
+  merged into its output. `setup_done` is set once setup ran, whatever its
+  exit code. `POST /tasks/:n/setup` answers 409 "task is not idle or
+  working" for any other state, and appends the rerun's script event
+  without changing the task's `scripts`, which are the latest start's.
+  (`internal/tasks/scripts.go`)
+- The secrets a session receives come from
+  `secrets.ForSessionSources`, which answers `[]secrets.SessionSecret{Name,
+  Value, Scope}`: `secrets.Secret` is the listing type already. The runner,
+  not the secrets package, leaves out a secret named like a variable
+  Outpost sets (HOME, PATH, `OUTPOST_*`, `ANTHROPIC_API_KEY`,
+  `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY` and `CODEX_API_KEY`) with the
+  notice, and records `secret.use` and `team_account.use` in one
+  transaction. (`internal/secrets/forsession.go`, `internal/tasks/runner.go`)
+- The prompt is the transcript's user event `{text, mode: "queue"}` by the
+  owner, appended before the turn starts. A tool result's output is cut at
+  the last character start at or before 65536 bytes.
+  (`internal/tasks/runner.go`, `internal/tasks/transcript.go`)
+- The runner's writes hold a shared lock that `Shutdown` takes exclusively
+  to set `stopping`, so no write starts after it. Every exec, the agent
+  drivers' included, goes through an engine wrapper that keeps it until
+  its `Wait` returns, for `Shutdown` to kill. A start that `Shutdown` ends
+  keeps its container; any other failed start removes it and keeps the
+  volume. `server.Server.Shutdown` and the end of `Start` stop the runner
+  before the database closes. (`internal/tasks/runner.go`,
+  `internal/server/server.go`)
+- `TestStartSession_Isolation` lowers rapid's `-rapid.checks` to 3 while it
+  runs, unless lower already: every check starts 2 to 5 whole sessions.
+  (`internal/tasks/helpers_test.go`)

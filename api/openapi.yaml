@@ -6,7 +6,7 @@ info:
     The HTTP API of an Outpost server: apikit's sign-in, user, key, token and
     organization endpoints, and Outpost's team, invite, member, team key,
     team secret, workspace and personal (agent account, secret, session
-    preview) endpoints.
+    preview) and task endpoints.
     Every operation needs a bearer credential (the bootstrap admin token, an
     API key or a personal access token) unless it says `security: []`.
     Errors use one envelope: {"error": {"code": <status>, "message": <text>}}.
@@ -795,6 +795,146 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks:
+    post:
+      operationId: createTask
+      summary: Create a task and start its session
+      description: |
+        A member's own credential; a personal access token needs
+        `tasks:drive`. The body is checked in this order, nothing stored or
+        started before every check passed: agent ("agent must be
+        claude-code or codex"), model ("model must be 1 to 128
+        characters"), prompt ("prompt must be 1 to 100000 bytes"), title
+        ("title must be 1 to 200 characters"), workspace by id, else name
+        (404 "workspace not found"), base_branch, the workspace's default
+        branch when absent, asked of the hub (400 "base branch <b> not
+        found"; 503 "hub <name> unreachable: <reason>" when the hub does not
+        answer), then the account the session runs on, the member's own
+        for the agent, else the team's key (409 "connect an account for
+        <agent>"). The task takes the next number of the install and works
+        on the branch outpost/<number>; the title defaults to the prompt's
+        first line that is not blank, trimmed and cut to 200 characters.
+        The task is answered starting, its session starting in the
+        background, or queued when the tasks starting, working or idle are
+        at the server's awake limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTaskRequest"
+      responses:
+        "201":
+          description: The task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listTasks
+      summary: The caller's own tasks, newest first
+      description: |
+        A member's own credential; a personal access token needs
+        `tasks:read`. Only the caller's own tasks, ordered by number,
+        newest first.
+      responses:
+        "200":
+          description: The caller's tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTask
+      summary: A task
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:read`.
+      responses:
+        "200":
+          description: The task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/transcript:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: readTranscript
+      summary: A page of the task's transcript
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:read`. The events
+        after the sequence number `after`, in order, at most `limit` of
+        them; next_after is the sequence number to continue after, null
+        when no later event exists. The transcript grows while nobody
+        reads it.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: The sequence number to read after; 0 by default.
+          schema: { type: integer, minimum: 0 }
+        - name: limit
+          in: query
+          required: false
+          description: At most this many events, 1 to 500; 200 by default.
+          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+      responses:
+        "200":
+          description: The page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TranscriptPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/setup:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: rerunSetup
+      summary: Run the repository's .agents/setup again in the task's container
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. For a task
+        idle or working, .agents/setup runs again in its running container,
+        beside a turn that runs, and its outcome is appended to the
+        transcript as a script event; any other state answers 409 "task is
+        not idle or working".
+      responses:
+        "202": { description: The setup started }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /user:
     get:
       operationId: getOwnProfile
@@ -1349,6 +1489,12 @@ components:
       required: true
       description: A workspace's id, else its name.
       schema: { type: string }
+    TaskNumber:
+      name: n
+      in: path
+      required: true
+      description: The task's number.
+      schema: { type: integer, minimum: 1 }
 
   requestBodies:
     Permissions:
@@ -1946,3 +2092,86 @@ components:
         warnings:
           type: array
           items: { type: string }
+
+    CreateTaskRequest:
+      type: object
+      required: [workspace, agent, model, prompt]
+      properties:
+        workspace: { type: string, description: "A workspace's id, else its name." }
+        agent: { type: string, enum: [claude-code, codex] }
+        model: { type: string, minLength: 1, maxLength: 128, description: "1 to 128 characters." }
+        prompt: { type: string, minLength: 1, description: "1 to 100000 bytes; the task's first message." }
+        title: { type: string, minLength: 1, maxLength: 200, description: "1 to 200 characters." }
+        base_branch: { type: string, description: "The branch the task starts from; the workspace's default branch when absent." }
+
+    Task:
+      type: object
+      required: [number, title, workspace, base_branch, branch, agent, model, owner, state, failure, scripts,
+        created_at, archived_at, files_deleted_at]
+      properties:
+        number: { type: integer }
+        title: { type: string }
+        workspace:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        base_branch: { type: string }
+        branch: { type: string, description: "outpost/<number>" }
+        agent: { type: string, enum: [claude-code, codex] }
+        model: { type: string }
+        owner: { type: string, description: "The owner's user id." }
+        state:
+          type: string
+          enum: [queued, starting, working, idle, failed]
+        failure:
+          type: [string, "null"]
+          description: Why the last start failed; null unless failed.
+        scripts:
+          type: array
+          description: The workspace scripts the latest start ran, in order.
+          items: { $ref: "#/components/schemas/TaskScript" }
+        created_at: { type: string, format: date-time }
+        archived_at: { type: [string, "null"], format: date-time }
+        files_deleted_at: { type: [string, "null"], format: date-time }
+
+    TaskScript:
+      type: object
+      required: [name, exit_code, output_tail]
+      properties:
+        name: { type: string, enum: [setup, resume] }
+        exit_code: { type: integer, description: "124 for a script stopped after 30 minutes." }
+        output_tail: { type: string, description: "The last 200 lines of its output." }
+
+    TranscriptEvent:
+      type: object
+      required: [seq, at, kind, author, data]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        at: { type: string, format: date-time }
+        kind:
+          type: string
+          enum: [user, agent, tool, result, script, notice]
+        author:
+          type: [string, "null"]
+          description: The sender's user id for a user event; null for the others.
+        data:
+          type: object
+          description: |
+            The kind's fields and no others: user {text, mode}; agent
+            {text}; tool {name, input} for a call or {tool_use_id, output}
+            for its result, the output cut to 65536 bytes; result
+            {is_error, subtype, duration_ms}; script {name, exit_code,
+            output_tail}; notice {text}.
+
+    TranscriptPage:
+      type: object
+      required: [events, next_after]
+      properties:
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/TranscriptEvent" }
+        next_after:
+          type: [integer, "null"]
+          description: The sequence number to continue after; null when no later event exists.

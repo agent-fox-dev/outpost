@@ -113,9 +113,15 @@ func (p *parley) CloneURL() string {
 	return p.base + "/git/" + p.org + "/" + p.spec.Repo + ".git"
 }
 
+// parleyGitUser is the user name of Parley's HTTP Basic credential, which
+// Parley ignores.
+const parleyGitUser = "x"
+
 // CloneEnv gives git the credential as HTTP Basic with the user x; Parley
 // ignores the user name.
-func (p *parley) CloneEnv() map[string]string { return basicHeaderEnv("x", p.spec.Credential) }
+func (p *parley) CloneEnv() map[string]string {
+	return basicHeaderEnv(parleyGitUser, p.spec.Credential)
+}
 
 // document is a policy document as Parley answers it, every member kept as
 // sent, so that a write sends back what Outpost does not read.
@@ -430,4 +436,43 @@ func (p *parley) Name() string { return p.spec.HubURL }
 // sortIssues orders issues by number.
 func sortIssues(issues []Issue) {
 	slices.SortFunc(issues, func(a, b Issue) int { return cmp.Compare(a.Number, b.Number) })
+}
+
+// HasBranch lists the branch with git ls-remote on the workspace's clone
+// URL, which it reads first when Reachable has not.
+func (p *parley) HasBranch(ctx context.Context, branch string) (bool, error) {
+	if p.CloneURL() == "" {
+		if err := p.Reachable(ctx); err != nil {
+			return false, err
+		}
+	}
+	g := newGit(Spec{Kind: KindGit, Repo: p.CloneURL(), Credential: p.spec.Credential, CredentialUser: parleyGitUser})
+	ok, err := g.HasBranch(ctx, branch)
+	var ue *UnreachableError
+	if errors.As(err, &ue) {
+		return false, &UnreachableError{Name: p.Name(), Reason: ue.Reason}
+	}
+	return ok, err
+}
+
+// CreateFork creates the task fork name of the workspace, Parley's
+// workspace <slug>--<name>, and returns its clone URL, the fork's hub_url.
+// A fork that exists, which Parley answers 409, is read instead.
+func (p *parley) CreateFork(ctx context.Context, name string) (string, error) {
+	var fork struct {
+		HubURL string `json:"hub_url"`
+	}
+	_, err := p.call.json(ctx, http.MethodPost, p.url("/forks"), map[string]string{"name": name}, nil, &fork)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusConflict {
+		existing := p.base + "/api/v1/workspaces/" + url.PathEscape(p.spec.Repo+"--"+name)
+		_, err = p.call.json(ctx, http.MethodGet, existing, nil, nil, &fork)
+	}
+	if err != nil {
+		return "", err
+	}
+	if fork.HubURL == "" {
+		return "", fmt.Errorf("the hub answered no clone URL for the fork %s", name)
+	}
+	return fork.HubURL, nil
 }

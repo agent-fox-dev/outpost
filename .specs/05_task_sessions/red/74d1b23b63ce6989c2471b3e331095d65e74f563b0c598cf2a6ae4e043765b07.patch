@@ -1,0 +1,1901 @@
+diff --git a/internal/audit/audit.go b/internal/audit/audit.go
+index b74c983..3db96e6 100644
+--- a/internal/audit/audit.go
++++ b/internal/audit/audit.go
+@@ -54,6 +54,10 @@ const (
+ 	// workspace whose branch protection lacks Outpost's checks for work
+ 	// items all the same.
+ 	ActionWorkspaceAcceptWeakPolicy = "workspace.accept_weak_policy"
++	// ActionSecretUse is a task's session receiving a secret.
++	ActionSecretUse = "secret.use"
++	// ActionTeamAccountUse is a task's session running on a team key.
++	ActionTeamAccountUse = "team_account.use"
+ )
+ 
+ // The kinds of subject.
+diff --git a/internal/hub/github.go b/internal/hub/github.go
+index 6f55037..d64ea7b 100644
+--- a/internal/hub/github.go
++++ b/internal/hub/github.go
+@@ -233,3 +233,13 @@ func (g *gitHub) Guarantee() string { return GuaranteeGitHub }
+ 
+ // Name is the API base URL.
+ func (g *gitHub) Name() string { return g.spec.HubURL }
++
++// HasBranch is not implemented yet.
++func (g *gitHub) HasBranch(context.Context, string) (bool, error) {
++	return false, errors.New("not implemented")
++}
++
++// CreateFork is not implemented yet.
++func (g *gitHub) CreateFork(context.Context, string) (string, error) {
++	return "", errors.New("not implemented")
++}
+diff --git a/internal/hub/gitrepo.go b/internal/hub/gitrepo.go
+index fe0270b..8e16fa9 100644
+--- a/internal/hub/gitrepo.go
++++ b/internal/hub/gitrepo.go
+@@ -162,3 +162,13 @@ func (g *git) Guarantee() string { return GuaranteeGit }
+ 
+ // Name is the repository URL.
+ func (g *git) Name() string { return g.spec.Repo }
++
++// HasBranch is not implemented yet.
++func (g *git) HasBranch(context.Context, string) (bool, error) {
++	return false, errors.New("not implemented")
++}
++
++// CreateFork is not implemented yet.
++func (g *git) CreateFork(context.Context, string) (string, error) {
++	return "", errors.New("not implemented")
++}
+diff --git a/internal/hub/hub.go b/internal/hub/hub.go
+index 4dbaa9e..05ca37b 100644
+--- a/internal/hub/hub.go
++++ b/internal/hub/hub.go
+@@ -245,8 +245,17 @@ type Hub interface {
+ 	// Name names the hub in messages: the hub URL on Parley and GitHub,
+ 	// the repository URL on Git.
+ 	Name() string
++	// HasBranch reports whether the repository has the branch.
++	HasBranch(ctx context.Context, branch string) (bool, error)
++	// CreateFork creates the fork name of the repository, or finds the one
++	// that exists, and returns its clone URL; ErrNoForks on a hub without
++	// forks.
++	CreateFork(ctx context.Context, name string) (cloneURL string, err error)
+ }
+ 
++// ErrNoForks is CreateFork's error on a hub that has no forks.
++var ErrNoForks = errors.New(ReasonNoForks)
++
+ // Open returns the hub of spec. It makes no call to the hub.
+ func Open(spec Spec) (Hub, error) {
+ 	switch spec.Kind {
+diff --git a/internal/hub/hub_test.go b/internal/hub/hub_test.go
+index bfda7a3..756765c 100644
+--- a/internal/hub/hub_test.go
++++ b/internal/hub/hub_test.go
+@@ -911,3 +911,75 @@ func TestGitHub_ProtectionUnanswerableIsUnreachable(t *testing.T) {
+ 		t.Fatalf("Policy when GitHub answers 502 = %v, want unreachable", err)
+ 	}
+ }
++
++func TestHub_HasBranch(t *testing.T) {
++	repo := gitrepo.New(t)
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
++	p := fakeparley.New(t)
++	p.AddWorkspace(t, "web")
++	g := fakegithub.New(t)
++	g.AddRepo(t, "acme/web")
++	hubs := map[string]hub.Hub{
++		"git":    open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}),
++		"parley": parleyHub(t, p, "web"),
++		"github": githubHub(t, g, "acme/web"),
++	}
++	for name, h := range hubs {
++		t.Run(name, func(t *testing.T) {
++			if ok, err := h.HasBranch(ctx(), "main"); !ok || err != nil {
++				t.Fatalf("HasBranch(main) = %v, %v, want true", ok, err)
++			}
++			if ok, err := h.HasBranch(ctx(), "no-such"); ok || err != nil {
++				t.Fatalf("HasBranch(no-such) = %v, %v, want false", ok, err)
++			}
++		})
++	}
++
++	p.Stop()
++	_, err := hubs["parley"].HasBranch(ctx(), "main")
++	var ue *hub.UnreachableError
++	if !errors.As(err, &ue) || !strings.HasPrefix(err.Error(), "hub "+p.URL()+" unreachable: ") {
++		t.Fatalf("HasBranch on a stopped hub: %v, want hub %s unreachable", err, p.URL())
++	}
++}
++
++func TestHub_CreateFork(t *testing.T) {
++	p := fakeparley.New(t)
++	p.AddWorkspace(t, "web")
++	h := parleyHub(t, p, "web")
++	url, err := h.CreateFork(ctx(), "t7")
++	if err != nil || url != p.GitURL("web--t7") {
++		t.Fatalf("CreateFork = %q, %v, want the fork's clone URL %s", url, err, p.GitURL("web--t7"))
++	}
++	forks := p.RequestsTo(fakeparley.RouteForks)
++	if len(forks) != 1 || forks[0].Path != "/api/v1/workspaces/web/forks" || !strings.Contains(string(forks[0].Body), `"name":"t7"`) {
++		t.Fatalf("fork requests %+v, want one POST of the name t7", forks)
++	}
++	fork := open(t, hub.Spec{Kind: hub.KindParley, Repo: "web--t7", HubURL: p.URL(), Credential: []byte(p.Token())})
++	if ok, err := fork.HasBranch(ctx(), "main"); !ok || err != nil {
++		t.Fatalf("the fork's main: %v, %v, want a clone of the parent", ok, err)
++	}
++	again, err := h.CreateFork(ctx(), "t7")
++	if err != nil || again != url {
++		t.Fatalf("CreateFork of a fork that exists = %q, %v, want its clone URL %s", again, err, url)
++	}
++	if got := p.RequestsTo(fakeparley.RouteForks); got[len(got)-1].Status != http.StatusConflict {
++		t.Fatalf("the second fork answered %d, want 409", got[len(got)-1].Status)
++	}
++
++	repo := gitrepo.New(t)
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
++	g := fakegithub.New(t)
++	g.AddRepo(t, "acme/web")
++	for name, h := range map[string]hub.Hub{
++		"git":    open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}),
++		"github": githubHub(t, g, "acme/web"),
++	} {
++		if _, err := h.CreateFork(ctx(), "t7"); !errors.Is(err, hub.ErrNoForks) {
++			t.Errorf("CreateFork on %s: %v, want ErrNoForks", name, err)
++		}
++	}
++	if n := len(g.Requests()); n != 0 {
++		t.Errorf("CreateFork on github sent %d requests, want none", n)
++	}
++}
+diff --git a/internal/hub/parley.go b/internal/hub/parley.go
+index 5ebd189..899c7bf 100644
+--- a/internal/hub/parley.go
++++ b/internal/hub/parley.go
+@@ -431,3 +431,13 @@ func (p *parley) Name() string { return p.spec.HubURL }
+ func sortIssues(issues []Issue) {
+ 	slices.SortFunc(issues, func(a, b Issue) int { return cmp.Compare(a.Number, b.Number) })
+ }
++
++// HasBranch is not implemented yet.
++func (p *parley) HasBranch(context.Context, string) (bool, error) {
++	return false, errors.New("not implemented")
++}
++
++// CreateFork is not implemented yet.
++func (p *parley) CreateFork(context.Context, string) (string, error) {
++	return "", errors.New("not implemented")
++}
+diff --git a/internal/secrets/forsession.go b/internal/secrets/forsession.go
+index 1d8b822..9a1f160 100644
+--- a/internal/secrets/forsession.go
++++ b/internal/secrets/forsession.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"database/sql"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"slices"
+ 
+@@ -59,3 +60,16 @@ func ForSession(ctx context.Context, db *sql.DB, v *vault.Vault, ownerID, worksp
+ 	}
+ 	return teamValues, nil
+ }
++
++// SessionSecret is a secret a session receives: its name, its value and
++// its scope, ScopeMember or ScopeTeam.
++type SessionSecret struct {
++	Name  string
++	Value string
++	Scope string
++}
++
++// ForSessionSources is not implemented yet.
++func ForSessionSources(ctx context.Context, db *sql.DB, v *vault.Vault, ownerID, workspaceID string) ([]SessionSecret, error) {
++	return nil, errors.New("not implemented")
++}
+diff --git a/internal/secrets/forsession_test.go b/internal/secrets/forsession_test.go
+index 2bd668c..7687039 100644
+--- a/internal/secrets/forsession_test.go
++++ b/internal/secrets/forsession_test.go
+@@ -175,3 +175,53 @@ func TestForSession_WorkspaceScopes(t *testing.T) {
+ 		}
+ 	})
+ }
++
++func TestForSessionSources_TheValueGivenAndItsScope(t *testing.T) {
++	s := servertest.New(t)
++	db := s.DB().SqlDB
++	v := s.Vault()
++	insert := func(scope, owner, name, value string, workspaces []string) {
++		sealed, err := v.Seal([]byte(value))
++		if err != nil {
++			t.Fatal(err)
++		}
++		list, _ := json.Marshal(workspaces)
++		if _, err := db.Exec(
++			`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at, workspaces) VALUES (?, ?, ?, ?, ?, ?, ?)`,
++			uuid.NewString(), scope, owner, name, sealed, "2026-01-01T00:00:00.000Z", string(list),
++		); err != nil {
++			t.Fatal(err)
++		}
++	}
++	insert("team", "", "GH_TOKEN", "team-gh", []string{})
++	insert("team", "", "NPM_TOKEN", "team-npm", []string{})
++	insert("team", "", "ELSEWHERE", "team-elsewhere", []string{"ws-2"})
++	insert("member", "m1", "GH_TOKEN", "own-gh", []string{})
++	insert("member", "m1", "OWN", "own", []string{})
++	insert("member", "m2", "THEIRS", "theirs", []string{})
++
++	got, err := secrets.ForSessionSources(context.Background(), db, v, "m1", "ws-1")
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []secrets.SessionSecret{
++		{Name: "GH_TOKEN", Value: "own-gh", Scope: secrets.ScopeMember},
++		{Name: "NPM_TOKEN", Value: "team-npm", Scope: secrets.ScopeTeam},
++		{Name: "OWN", Value: "own", Scope: secrets.ScopeMember},
++	}
++	if !slices.Equal(got, want) {
++		t.Fatalf("ForSessionSources = %+v, want %+v", got, want)
++	}
++	values, err := secrets.ForSession(context.Background(), db, v, "m1", "ws-1")
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, sec := range got {
++		if values[sec.Name] != sec.Value {
++			t.Errorf("ForSession gives %s %q, ForSessionSources %q", sec.Name, values[sec.Name], sec.Value)
++		}
++	}
++	if len(values) != len(got) {
++		t.Errorf("ForSession gives %d secrets, ForSessionSources %d", len(values), len(got))
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index e72528c..ab1aaf4 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/hub"
+ 	"github.com/agent-fox-dev/outpost/internal/secrets"
+ 	"github.com/agent-fox-dev/outpost/internal/store"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
+ 	"github.com/agent-fox-dev/outpost/internal/team"
+ 	"github.com/agent-fox-dev/outpost/internal/vault"
+ 	"github.com/agent-fox-dev/outpost/internal/workspaces"
+@@ -48,6 +49,16 @@ type Options struct {
+ 	// Engine is the container engine the server runs containers on; nil
+ 	// means engine.Unavailable, whose every call fails as unreachable.
+ 	Engine engine.Engine
++	// TaskCPUs and TaskMemoryMB limit each task's container; zero means 2
++	// CPUs and 4096 MiB.
++	TaskCPUs     float64
++	TaskMemoryMB int
++	// MaxAwake is how many tasks may have a running container at once;
++	// zero means 40.
++	MaxAwake int
++	// SweepEvery is how often the running server deletes the volumes of
++	// tasks archived long ago; zero means tasks.SweepEvery.
++	SweepEvery time.Duration
+ }
+ 
+ // StartError is a failure met before the server serves. `outpost serve`
+@@ -71,6 +82,7 @@ type Server struct {
+ 
+ 	pruneEvery time.Duration
+ 	stopPruner func()
++	runner     *tasks.Runner
+ }
+ 
+ // New loads the configuration, opens the database, runs the bootstrap,
+@@ -206,7 +218,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
+ 		pruneEvery = audit.PruneEvery
+ 	}
+ 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
+-	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop}, nil
++	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop, runner: &tasks.Runner{}}, nil
+ }
+ 
+ // requirePermission is middleware that refuses a PAT without the permission
+@@ -293,3 +305,6 @@ func (s *Server) Engine() engine.Engine { return s.engine }
+ // AuditPruneEvery is how often the running server removes old audit
+ // entries.
+ func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
++
++// Tasks is the runner of the tasks' sessions.
++func (s *Server) Tasks() *tasks.Runner { return s.runner }
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 8c0b2ad..106acd1 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -29,6 +29,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/engine"
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+ 	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil"
+ 	"github.com/agent-fox-dev/outpost/internal/vault"
+ )
+@@ -76,6 +77,7 @@ type config struct {
+ 	auditPruneEvery time.Duration
+ 	engineSet       bool
+ 	engine          engine.Engine
++	options         []func(*server.Options)
+ }
+ 
+ // Option configures New.
+@@ -135,6 +137,12 @@ func WithEngine(e engine.Engine) Option {
+ 	return func(c *config) { c.engine, c.engineSet = e, true }
+ }
+ 
++// WithOptions changes the server's options after the test server set its
++// own.
++func WithOptions(fn func(*server.Options)) Option {
++	return func(c *config) { c.options = append(c.options, fn) }
++}
++
+ // WithRecorder records every request and its answer in Server.Recorder.
+ func WithRecorder() Option {
+ 	return func(c *config) { c.recorder = true }
+@@ -194,14 +202,18 @@ userinfo_url = %q
+ 		eng = local
+ 	}
+ 	var stdout bytes.Buffer
+-	srv, err := startOn(configDir, dataDir, server.Options{
++	serverOpts := server.Options{
+ 		AdminEmail:      AdminEmail,
+ 		TeamName:        TeamName,
+ 		Stdout:          &stdout,
+ 		Pre:             pre,
+ 		AuditPruneEvery: cfg.auditPruneEvery,
+ 		Engine:          eng,
+-	})
++	}
++	for _, fn := range cfg.options {
++		fn(&serverOpts)
++	}
++	srv, err := startOn(configDir, dataDir, serverOpts)
+ 	if err != nil {
+ 		t.Fatalf("server.New: %v", err)
+ 	}
+@@ -293,6 +305,9 @@ func (s *Server) LocalEngine() *enginetest.Local {
+ 	return local
+ }
+ 
++// Tasks is the server's runner of task sessions.
++func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
++
+ // AuditPruneEvery is how often the server removes old audit entries.
+ func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
+ 
+diff --git a/internal/tasks/create_test.go b/internal/tasks/create_test.go
+new file mode 100644
+index 0000000..bc1ed31
+--- /dev/null
++++ b/internal/tasks/create_test.go
+@@ -0,0 +1,200 @@
++package tasks_test
++
++import (
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++)
++
++func TestCreateTask_AnswersTheTask(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	api := f.gitWorkspace(t, "api", nil)
++	release := api.Commit(t, "release", map[string]string{"RELEASE.md": "1.0\n"}, "Cut the release")
++
++	long := strings.Repeat("x", 250)
++	cases := []struct {
++		workspace string
++		body      map[string]any
++		title     string
++	}{
++		{"web", taskBody("web", "\n\n  Fix login\nmore", nil), "Fix login"},
++		{"api", taskBody("api", long+"\nsecond line", nil), long[:200]},
++		{"web", taskBody("web", "anything", map[string]any{"title": "Mine"}), "Mine"},
++	}
++	var views []view
++	for i, tc := range cases {
++		r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", f.memberKey, tc.body)
++		if r.Status != http.StatusCreated {
++			t.Fatalf("case %d: status %d, want 201: %s", i, r.Status, r.Body)
++		}
++		var raw map[string]any
++		r.JSON(t, &raw)
++		for _, field := range []string{"number", "title", "workspace", "base_branch", "branch", "agent", "model",
++			"owner", "state", "failure", "scripts", "created_at", "archived_at", "files_deleted_at"} {
++			if _, ok := raw[field]; !ok {
++				t.Fatalf("case %d: the view lacks %s: %s", i, field, r.Body)
++			}
++		}
++		var v view
++		r.JSON(t, &v)
++		if v.Title != tc.title {
++			t.Errorf("case %d: title %q, want %q", i, v.Title, tc.title)
++		}
++		if v.Number != int64(i+1) {
++			t.Errorf("case %d: number %d, want %d", i, v.Number, i+1)
++		}
++		if v.Branch != fmt.Sprintf("outpost/%d", v.Number) || v.BaseBranch != "main" {
++			t.Errorf("case %d: branch %q from %q, want outpost/%d from main", i, v.Branch, v.BaseBranch, v.Number)
++		}
++		if v.Workspace.Name != tc.workspace || v.Workspace.ID == "" {
++			t.Errorf("case %d: workspace %+v, want %s with its id", i, v.Workspace, tc.workspace)
++		}
++		if v.Agent != "claude-code" || v.Model != "sonnet" || v.Owner != f.memberID {
++			t.Errorf("case %d: agent %q, model %q, owner %q", i, v.Agent, v.Model, v.Owner)
++		}
++		if v.State != "starting" {
++			t.Errorf("case %d: state %q, want starting", i, v.State)
++		}
++		if !servertest.MillisUTC.MatchString(v.CreatedAt) || v.ArchivedAt != nil || v.FilesDeletedAt != nil || v.Failure != nil {
++			t.Errorf("case %d: created_at %q, archived_at %v, files_deleted_at %v, failure %v", i, v.CreatedAt, v.ArchivedAt, v.FilesDeletedAt, v.Failure)
++		}
++		views = append(views, v)
++	}
++	for _, v := range views {
++		f.waitState(t, v.Number, "idle")
++	}
++
++	r := f.s.Do(t, http.MethodGet, "/api/v1/tasks", f.memberKey, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET /tasks: status %d: %s", r.Status, r.Body)
++	}
++	var list struct {
++		Tasks []view `json:"tasks"`
++	}
++	r.JSON(t, &list)
++	var numbers []int64
++	for _, v := range list.Tasks {
++		numbers = append(numbers, v.Number)
++	}
++	if !slices.Equal(numbers, []int64{3, 2, 1}) {
++		t.Fatalf("GET /tasks numbers %v, want [3 2 1]", numbers)
++	}
++	second := f.get(t, f.memberKey, 2)
++	want := views[1]
++	want.State, want.Scripts = second.State, second.Scripts
++	if fmt.Sprint(second) != fmt.Sprint(want) {
++		t.Fatalf("GET /tasks/2 = %+v, want %+v", second, want)
++	}
++
++	rel := f.create(t, f.memberKey, taskBody("api", "on release", map[string]any{"base_branch": "release"}))
++	if rel.BaseBranch != "release" {
++		t.Fatalf("base_branch %q, want release", rel.BaseBranch)
++	}
++	f.waitState(t, rel.Number, "idle")
++	if head := f.git(t, rel.Number, "rev-parse", "HEAD"); head != release {
++		t.Fatalf("the repository is at %s, want release's head %s", head, release)
++	}
++}
++
++func TestCreateTask_RejectsBadFields(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	p := fakeparley.New(t)
++	f.parleyWorkspace(t, p, "far", nil)
++	p.Stop()
++
++	volumes, containers := len(f.eng.Volumes()), len(f.eng.Containers())
++	cases := []struct {
++		name    string
++		body    map[string]any
++		status  int
++		message string
++	}{
++		{"agent", taskBody("web", "hi", map[string]any{"agent": "gpt"}), 400, "agent must be claude-code or codex"},
++		{"empty model", taskBody("web", "hi", map[string]any{"model": ""}), 400, "model must be 1 to 128 characters"},
++		{"long model", taskBody("web", "hi", map[string]any{"model": strings.Repeat("m", 129)}), 400, "model must be 1 to 128 characters"},
++		{"empty prompt", taskBody("web", "", nil), 400, "prompt must be 1 to 100000 bytes"},
++		{"long prompt", taskBody("web", strings.Repeat("p", 100001), nil), 400, "prompt must be 1 to 100000 bytes"},
++		{"empty title", taskBody("web", "hi", map[string]any{"title": ""}), 400, "title must be 1 to 200 characters"},
++		{"long title", taskBody("web", "hi", map[string]any{"title": strings.Repeat("t", 201)}), 400, "title must be 1 to 200 characters"},
++		{"long title of é", taskBody("web", "hi", map[string]any{"title": strings.Repeat("é", 201)}), 400, "title must be 1 to 200 characters"},
++		{"workspace", taskBody("nope", "hi", nil), 404, "workspace not found"},
++		{"base branch", taskBody("web", "hi", map[string]any{"base_branch": "no-such"}), 400, "base branch no-such not found"},
++	}
++	for _, tc := range cases {
++		r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", f.memberKey, tc.body)
++		if r.Status != tc.status || r.ErrorMessage() != tc.message {
++			t.Errorf("%s: got %d %q, want %d %q", tc.name, r.Status, r.ErrorMessage(), tc.status, tc.message)
++		}
++	}
++	r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", f.memberKey, taskBody("far", "hi", nil))
++	if prefix := "hub " + p.URL() + " unreachable: "; r.Status != http.StatusServiceUnavailable || !strings.HasPrefix(r.ErrorMessage(), prefix) {
++		t.Errorf("a stopped hub: got %d %q, want 503 with the prefix %q", r.Status, r.ErrorMessage(), prefix)
++	}
++	r = f.s.DoRaw(t, http.MethodPost, "/api/v1/tasks", f.memberKey, []byte(`not json`))
++	if r.Status != http.StatusBadRequest || r.ErrorMessage() != "body must be a JSON object" {
++		t.Errorf("a body that is not JSON: got %d %q", r.Status, r.ErrorMessage())
++	}
++	if n := f.countTasks(t); n != 0 {
++		t.Fatalf("%d tasks stored after refusals, want none", n)
++	}
++	if len(f.eng.Volumes()) != volumes || len(f.eng.Containers()) != containers {
++		t.Fatalf("the refusals made volumes %v or containers %v", f.eng.Volumes(), f.eng.Containers())
++	}
++
++	passing := []struct {
++		name string
++		body map[string]any
++	}{
++		{"model of 128", taskBody("web", "hi", map[string]any{"model": strings.Repeat("m", 128)})},
++		{"title of 200", taskBody("web", "hi", map[string]any{"title": strings.Repeat("t", 200)})},
++		{"title of 200 é", taskBody("web", "hi", map[string]any{"title": strings.Repeat("é", 200)})},
++		{"model of 128 é", taskBody("web", "hi", map[string]any{"model": strings.Repeat("é", 128)})},
++		{"prompt of 100000 bytes", taskBody("web", strings.Repeat("p", 100000), nil)},
++	}
++	var created []int64
++	for _, tc := range passing {
++		r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", f.memberKey, tc.body)
++		if r.Status != http.StatusCreated {
++			t.Errorf("%s: status %d, want 201: %s", tc.name, r.Status, r.Body)
++			continue
++		}
++		var v view
++		r.JSON(t, &v)
++		created = append(created, v.Number)
++	}
++	for _, n := range created {
++		f.waitState(t, n, "idle")
++	}
++}
++
++func TestCreateTask_NeedsAnAccount(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++
++	volumes, containers, execs := len(f.eng.Volumes()), len(f.eng.Containers()), len(f.eng.Execs())
++	body := taskBody("web", "hi", map[string]any{"agent": "codex", "model": "gpt-5"})
++	r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", f.memberKey, body)
++	if r.Status != http.StatusConflict || r.ErrorMessage() != "connect an account for codex" {
++		t.Fatalf("got %d %q, want 409 \"connect an account for codex\"", r.Status, r.ErrorMessage())
++	}
++	if n := f.countTasks(t); n != 0 {
++		t.Fatalf("%d tasks stored, want none", n)
++	}
++	if len(f.eng.Volumes()) != volumes || len(f.eng.Containers()) != containers || len(f.eng.Execs()) != execs {
++		t.Fatal("the refused task called the engine")
++	}
++
++	f.s.AddTeamKey(t, f.adminKey, "codex", "shared")
++	v := f.create(t, f.memberKey, body)
++	f.waitState(t, v.Number, "idle")
++}
+diff --git a/internal/tasks/helpers_test.go b/internal/tasks/helpers_test.go
+new file mode 100644
+index 0000000..dd9ffb9
+--- /dev/null
++++ b/internal/tasks/helpers_test.go
+@@ -0,0 +1,498 @@
++package tasks_test
++
++import (
++	"context"
++	"encoding/json"
++	"flag"
++	"fmt"
++	"net/http"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// The paths and the user of a task's container, as the runner gives them.
++const (
++	repoDir   = "/outpost/repo"
++	homeDir   = "/outpost/home"
++	agentUser = "1000:1000"
++)
++
++// The scripts a repository may hold.
++const (
++	setupPath  = ".agents/setup"
++	resumePath = ".agents/resume"
++)
++
++// fixture is a test server on the local engine, with the fake agent as
++// claude and codex on every exec's PATH, an Admin, and the member mia, who
++// holds a claude-code API key account named mine.
++type fixture struct {
++	s   *servertest.Server
++	eng *enginetest.Local
++
++	adminID, adminKey   string
++	memberID, memberKey string
++}
++
++// newFixture starts the server with the options.
++func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
++	t.Helper()
++	local := enginetest.New()
++	t.Cleanup(func() { _ = local.Close() })
++	local.PathDirs(agenttest.Install(t))
++	f := &fixture{eng: local}
++	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local)}, opts...)...)
++	f.adminID, f.adminKey = f.s.AdminKey(t)
++	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
++	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
++	return f
++}
++
++// gitWorkspace registers the workspace name over a new repository served
++// by plain Git, whose main holds files beside README.md, and returns the
++// repository.
++func (f *fixture) gitWorkspace(t *testing.T, name string, files map[string]string) *gitrepo.Repo {
++	t.Helper()
++	repo := gitrepo.New(t)
++	if len(files) > 0 {
++		repo.Commit(t, gitrepo.DefaultBranch, files, "Add the files")
++	}
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
++	f.register(t, map[string]any{
++		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": "test -f README.md", "image": imageOf(name),
++	})
++	return repo
++}
++
++// parleyWorkspace registers the workspace slug of the Parley hub p, whose
++// main holds files beside README.md, and returns its repository.
++func (f *fixture) parleyWorkspace(t *testing.T, p *fakeparley.Hub, slug string, files map[string]string) *gitrepo.Repo {
++	t.Helper()
++	repo := p.AddWorkspace(t, slug)
++	if len(files) > 0 {
++		repo.Commit(t, gitrepo.DefaultBranch, files, "Add the files")
++	}
++	p.SetPolicy(slug, fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{
++		Checks: []string{"outpost-gate", "outpost-review", "outpost-release"}, FreshChecks: true,
++	}})
++	f.register(t, map[string]any{
++		"name": slug, "hub": "parley", "repo": slug, "hub_url": p.URL(), "credential": p.Token(),
++		"default_branch": "main", "health_command": "test -f README.md", "image": imageOf(slug),
++	})
++	return repo
++}
++
++func (f *fixture) register(t *testing.T, body map[string]any) {
++	t.Helper()
++	if r := f.s.Do(t, http.MethodPost, "/api/v1/workspaces", f.adminKey, body); r.Status != http.StatusCreated {
++		t.Fatalf("registering %s: status %d: %s", body["name"], r.Status, r.Body)
++	}
++}
++
++// imageOf is the image of the workspace name.
++func imageOf(name string) string { return "registry.test/outpost/" + name + ":1" }
++
++// scripts are the files of a repository whose setup and resume run the
++// bodies given, "" leaving the script out.
++func scripts(setup, resume string) map[string]string {
++	files := map[string]string{}
++	if setup != "" {
++		files[setupPath] = setup
++	}
++	if resume != "" {
++		files[resumePath] = resume
++	}
++	return files
++}
++
++// appendTo is a script line appending word to $HOME/<file>.
++func appendTo(file, word string) string { return "echo " + word + ` >> "$HOME/` + file + `"` + "\n" }
++
++// view is a task as the API answers it.
++type view struct {
++	Number    int64  `json:"number"`
++	Title     string `json:"title"`
++	Workspace struct {
++		ID   string `json:"id"`
++		Name string `json:"name"`
++	} `json:"workspace"`
++	BaseBranch     string   `json:"base_branch"`
++	Branch         string   `json:"branch"`
++	Agent          string   `json:"agent"`
++	Model          string   `json:"model"`
++	Owner          string   `json:"owner"`
++	State          string   `json:"state"`
++	Failure        *string  `json:"failure"`
++	Scripts        []script `json:"scripts"`
++	CreatedAt      string   `json:"created_at"`
++	ArchivedAt     *string  `json:"archived_at"`
++	FilesDeletedAt *string  `json:"files_deleted_at"`
++}
++
++// script is a script run as the task lists it.
++type script struct {
++	Name       string `json:"name"`
++	ExitCode   int    `json:"exit_code"`
++	OutputTail string `json:"output_tail"`
++}
++
++// taskBody is a create body for the workspace with the agent claude-code,
++// the model sonnet and the prompt, changed by the extra fields.
++func taskBody(workspace, prompt string, extra map[string]any) map[string]any {
++	b := map[string]any{"workspace": workspace, "agent": "claude-code", "model": "sonnet", "prompt": prompt}
++	for k, v := range extra {
++		b[k] = v
++	}
++	return b
++}
++
++// create sends the create body with the credential and returns the task
++// view, failing the test on anything but 201.
++func (f *fixture) create(t *testing.T, credential string, body map[string]any) view {
++	t.Helper()
++	r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", credential, body)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating a task: status %d: %s", r.Status, r.Body)
++	}
++	var v view
++	r.JSON(t, &v)
++	return v
++}
++
++// get answers the view of task n through the credential.
++func (f *fixture) get(t *testing.T, credential string, n int64) view {
++	t.Helper()
++	r := f.s.Do(t, http.MethodGet, fmt.Sprintf("/api/v1/tasks/%d", n), credential, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET task %d: status %d: %s", n, r.Status, r.Body)
++	}
++	var v view
++	r.JSON(t, &v)
++	return v
++}
++
++// stored reads the column of task n.
++func (f *fixture) stored(t *testing.T, n int64, column string) string {
++	t.Helper()
++	var v *string
++	if err := f.s.DB().SqlDB.QueryRow(`SELECT `+column+` FROM outpost_tasks WHERE number = ?`, n).Scan(&v); err != nil {
++		t.Fatalf("reading %s of task %d: %v", column, n, err)
++	}
++	if v == nil {
++		return ""
++	}
++	return *v
++}
++
++// countTasks counts the stored tasks.
++func (f *fixture) countTasks(t *testing.T) int {
++	t.Helper()
++	var n int
++	if err := f.s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_tasks`).Scan(&n); err != nil {
++		t.Fatalf("counting tasks: %v", err)
++	}
++	return n
++}
++
++// waitState waits until task n is in the state, failing the test after
++// 20 s or when the task fails instead.
++func (f *fixture) waitState(t *testing.T, n int64, state string) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	var last string
++	for time.Now().Before(deadline) {
++		err := f.s.DB().SqlDB.QueryRow(`SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&last)
++		if err == nil && last == state {
++			return
++		}
++		if err == nil && last == "failed" && state != "failed" {
++			t.Fatalf("task %d failed: %s", n, f.stored(t, n, "failure"))
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++	t.Fatalf("task %d is %q after 20 s, want %q", n, last, state)
++}
++
++// eventually polls cond every 20 ms until it holds, failing the test with
++// what after 20 s.
++func eventually(t *testing.T, what string, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("after 20 s: %s", what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++// event is a transcript event as the API answers it.
++type event struct {
++	Seq    int64          `json:"seq"`
++	At     string         `json:"at"`
++	Kind   string         `json:"kind"`
++	Author *string        `json:"author"`
++	Data   map[string]any `json:"data"`
++}
++
++// page is a page of the transcript.
++type page struct {
++	Events    []event `json:"events"`
++	NextAfter *int64  `json:"next_after"`
++}
++
++// transcript reads the whole transcript of task n through the credential.
++func (f *fixture) transcript(t *testing.T, credential string, n int64) []event {
++	t.Helper()
++	var out []event
++	after := int64(0)
++	for {
++		r := f.s.Do(t, http.MethodGet, fmt.Sprintf("/api/v1/tasks/%d/transcript?after=%d&limit=500", n, after), credential, nil)
++		if r.Status != http.StatusOK {
++			t.Fatalf("reading the transcript of task %d: status %d: %s", n, r.Status, r.Body)
++		}
++		var p page
++		r.JSON(t, &p)
++		out = append(out, p.Events...)
++		if p.NextAfter == nil {
++			return out
++		}
++		after = *p.NextAfter
++	}
++}
++
++// ofKind is the events of the kind.
++func ofKind(events []event, kind string) []event {
++	var out []event
++	for _, e := range events {
++		if e.Kind == kind {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// hasAgentText reports whether an agent event holds text.
++func hasAgentText(events []event, text string) bool {
++	for _, e := range ofKind(events, "agent") {
++		if e.Data["text"] == text {
++			return true
++		}
++	}
++	return false
++}
++
++// containerName is the name of task n's container and volume.
++func containerName(n int64) string { return fmt.Sprintf("outpost-task-%d", n) }
++
++// containersOf is every container of task n the engine started, in order.
++func (f *fixture) containersOf(n int64) []enginetest.ContainerRecord {
++	var out []enginetest.ContainerRecord
++	for _, c := range f.eng.Containers() {
++		if c.Name == containerName(n) {
++			out = append(out, c)
++		}
++	}
++	return out
++}
++
++// execsOf is every exec in a container of task n, in order.
++func (f *fixture) execsOf(n int64) []enginetest.ExecRecord {
++	ids := map[string]bool{}
++	for _, c := range f.containersOf(n) {
++		ids[c.ID] = true
++	}
++	var out []enginetest.ExecRecord
++	for _, e := range f.eng.Execs() {
++		if ids[e.ContainerID] {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// isScriptRun reports whether the exec runs the script at path, not only
++// asks whether it exists.
++func isScriptRun(e enginetest.ExecRecord, path string) bool {
++	joined := strings.Join(e.Cmd, " ")
++	return strings.Contains(joined, repoDir+"/"+path) && !strings.HasPrefix(joined, "test ")
++}
++
++// scriptExecs is every exec of task n that ran the script at path.
++func (f *fixture) scriptExecs(n int64, path string) []enginetest.ExecRecord {
++	var out []enginetest.ExecRecord
++	for _, e := range f.execsOf(n) {
++		if isScriptRun(e, path) {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// agentExecs is every exec of task n that ran the agent's CLI.
++func (f *fixture) agentExecs(n int64) []enginetest.ExecRecord {
++	var out []enginetest.ExecRecord
++	for _, e := range f.execsOf(n) {
++		if len(e.Cmd) > 0 && (e.Cmd[0] == "claude" || e.Cmd[0] == "codex") {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// cloneExecs is every exec of task n that ran git clone.
++func (f *fixture) cloneExecs(n int64) []enginetest.ExecRecord {
++	var out []enginetest.ExecRecord
++	for _, e := range f.execsOf(n) {
++		if strings.Contains(strings.Join(e.Cmd, " "), "git clone") {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// volumeFile reads a file of task n's volume, "" when it is missing.
++func (f *fixture) volumeFile(t *testing.T, n int64, rel string) string {
++	t.Helper()
++	dir := f.eng.VolumeDir(containerName(n))
++	if dir == "" {
++		t.Fatalf("task %d has no volume", n)
++	}
++	data, err := os.ReadFile(filepath.Join(dir, rel))
++	if os.IsNotExist(err) {
++		return ""
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(data)
++}
++
++// lines splits s into its lines, none for "".
++func lines(s string) []string {
++	s = strings.TrimSuffix(s, "\n")
++	if s == "" {
++		return nil
++	}
++	return strings.Split(s, "\n")
++}
++
++// git runs git in task n's repository on its volume and answers its
++// output.
++func (f *fixture) git(t *testing.T, n int64, args ...string) string {
++	t.Helper()
++	dir := filepath.Join(f.eng.VolumeDir(containerName(n)), "repo")
++	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
++	cmd.Env = gitrepo.Env()
++	out, err := cmd.Output()
++	if err != nil {
++		t.Fatalf("git %s in task %d's repository: %v", strings.Join(args, " "), n, err)
++	}
++	return strings.TrimSpace(string(out))
++}
++
++// auditEntry is an entry of the audit log.
++type auditEntry struct {
++	Action  string `json:"action"`
++	Subject struct {
++		Kind string `json:"kind"`
++		ID   string `json:"id"`
++	} `json:"subject"`
++	Actor struct {
++		Kind string `json:"kind"`
++		ID   string `json:"id"`
++	} `json:"actor"`
++	Details map[string]any `json:"details"`
++}
++
++// auditOfTask is every audit entry of the action whose details name task
++// n.
++func (f *fixture) auditOfTask(t *testing.T, action string, n int64) []auditEntry {
++	t.Helper()
++	r := f.s.Do(t, http.MethodGet, "/api/v1/team/audit?limit=500&action="+action, f.adminKey, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("reading the audit log: status %d: %s", r.Status, r.Body)
++	}
++	var log struct {
++		Entries []auditEntry `json:"entries"`
++	}
++	r.JSON(t, &log)
++	var out []auditEntry
++	for _, e := range log.Entries {
++		if task, ok := e.Details["task"].(float64); ok && int64(task) == n {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// fataler is a test or a rapid check.
++type fataler interface {
++	Helper()
++	Fatal(args ...any)
++}
++
++// sealSecret stores a secret directly, for tests that set many.
++func (f *fixture) sealSecret(t fataler, scope, owner, name, value string, workspaces []string) {
++	t.Helper()
++	sealed, err := f.s.Vault().Seal([]byte(value))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if workspaces == nil {
++		workspaces = []string{}
++	}
++	list, _ := json.Marshal(workspaces)
++	if _, err := f.s.DB().SqlDB.Exec(
++		`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at, workspaces) VALUES (?, ?, ?, ?, ?, ?, ?)`,
++		uuid.NewString(), scope, owner, name, sealed, "2026-01-01T00:00:00.000Z", string(list),
++	); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// fewChecks lowers rapid's number of checks to n for the test, which must
++// not run in parallel: every check starts whole sessions.
++func fewChecks(t *testing.T, n int) {
++	t.Helper()
++	fl := flag.Lookup("rapid.checks")
++	if fl == nil {
++		return
++	}
++	old := fl.Value.String()
++	if cur, err := strconv.Atoi(old); err == nil && cur <= n {
++		return
++	}
++	if err := fl.Value.Set(strconv.Itoa(n)); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = fl.Value.Set(old) })
++}
++
++// bg is the context of the tests' direct calls.
++func bg() context.Context { return context.Background() }
++
++// sortedKeys are the keys of m, sorted.
++func sortedKeys[V any](m map[string]V) []string {
++	keys := make([]string, 0, len(m))
++	for k := range m {
++		keys = append(keys, k)
++	}
++	slices.Sort(keys)
++	return keys
++}
+diff --git a/internal/tasks/runner.go b/internal/tasks/runner.go
+new file mode 100644
+index 0000000..570fc7b
+--- /dev/null
++++ b/internal/tasks/runner.go
+@@ -0,0 +1,15 @@
++package tasks
++
++import (
++	"context"
++	"errors"
++)
++
++// Runner runs the tasks' sessions.
++type Runner struct{}
++
++// Start starts the session of task n.
++func (r *Runner) Start(ctx context.Context, n int64) error { return errors.New("not implemented") }
++
++// Shutdown stops the runner.
++func (r *Runner) Shutdown(ctx context.Context) error { return nil }
+diff --git a/internal/tasks/scripts_test.go b/internal/tasks/scripts_test.go
+new file mode 100644
+index 0000000..6e52805
+--- /dev/null
++++ b/internal/tasks/scripts_test.go
+@@ -0,0 +1,243 @@
++package tasks_test
++
++import (
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/audit"
++)
++
++func TestScripts_SetupOnceResumeEveryStart(t *testing.T) {
++	t.Parallel()
++	cases := []struct {
++		name          string
++		setup, resume bool
++		first, later  []string
++	}{
++		{"both scripts", true, true, []string{"setup", "resume"}, []string{"setup", "resume", "resume"}},
++		{"only resume", false, true, []string{"resume"}, []string{"resume", "resume"}},
++		{"neither", false, false, nil, nil},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			f := newFixture(t)
++			var setup, resume string
++			if tc.setup {
++				setup = appendTo("ran", "setup")
++			}
++			if tc.resume {
++				resume = appendTo("ran", "resume")
++			}
++			f.gitWorkspace(t, "web", scripts(setup, resume))
++			v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++			n := v.Number
++			f.waitState(t, n, "idle")
++
++			if got := lines(f.volumeFile(t, n, "home/ran")); !slices.Equal(got, tc.first) {
++				t.Fatalf("ran %q, want %q", got, tc.first)
++			}
++			runs := append(f.scriptExecs(n, setupPath), f.scriptExecs(n, resumePath)...)
++			if len(runs) != len(tc.first) {
++				t.Fatalf("%d script execs, want %d", len(runs), len(tc.first))
++			}
++			for _, e := range runs {
++				if e.Workdir != repoDir || e.User != agentUser {
++					t.Errorf("script exec %q in %q as %q, want %s as %s", e.Cmd, e.Workdir, e.User, repoDir, agentUser)
++				}
++			}
++			events := ofKind(f.transcript(t, f.memberKey, n), "script")
++			var names []string
++			for _, e := range events {
++				names = append(names, e.Data["name"].(string))
++				if e.Data["exit_code"] != float64(0) {
++					t.Errorf("script event %v, want exit_code 0", e.Data)
++				}
++			}
++			if !slices.Equal(names, tc.first) {
++				t.Fatalf("script events %q, want %q", names, tc.first)
++			}
++
++			branch := f.git(t, n, "rev-parse", "HEAD")
++			if err := f.eng.Remove(bg(), f.stored(t, n, "container_id")); err != nil {
++				t.Fatal(err)
++			}
++			if err := f.s.Tasks().Start(bg(), n); err != nil {
++				t.Fatalf("Start: %v", err)
++			}
++			f.waitState(t, n, "idle")
++			if got := lines(f.volumeFile(t, n, "home/ran")); !slices.Equal(got, tc.later) {
++				t.Fatalf("ran %q after the second start, want %q", got, tc.later)
++			}
++			if clones := f.cloneExecs(n); len(clones) != 1 {
++				t.Fatalf("%d clones, want the first start's only", len(clones))
++			}
++			if got := f.git(t, n, "rev-parse", "HEAD"); got != branch {
++				t.Fatalf("the branch moved from %s to %s", branch, got)
++			}
++			if b := f.git(t, n, "rev-parse", "--abbrev-ref", "HEAD"); b != fmt.Sprintf("outpost/%d", n) {
++				t.Fatalf("the repository is on %q", b)
++			}
++		})
++	}
++}
++
++func TestScripts_OnlyResumeGetsSecrets(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.s.SetSecret(t, f.memberKey, "/api/v1/me/secrets", "GH_TOKEN", "gh-value")
++	f.s.SetSecret(t, f.adminKey, "/api/v1/team/secrets", "NPM_TOKEN", "npm-value")
++	f.gitWorkspace(t, "web", scripts(`env > "$HOME/setup.env"`+"\n", `env > "$HOME/resume.env"`+"\n"))
++	v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++	f.waitState(t, v.Number, "idle")
++
++	resume := lines(f.volumeFile(t, v.Number, "home/resume.env"))
++	for _, kv := range []string{"GH_TOKEN=gh-value", "NPM_TOKEN=npm-value"} {
++		if !slices.Contains(resume, kv) {
++			t.Errorf("resume's environment lacks %s: %q", kv, resume)
++		}
++	}
++	setup := f.volumeFile(t, v.Number, "home/setup.env")
++	if setup == "" {
++		t.Fatal("setup did not run")
++	}
++	clones := f.cloneExecs(v.Number)
++	if len(clones) != 1 {
++		t.Fatalf("%d clones, want one", len(clones))
++	}
++	for _, name := range []string{"GH_TOKEN", "NPM_TOKEN"} {
++		if strings.Contains(setup, name+"=") {
++			t.Errorf("setup was given %s", name)
++		}
++		if _, ok := clones[0].Env[name]; ok {
++			t.Errorf("the clone was given %s", name)
++		}
++	}
++}
++
++func TestScripts_FailureIsShownAndTheTaskGoesOn(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	setup := "i=1\nwhile [ $i -le 250 ]; do echo $i; i=$((i+1)); done\nexit 4\n"
++	f.gitWorkspace(t, "web", scripts(setup, "true\n"))
++	v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++	f.waitState(t, v.Number, "idle")
++
++	var want []string
++	for i := 51; i <= 250; i++ {
++		want = append(want, fmt.Sprint(i))
++	}
++	got := f.get(t, f.memberKey, v.Number).Scripts
++	if len(got) != 2 || got[0].Name != "setup" || got[0].ExitCode != 4 || got[1].Name != "resume" || got[1].ExitCode != 0 {
++		t.Fatalf("scripts %+v, want setup exit 4 then resume exit 0", got)
++	}
++	if tail := lines(got[0].OutputTail); !slices.Equal(tail, want) {
++		t.Fatalf("setup's output_tail holds %d lines from %q, want lines 51 to 250", len(tail), tail[:min(len(tail), 1)])
++	}
++	events := f.transcript(t, f.memberKey, v.Number)
++	if scriptEvents := ofKind(events, "script"); len(scriptEvents) != 2 || scriptEvents[0].Data["exit_code"] != float64(4) {
++		t.Fatalf("script events %+v, want setup's with exit code 4 and resume's", scriptEvents)
++	}
++	if !hasAgentText(events, "echo: hi") {
++		t.Fatal("the agent did not answer the prompt")
++	}
++}
++
++func TestScripts_SetupRerunOnlyOnRequest(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", scripts(appendTo("ran", "setup"), appendTo("ran", "resume")))
++	v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++	n := v.Number
++	f.waitState(t, n, "idle")
++	if got := lines(f.volumeFile(t, n, "home/ran")); !slices.Equal(got, []string{"setup", "resume"}) {
++		t.Fatalf("ran %q, want [setup resume]", got)
++	}
++
++	path := fmt.Sprintf("/api/v1/tasks/%d/setup", n)
++	r := f.s.Do(t, http.MethodPost, path, f.memberKey, nil)
++	if r.Status != http.StatusAccepted || len(r.Body) != 0 {
++		t.Fatalf("POST setup: %d %q, want 202 with an empty body", r.Status, r.Body)
++	}
++	eventually(t, "setup ran again", func() bool { return len(lines(f.volumeFile(t, n, "home/ran"))) == 3 })
++	if got := lines(f.volumeFile(t, n, "home/ran")); !slices.Equal(got, []string{"setup", "resume", "setup"}) {
++		t.Fatalf("ran %q, want [setup resume setup]", got)
++	}
++	eventually(t, "a second setup script event", func() bool {
++		count := 0
++		for _, e := range ofKind(f.transcript(t, f.memberKey, n), "script") {
++			if e.Data["name"] == "setup" {
++				count++
++			}
++		}
++		return count == 2
++	})
++
++	_, otherKey := f.s.MakeMember(t, "noor")
++	r = f.s.Do(t, http.MethodPost, path, otherKey, nil)
++	if r.Status != http.StatusNotFound || r.ErrorMessage() != "task not found" {
++		t.Fatalf("POST setup as another member: %d %q, want 404 \"task not found\"", r.Status, r.ErrorMessage())
++	}
++
++	busy := f.create(t, f.memberKey, taskBody("web", "sleep 2", nil))
++	f.waitState(t, busy.Number, "working")
++	r = f.s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/setup", busy.Number), f.memberKey, nil)
++	if r.Status != http.StatusAccepted {
++		t.Fatalf("POST setup while working: %d %s, want 202", r.Status, r.Body)
++	}
++	f.waitState(t, busy.Number, "idle")
++	var setups []int64
++	var result int64
++	for _, e := range f.transcript(t, f.memberKey, busy.Number) {
++		switch {
++		case e.Kind == "script" && e.Data["name"] == "setup":
++			setups = append(setups, e.Seq)
++		case e.Kind == "result":
++			result = e.Seq
++		}
++	}
++	if len(setups) != 2 || setups[1] > result {
++		t.Fatalf("setup events at %v and the turn's result at %d: the rerun did not run alongside the turn", setups, result)
++	}
++}
++
++func TestScripts_RecordsSecretAndTeamKeyUse(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	key := f.s.AddTeamKey(t, f.adminKey, "codex", "shared")
++	f.s.SetSecret(t, f.memberKey, "/api/v1/me/secrets", "GH_TOKEN", "own")
++	f.s.SetSecret(t, f.adminKey, "/api/v1/team/secrets", "GH_TOKEN", "team")
++	f.s.SetSecret(t, f.adminKey, "/api/v1/team/secrets", "NPM_TOKEN", "npm")
++	f.gitWorkspace(t, "web", nil)
++
++	v := f.create(t, f.memberKey, taskBody("web", "hi", map[string]any{"agent": "codex", "model": "gpt-5"}))
++	f.waitState(t, v.Number, "idle")
++	uses := f.auditOfTask(t, audit.ActionSecretUse, v.Number)
++	var subjects []string
++	for _, e := range uses {
++		subjects = append(subjects, e.Subject.Kind+" "+e.Subject.ID)
++		if e.Actor.Kind != "member" || e.Actor.ID != f.memberID {
++			t.Errorf("secret.use by %+v, want the owner", e.Actor)
++		}
++	}
++	slices.Sort(subjects)
++	if want := []string{"member_secret " + f.memberID + ":GH_TOKEN", "team_secret NPM_TOKEN"}; !slices.Equal(subjects, want) {
++		t.Fatalf("secret.use subjects %q, want %q", subjects, want)
++	}
++	team := f.auditOfTask(t, audit.ActionTeamAccountUse, v.Number)
++	if len(team) != 1 || team[0].Subject.Kind != "team_key" || team[0].Subject.ID != key.ID || team[0].Actor.ID != f.memberID {
++		t.Fatalf("team_account.use entries %+v, want one of the team key %s by the owner", team, key.ID)
++	}
++
++	own := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++	f.waitState(t, own.Number, "idle")
++	if team := f.auditOfTask(t, audit.ActionTeamAccountUse, own.Number); len(team) != 0 {
++		t.Fatalf("a task on the member's own account recorded %+v", team)
++	}
++	if uses := f.auditOfTask(t, audit.ActionSecretUse, own.Number); len(uses) != 2 {
++		t.Fatalf("the second task recorded %d secret.use entries, want 2", len(uses))
++	}
++}
+diff --git a/internal/tasks/start_test.go b/internal/tasks/start_test.go
+new file mode 100644
+index 0000000..218753b
+--- /dev/null
++++ b/internal/tasks/start_test.go
+@@ -0,0 +1,336 @@
++package tasks_test
++
++import (
++	"fmt"
++	"maps"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/agent"
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/secrets"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++func TestStartSession_ContainerAndBranch(t *testing.T) {
++	t.Parallel()
++	limits := servertest.WithOptions(func(o *server.Options) { o.TaskCPUs, o.TaskMemoryMB = 1.5, 2048 })
++	files := scripts("true\n", "true\n")
++
++	cases := []struct {
++		name   string
++		parley bool
++	}{
++		{"git", false},
++		{"parley", true},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			f := newFixture(t, limits)
++			var repo *gitrepo.Repo
++			var p *fakeparley.Hub
++			if tc.parley {
++				p = fakeparley.New(t)
++				repo = f.parleyWorkspace(t, p, "web", files)
++			} else {
++				repo = f.gitWorkspace(t, "web", files)
++			}
++			v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++			n := v.Number
++			f.waitState(t, n, "idle")
++
++			cs := f.containersOf(n)
++			if len(cs) != 1 {
++				t.Fatalf("%d containers named %s, want one", len(cs), containerName(n))
++			}
++			c := cs[0]
++			if c.Image != imageOf("web") || !maps.Equal(c.Volumes, map[string]string{containerName(n): "/outpost"}) ||
++				c.CPUs != 1.5 || c.MemoryMB != 2048 {
++				t.Fatalf("container %+v, want image %s, only its volume at /outpost, 1.5 CPUs and 2048 MB", c, imageOf("web"))
++			}
++			if id := f.stored(t, n, "container_id"); id != c.ID {
++				t.Fatalf("container_id %q, want %q", id, c.ID)
++			}
++			if b := f.git(t, n, "rev-parse", "--abbrev-ref", "HEAD"); b != fmt.Sprintf("outpost/%d", n) {
++				t.Fatalf("the repository is on %q, want outpost/%d", b, n)
++			}
++			if head := f.git(t, n, "rev-parse", "HEAD"); head != repo.Head("main") {
++				t.Fatalf("the branch is at %s, want main's head %s", head, repo.Head("main"))
++			}
++
++			execs := f.execsOf(n)
++			if len(execs) == 0 {
++				t.Fatal("no exec ran")
++			}
++			for _, e := range execs[1:] {
++				if e.User != agentUser || e.Env["HOME"] != homeDir {
++					t.Errorf("exec %q runs as %q with HOME %q, want %s and %s", e.Cmd, e.User, e.Env["HOME"], agentUser, homeDir)
++				}
++			}
++			runs := append(f.scriptExecs(n, setupPath), f.scriptExecs(n, resumePath)...)
++			runs = append(runs, f.agentExecs(n)...)
++			if len(runs) != 3 {
++				t.Fatalf("%d script and agent execs, want setup, resume and the agent", len(runs))
++			}
++			for _, e := range runs {
++				if e.Workdir != repoDir {
++					t.Errorf("exec %q runs in %q, want %s", e.Cmd, e.Workdir, repoDir)
++				}
++			}
++
++			if tc.parley {
++				forks := p.RequestsTo(fakeparley.RouteForks)
++				if len(forks) != 1 || forks[0].Path != "/api/v1/workspaces/web/forks" ||
++					!strings.Contains(string(forks[0].Body), fmt.Sprintf(`"name":"t%d"`, n)) {
++					t.Fatalf("fork requests %+v, want one POST of the name t%d", forks, n)
++				}
++				fork := fmt.Sprintf("/git/%s/web--t%d.git/", fakeparley.DefaultOrg, n)
++				cloned := false
++				for _, r := range p.RequestsTo(fakeparley.RouteGit) {
++					cloned = cloned || strings.HasPrefix(r.Path, fork)
++				}
++				if !cloned {
++					t.Fatalf("no clone from the fork's URL %s", fork)
++				}
++			}
++		})
++	}
++
++	t.Run("default limits", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		f.gitWorkspace(t, "web", nil)
++		v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++		f.waitState(t, v.Number, "idle")
++		cs := f.containersOf(v.Number)
++		if len(cs) != 1 || cs[0].CPUs != 2 || cs[0].MemoryMB != 4096 {
++			t.Fatalf("containers %+v, want one with 2 CPUs and 4096 MB", cs)
++		}
++	})
++}
++
++// reserved are the names of the variables Outpost sets.
++var reserved = []string{"HOME", "PATH", "OUTPOST_X", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"}
++
++func TestStartSession_Isolation(t *testing.T) {
++	fewChecks(t, 3)
++	f := newFixture(t)
++	files := scripts("", "true\n")
++	f.gitWorkspace(t, "one", files)
++	f.gitWorkspace(t, "two", files)
++	var wsIDs []string
++	for _, name := range []string{"one", "two"} {
++		var id string
++		if err := f.s.DB().SqlDB.QueryRow(`SELECT id FROM outpost_workspaces WHERE name = ?`, name).Scan(&id); err != nil {
++			t.Fatal(err)
++		}
++		wsIDs = append(wsIDs, id)
++	}
++	type member struct{ id, key string }
++	members := []member{{f.memberID, f.memberKey}}
++	for _, login := range []string{"noor", "ola"} {
++		id, key := f.s.MakeMember(t, login)
++		f.s.ConnectAccount(t, key, "claude-code", "api_key", "acct-"+login)
++		members = append(members, member{id, key})
++	}
++	credentialOf := map[string]string{
++		members[0].id: servertest.AccountCredential("mine"),
++		members[1].id: servertest.AccountCredential("acct-noor"),
++		members[2].id: servertest.AccountCredential("acct-ola"),
++	}
++	pool := []string{"GH_TOKEN", "NPM_TOKEN", "AWS_KEY", "A"}
++	var seq int
++
++	rapid.Check(t, func(rt *rapid.T) {
++		if _, err := f.s.DB().SqlDB.Exec(`DELETE FROM outpost_secrets`); err != nil {
++			rt.Fatal(err)
++		}
++		active := members[:rapid.IntRange(2, 3).Draw(rt, "members")]
++		var personal []string
++		for _, m := range active {
++			for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom(pool), 0, 3, rapid.ID[string]).Draw(rt, "secrets of "+m.id) {
++				seq++
++				value := fmt.Sprintf("personal-%d-%s", seq, name)
++				f.sealSecret(rt, "member", m.id, name, value, nil)
++				personal = append(personal, value)
++			}
++		}
++		for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom(pool), 0, 3, rapid.ID[string]).Draw(rt, "team secrets") {
++			scoped := rapid.SliceOfNDistinct(rapid.SampledFrom(wsIDs), 0, 2, rapid.ID[string]).Draw(rt, "workspaces of "+name)
++			seq++
++			f.sealSecret(rt, "team", "", name, fmt.Sprintf("team-%d-%s", seq, name), scoped)
++		}
++
++		type started struct {
++			n           int64
++			owner, wsID string
++		}
++		var tasks []started
++		for i := range rapid.IntRange(2, 5).Draw(rt, "tasks") {
++			m := rapid.SampledFrom(active).Draw(rt, fmt.Sprintf("owner of task %d", i))
++			w := rapid.IntRange(0, 1).Draw(rt, fmt.Sprintf("workspace of task %d", i))
++			v := f.create(t, m.key, taskBody([]string{"one", "two"}[w], "hi", nil))
++			tasks = append(tasks, started{v.Number, m.id, wsIDs[w]})
++		}
++		for _, task := range tasks {
++			f.waitState(t, task.n, "idle")
++			n := task.n
++			for _, c := range f.containersOf(n) {
++				if !maps.Equal(c.Volumes, map[string]string{containerName(n): "/outpost"}) {
++					rt.Fatalf("task %d's container mounts %v, want only its own volume", n, c.Volumes)
++				}
++			}
++			given, err := secrets.ForSession(bg(), f.s.DB().SqlDB, f.s.Vault(), task.owner, task.wsID)
++			if err != nil {
++				rt.Fatal(err)
++			}
++			resume := f.scriptExecs(n, resumePath)
++			agents := f.agentExecs(n)
++			if len(resume) != 1 || len(agents) != 1 {
++				rt.Fatalf("task %d: %d resume and %d agent execs, want one each", n, len(resume), len(agents))
++			}
++			wantResume := maps.Clone(given)
++			wantResume["HOME"], wantResume["PATH"] = homeDir, agent.Path
++			if !maps.Equal(resume[0].Env, wantResume) {
++				rt.Fatalf("task %d: resume's environment %v, want %v", n, resume[0].Env, wantResume)
++			}
++			wantAgent := maps.Clone(wantResume)
++			wantAgent["ANTHROPIC_API_KEY"] = credentialOf[task.owner]
++			if !maps.Equal(agents[0].Env, wantAgent) {
++				rt.Fatalf("task %d: the agent's environment %v, want %v", n, agents[0].Env, wantAgent)
++			}
++			for _, value := range personal {
++				if slices.Contains(slices.Collect(maps.Values(agents[0].Env)), value) && !slices.Contains(slices.Collect(maps.Values(given)), value) {
++					rt.Fatalf("task %d's agent holds another member's personal value %q", n, value)
++				}
++			}
++		}
++	})
++
++	t.Run("reserved names", func(t *testing.T) {
++		if _, err := f.s.DB().SqlDB.Exec(`DELETE FROM outpost_secrets`); err != nil {
++			t.Fatal(err)
++		}
++		for _, name := range reserved {
++			f.sealSecret(t, "team", "", name, "team-"+name, nil)
++			f.sealSecret(t, "member", f.memberID, name, "own-"+name, nil)
++		}
++		v := f.create(t, f.memberKey, taskBody("one", "hi", nil))
++		f.waitState(t, v.Number, "idle")
++		agents := f.agentExecs(v.Number)
++		if len(agents) != 1 {
++			t.Fatalf("%d agent execs, want one", len(agents))
++		}
++		env := agents[0].Env
++		if env["HOME"] != homeDir || env["PATH"] != agent.Path || env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("mine") {
++			t.Fatalf("the agent's HOME %q, PATH %q, ANTHROPIC_API_KEY %q: a secret won over Outpost's own", env["HOME"], env["PATH"], env["ANTHROPIC_API_KEY"])
++		}
++		for _, name := range []string{"OUTPOST_X", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"} {
++			if _, ok := env[name]; ok {
++				t.Errorf("the agent was given the secret %s", name)
++			}
++		}
++		notices := map[string]bool{}
++		for _, e := range ofKind(f.transcript(t, f.memberKey, v.Number), "notice") {
++			notices[e.Data["text"].(string)] = true
++		}
++		for _, name := range reserved {
++			if text := "secret " + name + " is named like a variable Outpost sets; not given"; !notices[text] {
++				t.Errorf("no notice %q", text)
++			}
++		}
++		for _, e := range f.scriptExecs(v.Number, resumePath) {
++			for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"} {
++				if _, ok := e.Env[name]; ok {
++					t.Errorf("resume was given %s", name)
++				}
++			}
++		}
++	})
++}
++
++func TestStartSession_AgentCredential(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++
++	cases := []struct {
++		login, agent, kind, model string
++		// where the credential must be: an environment variable, or ""
++		// for $HOME/.codex/auth.json.
++		variable string
++	}{
++		{"cai", "claude-code", "api_key", "sonnet", "ANTHROPIC_API_KEY"},
++		{"cas", "claude-code", "subscription", "opus", "CLAUDE_CODE_OAUTH_TOKEN"},
++		{"coa", "codex", "api_key", "gpt-5", "OPENAI_API_KEY"},
++		{"cos", "codex", "subscription", "gpt-5-codex", ""},
++	}
++	for _, tc := range cases {
++		t.Run(tc.agent+" "+tc.kind, func(t *testing.T) {
++			t.Parallel()
++			_, key := f.s.MakeMember(t, tc.login)
++			f.s.ConnectAccount(t, key, tc.agent, tc.kind, "acct-"+tc.login)
++			credential := servertest.AccountCredential("acct-" + tc.login)
++			v := f.create(t, key, map[string]any{"workspace": "web", "agent": tc.agent, "model": tc.model, "prompt": "hello"})
++			n := v.Number
++			f.waitState(t, n, "idle")
++
++			home := filepath.Join(f.eng.VolumeDir(containerName(n)), "home")
++			rec, err := agenttest.ReadRecord(home)
++			if err != nil || len(rec.Runs) == 0 {
++				t.Fatalf("the fake agent's record: %+v, %v", rec, err)
++			}
++			run := rec.Runs[0]
++			auth, _ := os.ReadFile(filepath.Join(home, ".codex", "auth.json"))
++			for _, place := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", ""} {
++				got := run.Env[place]
++				if place == "" {
++					got = string(auth)
++				}
++				if want := place == tc.variable; (got == credential) != want {
++					t.Errorf("%q holds %q; the credential belongs there: %v", place, got, want)
++				}
++			}
++			if tc.variable == "" {
++				info, err := os.Stat(filepath.Join(home, ".codex", "auth.json"))
++				if err != nil || info.Mode().Perm() != 0o600 {
++					t.Errorf("auth.json: %v, mode %v, want 0600", err, info.Mode().Perm())
++				}
++			}
++			args := strings.Join(run.Args, " ")
++			want := []string{"--model " + tc.model}
++			if tc.agent == "claude-code" {
++				want = append(want, "-p", "--input-format stream-json", "--output-format stream-json", "--verbose",
++					"--permission-mode bypassPermissions", "--session-id ")
++			} else {
++				want = append(want, "exec", "--json", "--dangerously-bypass-approvals-and-sandbox")
++			}
++			for _, w := range want {
++				if !strings.Contains(" "+args+" ", " "+w) {
++					t.Errorf("args %q lack %q", args, w)
++				}
++			}
++			if len(run.Messages) == 0 || run.Messages[0].Text != "hello" {
++				t.Errorf("the agent's first message %+v, want hello", run.Messages)
++			}
++			if tc.agent == "codex" {
++				threads, _ := os.ReadDir(filepath.Join(home, ".fakeagent-sessions"))
++				if len(threads) != 1 || f.stored(t, n, "agent_session_id") != threads[0].Name() {
++					t.Errorf("agent_session_id %q, want the thread the agent printed %v", f.stored(t, n, "agent_session_id"), threads)
++				}
++			}
++			if !hasAgentText(f.transcript(t, key, n), "echo: hello") {
++				t.Errorf("the transcript holds no agent event with the fake agent's answer")
++			}
++		})
++	}
++}
+diff --git a/internal/tasks/tasks.go b/internal/tasks/tasks.go
+new file mode 100644
+index 0000000..2d61261
+--- /dev/null
++++ b/internal/tasks/tasks.go
+@@ -0,0 +1,40 @@
++// Package tasks creates members' agent tasks and runs each one's session in
++// a container of its own.
++package tasks
++
++import (
++	"time"
++
++	"github.com/labstack/echo/v4"
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/engine"
++	"github.com/agent-fox-dev/outpost/internal/hub"
++	"github.com/agent-fox-dev/outpost/internal/vault"
++)
++
++// SweepEvery is how often a running server deletes the volumes of tasks
++// archived long ago.
++const SweepEvery = 24 * time.Hour
++
++// Options are the server's settings for task sessions.
++type Options struct {
++	CPUs       float64
++	MemoryMB   int
++	MaxAwake   int
++	SweepEvery time.Duration
++}
++
++// Handlers serves the task endpoints.
++type Handlers struct {
++	DB      *apikit.DB
++	Vault   *vault.Vault
++	Engine  engine.Engine
++	OpenHub func(hub.Spec) (hub.Hub, error)
++	Opts    Options
++	Runner  *Runner
++	TeamID  string
++}
++
++// Register mounts the task endpoints under /tasks of the API group.
++func (h *Handlers) Register(api *echo.Group) {}
+diff --git a/internal/tasks/transcript_test.go b/internal/tasks/transcript_test.go
+new file mode 100644
+index 0000000..5042708
+--- /dev/null
++++ b/internal/tasks/transcript_test.go
+@@ -0,0 +1,140 @@
++package tasks_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++func TestTranscript_Pages(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", scripts("true\n", "true\n"))
++	// A secret named like Outpost's variables gives every start a notice.
++	f.sealSecret(t, "team", "", "OUTPOST_X", "x", nil)
++
++	// notice, setup, resume, the prompt, the agent's texts and the result.
++	run := func(prompt string, events int) int64 {
++		t.Helper()
++		v := f.create(t, f.memberKey, taskBody("web", prompt, nil))
++		f.waitState(t, v.Number, "idle")
++		if got := len(f.transcript(t, f.memberKey, v.Number)); got != events {
++			t.Fatalf("the task of %q holds %d events, want %d", prompt, got, events)
++		}
++		return v.Number
++	}
++	read := func(n int64, query string) (*servertest.Response, page) {
++		t.Helper()
++		r := f.s.Do(t, http.MethodGet, fmt.Sprintf("/api/v1/tasks/%d/transcript%s", n, query), f.memberKey, nil)
++		var p page
++		if r.Status == http.StatusOK {
++			r.JSON(t, &p)
++		}
++		return r, p
++	}
++	seqs := func(p page) []int64 {
++		var out []int64
++		for _, e := range p.Events {
++			out = append(out, e.Seq)
++		}
++		return out
++	}
++	next := func(p page) string {
++		if p.NextAfter == nil {
++			return "null"
++		}
++		return fmt.Sprint(*p.NextAfter)
++	}
++
++	seven := run("say 2", 7)
++	for _, tc := range []struct {
++		query string
++		seqs  []int64
++		next  string
++	}{
++		{"?limit=3", []int64{1, 2, 3}, "3"},
++		{"?after=3&limit=3", []int64{4, 5, 6}, "6"},
++		{"?after=6&limit=3", []int64{7}, "null"},
++	} {
++		r, p := read(seven, tc.query)
++		if r.Status != http.StatusOK || !slices.Equal(seqs(p), tc.seqs) || next(p) != tc.next {
++			t.Errorf("%s: %d, seqs %v, next_after %s; want %v and %s", tc.query, r.Status, seqs(p), next(p), tc.seqs, tc.next)
++		}
++	}
++	r, _ := read(seven, "")
++	var raw struct {
++		Events []map[string]json.RawMessage `json:"events"`
++	}
++	r.JSON(t, &raw)
++	for _, e := range raw.Events {
++		if keys := sortedKeys(e); !slices.Equal(keys, []string{"at", "author", "data", "kind", "seq"}) {
++			t.Fatalf("an event holds %v, want at, author, data, kind and seq", keys)
++		}
++	}
++
++	six := run("say 1", 6)
++	if _, p := read(six, "?after=3&limit=3"); !slices.Equal(seqs(p), []int64{4, 5, 6}) || p.NextAfter != nil {
++		t.Errorf("the last full page: seqs %v, next_after %s; want [4 5 6] and null", seqs(p), next(p))
++	}
++
++	many := run("say 245", 250)
++	if _, p := read(many, ""); len(p.Events) != 200 || next(p) != "200" {
++		t.Errorf("no limit: %d events, next_after %s; want 200 and 200", len(p.Events), next(p))
++	}
++	if r, p := read(many, "?limit=500"); r.Status != http.StatusOK || len(p.Events) != 250 || p.NextAfter != nil {
++		t.Errorf("limit=500: %d with %d events, want 200 with 250", r.Status, len(p.Events))
++	}
++	for _, q := range []string{"?limit=0", "?limit=501"} {
++		if r, _ := read(many, q); r.Status != http.StatusBadRequest || r.ErrorMessage() != "limit must be 1 to 500" {
++			t.Errorf("%s: %d %q, want 400 \"limit must be 1 to 500\"", q, r.Status, r.ErrorMessage())
++		}
++	}
++
++	tool := run(`tool head -c 70000 /dev/zero | tr '\000' a`, 8)
++	events := f.transcript(t, f.memberKey, tool)
++	var output string
++	for _, e := range ofKind(events, "tool") {
++		if out, ok := e.Data["output"].(string); ok {
++			output = out
++		}
++	}
++	if output != strings.Repeat("a", 65536) {
++		t.Errorf("the tool result holds %d bytes, want the first 65536 of 70000", len(output))
++	}
++
++	fields := map[string][][]string{
++		"user":   {{"mode", "text"}},
++		"agent":  {{"text"}},
++		"tool":   {{"input", "name"}, {"output", "tool_use_id"}},
++		"result": {{"duration_ms", "is_error", "subtype"}},
++		"script": {{"exit_code", "name", "output_tail"}},
++		"notice": {{"text"}},
++	}
++	seen := map[string]bool{}
++	for _, e := range append(f.transcript(t, f.memberKey, seven), events...) {
++		seen[e.Kind] = true
++		keys := sortedKeys(e.Data)
++		if !slices.ContainsFunc(fields[e.Kind], func(want []string) bool { return slices.Equal(keys, want) }) {
++			t.Errorf("a %s event's data holds %v, want one of %v", e.Kind, keys, fields[e.Kind])
++		}
++		if !servertest.MillisUTC.MatchString(e.At) {
++			t.Errorf("event %d at %q", e.Seq, e.At)
++		}
++		switch {
++		case e.Kind == "user" && (e.Author == nil || *e.Author != f.memberID):
++			t.Errorf("the prompt's author is %v, want the owner %s", e.Author, f.memberID)
++		case e.Kind != "user" && e.Author != nil:
++			t.Errorf("a %s event has the author %q, want null", e.Kind, *e.Author)
++		}
++	}
++	for kind := range fields {
++		if !seen[kind] {
++			t.Errorf("no %s event was read", kind)
++		}
++	}
++}
+diff --git a/internal/testutil/fakeparley/fakeparley.go b/internal/testutil/fakeparley/fakeparley.go
+index 9bc0854..31ffa05 100644
+--- a/internal/testutil/fakeparley/fakeparley.go
++++ b/internal/testutil/fakeparley/fakeparley.go
+@@ -33,6 +33,7 @@ const (
+ 	RoutePolicy    = "GET /api/v1/workspaces/{slug}/policy"
+ 	RoutePutPolicy = "PUT /api/v1/workspaces/{slug}/policy"
+ 	RouteIssues    = "GET /api/v1/workspaces/{slug}/issues"
++	RouteForks     = "POST /api/v1/workspaces/{slug}/forks"
+ 	// RouteGit is every request of git over HTTP, under /git/.
+ 	RouteGit = "git"
+ )

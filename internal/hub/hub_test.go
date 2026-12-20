@@ -911,3 +911,75 @@ func TestGitHub_ProtectionUnanswerableIsUnreachable(t *testing.T) {
 		t.Fatalf("Policy when GitHub answers 502 = %v, want unreachable", err)
 	}
 }
+
+func TestHub_HasBranch(t *testing.T) {
+	repo := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "web")
+	g := fakegithub.New(t)
+	g.AddRepo(t, "acme/web")
+	hubs := map[string]hub.Hub{
+		"git":    open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}),
+		"parley": parleyHub(t, p, "web"),
+		"github": githubHub(t, g, "acme/web"),
+	}
+	for name, h := range hubs {
+		t.Run(name, func(t *testing.T) {
+			if ok, err := h.HasBranch(ctx(), "main"); !ok || err != nil {
+				t.Fatalf("HasBranch(main) = %v, %v, want true", ok, err)
+			}
+			if ok, err := h.HasBranch(ctx(), "no-such"); ok || err != nil {
+				t.Fatalf("HasBranch(no-such) = %v, %v, want false", ok, err)
+			}
+		})
+	}
+
+	p.Stop()
+	_, err := hubs["parley"].HasBranch(ctx(), "main")
+	var ue *hub.UnreachableError
+	if !errors.As(err, &ue) || !strings.HasPrefix(err.Error(), "hub "+p.URL()+" unreachable: ") {
+		t.Fatalf("HasBranch on a stopped hub: %v, want hub %s unreachable", err, p.URL())
+	}
+}
+
+func TestHub_CreateFork(t *testing.T) {
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "web")
+	h := parleyHub(t, p, "web")
+	url, err := h.CreateFork(ctx(), "t7")
+	if err != nil || url != p.GitURL("web--t7") {
+		t.Fatalf("CreateFork = %q, %v, want the fork's clone URL %s", url, err, p.GitURL("web--t7"))
+	}
+	forks := p.RequestsTo(fakeparley.RouteForks)
+	if len(forks) != 1 || forks[0].Path != "/api/v1/workspaces/web/forks" || !strings.Contains(string(forks[0].Body), `"name":"t7"`) {
+		t.Fatalf("fork requests %+v, want one POST of the name t7", forks)
+	}
+	fork := open(t, hub.Spec{Kind: hub.KindParley, Repo: "web--t7", HubURL: p.URL(), Credential: []byte(p.Token())})
+	if ok, err := fork.HasBranch(ctx(), "main"); !ok || err != nil {
+		t.Fatalf("the fork's main: %v, %v, want a clone of the parent", ok, err)
+	}
+	again, err := h.CreateFork(ctx(), "t7")
+	if err != nil || again != url {
+		t.Fatalf("CreateFork of a fork that exists = %q, %v, want its clone URL %s", again, err, url)
+	}
+	if got := p.RequestsTo(fakeparley.RouteForks); got[len(got)-1].Status != http.StatusConflict {
+		t.Fatalf("the second fork answered %d, want 409", got[len(got)-1].Status)
+	}
+
+	repo := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+	g := fakegithub.New(t)
+	g.AddRepo(t, "acme/web")
+	for name, h := range map[string]hub.Hub{
+		"git":    open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}),
+		"github": githubHub(t, g, "acme/web"),
+	} {
+		if _, err := h.CreateFork(ctx(), "t7"); !errors.Is(err, hub.ErrNoForks) {
+			t.Errorf("CreateFork on %s: %v, want ErrNoForks", name, err)
+		}
+	}
+	if n := len(g.Requests()); n != 0 {
+		t.Errorf("CreateFork on github sent %d requests, want none", n)
+	}
+}
