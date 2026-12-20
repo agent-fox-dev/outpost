@@ -244,6 +244,14 @@ the specification said something else or nothing, with where it lives.
   already runs a turn the runner did not start (a message steered just as
   the last turn ended starts one), it is written into that turn with
   `Run.Send`. (`internal/tasks/runner.go`, `give`)
+- A turn Claude Code starts by itself, for a message steered just as its
+  last turn ended, is reflected in the state: the agent's first text or
+  tool call after a result, when it finds the task `idle`, moves the task
+  back to `working`, and that turn's result moves it on as any other.
+  The state follows the agent's output, so it holds whether or not Claude
+  Code folds such a message into the ending turn. (`internal/tasks/
+  runner.go`, `follow`, `agentTurnStarted`; `internal/tasks/
+  messages_test.go`, `TestMessages_SteerTheAgentTakesAfterItsResult`)
 - `POST /tasks/:n/messages` checks, in order: the task is the caller's
   (404), the body is a JSON object, `text` (a string of 1 to 100000
   bytes; absent or not a string answers the same 400), `mode`, then the

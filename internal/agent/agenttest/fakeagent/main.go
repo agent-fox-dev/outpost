@@ -143,7 +143,7 @@ func (o *output) line(v any) {
 
 // directive is a message's instruction to the fake agent.
 type directive struct {
-	verb string // sleep, tool, say, fail, exit or "" for an echo
+	verb string // sleep, late, tool, say, fail, exit, mcp or "" for an echo
 	arg  string
 	n    float64
 }
@@ -151,7 +151,7 @@ type directive struct {
 func parse(text string) directive {
 	verb, arg, _ := strings.Cut(strings.TrimSpace(text), " ")
 	switch verb {
-	case "sleep", "say", "exit":
+	case "sleep", "late", "say", "exit":
 		if n, err := strconv.ParseFloat(arg, 64); err == nil && n >= 0 {
 			return directive{verb: verb, arg: arg, n: n}
 		}
@@ -313,6 +313,10 @@ type claudeAgent struct {
 	mu      sync.Mutex
 	inTurn  bool
 	steered []string
+	// late is set during a late turn, whose lines wait in held for its
+	// result and then start turns of their own.
+	late bool
+	held []string
 }
 
 func claude(args []string) int {
@@ -416,9 +420,12 @@ func (a *claudeAgent) take(line string, turns chan<- string) {
 	}
 	a.mu.Lock()
 	idle := !a.inTurn
-	if idle {
+	switch {
+	case idle:
 		a.inTurn = true
-	} else {
+	case a.late:
+		a.held = append(a.held, text)
+	default:
 		a.steered = append(a.steered, text)
 	}
 	a.mu.Unlock()
@@ -467,6 +474,11 @@ func (a *claudeAgent) turn(text string) {
 	switch d.verb {
 	case "sleep":
 		time.Sleep(time.Duration(d.n * float64(time.Second)))
+	case "late":
+		a.mu.Lock()
+		a.late = true
+		a.mu.Unlock()
+		time.Sleep(time.Duration(d.n * float64(time.Second)))
 	case "exit":
 		exitNow(int(d.n))
 	case "fail":
@@ -512,6 +524,22 @@ func (a *claudeAgent) turn(text string) {
 		"type": "result", "subtype": subtype, "is_error": isError, "duration_ms": time.Since(start).Milliseconds(),
 		"num_turns": 1, "result": answer, "session_id": a.session,
 	})
+	held := a.held
+	a.late, a.held = false, nil
+	if len(held) == 0 {
+		a.inTurn = false
+		return
+	}
+	// The lines that came during a late turn each start a turn of their
+	// own after its result, as the agent's own turns.
+	a.mu.Unlock()
+	for _, text := range held {
+		a.turn(text)
+		a.mu.Lock()
+		a.inTurn = true
+		a.mu.Unlock()
+	}
+	a.mu.Lock()
 	a.inTurn = false
 }
 
@@ -598,7 +626,7 @@ func codex(args []string) int {
 	d := parse(prompt)
 	answer := "echo: " + prompt
 	switch d.verb {
-	case "sleep":
+	case "sleep", "late":
 		time.Sleep(time.Duration(d.n * float64(time.Second)))
 	case "exit":
 		exitNow(int(d.n))
