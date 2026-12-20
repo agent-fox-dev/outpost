@@ -33,6 +33,10 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
+	var exit *cli.ExitError
+	if errors.As(err, &exit) {
+		return exit.Code
+	}
 	var startErr *server.StartError
 	if errors.As(err, &startErr) {
 		fmt.Fprintln(os.Stderr, startErr.Error())

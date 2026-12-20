@@ -998,22 +998,27 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
     patch:
       operationId: updateTask
-      summary: Set the task's idle timeout
+      summary: Set the task's idle timeout and mode
       description: |
         The task's owner only; anyone else is answered 404 "task not
-        found". A personal access token needs `tasks:drive`. An idle task
-        sleeps once its last turn ended idle_timeout_m minutes ago and no
-        client acted on it for 15 minutes. A value other than 5, 10, 15
-        and 30 answers 400 "idle_timeout_m must be 5, 10, 15 or 30".
+        found", and the task's own session 403 "a session cannot change
+        its task's settings". A personal access token needs `tasks:drive`.
+        An idle task sleeps once its last turn ended idle_timeout_m
+        minutes ago and no client acted on it for 15 minutes. A value
+        other than 5, 10, 15 and 30 answers 400 "idle_timeout_m must be 5,
+        10, 15 or 30". A mode other than auto and full answers 400 "mode
+        must be auto or full", and auto for a codex task 400 "auto mode
+        needs claude-code; codex runs in full mode"; a new mode applies
+        from the next turn.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [idle_timeout_m]
               properties:
                 idle_timeout_m: { type: integer, enum: [5, 10, 15, 30] }
+                mode: { type: string, enum: [auto, full] }
       responses:
         "200":
           description: The task, with its idle timeout
@@ -1332,6 +1337,76 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/guard:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: askGuard
+      summary: Ask the guard about a tool call (outpost guard)
+      description: |
+        The task's session token only: anyone else is answered 403 "only a
+        session may ask the guard", and a session token of another task
+        403 "this token is limited to task <n>". The body is the agent's
+        PreToolUse hook input, or the pre-push hook's call. The call is
+        classified as push, network, write or none. In a turn that started
+        in mode `full` it is allowed at once by `mode`; a call that is not
+        risky is allowed at once by `rules`; neither is recorded. A
+        pre-push check is allowed at once when the turn holds an allowed
+        `git push` it has not used, which it uses. Any other risky call is
+        held, a network call reusing the undecided action of its host.
+        400 "tool_name is required".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool_name]
+              properties:
+                hook_event_name: { type: string }
+                tool_name: { type: string, minLength: 1 }
+                tool_input: { type: object, additionalProperties: true }
+                cwd: { type: string }
+      responses:
+        "201":
+          description: The action's state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardVerdict"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/guard/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: pollGuard
+      summary: Wait for a held action's verdict
+      description: |
+        The task's session token only, as for POST. Answers the action
+        once it is allowed or refused, or after `wait` seconds of real time
+        with its state then. 400 "wait must be 0 to 60"; 404 "guarded
+        action not found".
+      parameters:
+        - name: wait
+          in: query
+          description: A decimal number of seconds from 0 to 60; 0 by default.
+          schema: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
+      responses:
+        "200":
+          description: The action's state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardVerdict"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /requests/{id}/answer:
     parameters:
@@ -2806,6 +2881,13 @@ components:
         health_timeout_s: { type: integer, minimum: 1, maximum: 3600 }
         image: { type: string, minLength: 1 }
         paused: { type: boolean }
+        allowed_hosts:
+          type: array
+          maxItems: 100
+          description: |
+            Hosts the workspace's tasks may reach beyond the defaults: host
+            names, or *.domain for every host under domain.
+          items: { type: string }
 
     RegisterWorkspaceRequest:
       type: object
@@ -2864,7 +2946,7 @@ components:
 
     Workspace:
       type: object
-      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, warnings]
+      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, allowed_hosts, warnings]
       properties:
         id: { type: string }
         name: { type: string }
@@ -2916,6 +2998,9 @@ components:
           items: { $ref: "#/components/schemas/ProtectedPath" }
         models: { $ref: "#/components/schemas/Models" }
         paused: { type: boolean }
+        allowed_hosts:
+          type: array
+          items: { type: string }
         warnings:
           type: array
           items: { type: string }
@@ -2930,11 +3015,15 @@ components:
         prompt: { type: string, minLength: 1, description: "1 to 100000 bytes; the task's first message." }
         title: { type: string, minLength: 1, maxLength: 200, description: "1 to 200 characters." }
         base_branch: { type: string, description: "The branch the task starts from; the workspace's default branch when absent." }
+        mode:
+          type: string
+          enum: [auto, full]
+          description: The permission mode; auto for claude-code and full for codex when absent. Codex runs in full mode only.
 
     Task:
       type: object
       required: [number, title, workspace, base_branch, branch, agent, model, owner, state, failure, scripts,
-        created_at, archived_at, files_deleted_at, idle_timeout_m]
+        created_at, archived_at, files_deleted_at, idle_timeout_m, mode]
       properties:
         number: { type: integer }
         title: { type: string }
@@ -2975,6 +3064,10 @@ components:
           type: integer
           enum: [5, 10, 15, 30]
           description: Minutes after its last turn the idle task may sleep; 5 for a new task.
+        mode:
+          type: string
+          enum: [auto, full]
+          description: The permission mode; in auto the guard holds the agent's risky actions.
         status:
           type: string
           description: |
@@ -2999,6 +3092,17 @@ components:
         state: { type: string, enum: [scheduled, done, cancelled] }
         created_at: { type: string, format: date-time }
 
+    GuardVerdict:
+      type: object
+      required: [id, kind, state, by, reason]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [none, push, network, write] }
+        state: { type: string, enum: [held, asked, allowed, refused] }
+        by:
+          type: string
+          description: mode, rules, reviewer or the deciding member's username; empty while undecided.
+        reason: { type: string }
     Request:
       type: object
       required: [id, task_number, kind, question, options, to, state, created_at]
@@ -3105,7 +3209,7 @@ components:
         at: { type: string, format: date-time }
         kind:
           type: string
-          enum: [user, agent, tool, result, script, notice]
+          enum: [user, agent, tool, result, script, notice, guard]
         author:
           type: [string, "null"]
           description: The sender's user id for a user event; null for the others.
@@ -3116,7 +3220,10 @@ components:
             {text}; tool {name, input} for a call or {tool_use_id, output}
             for its result, the output cut to 65536 bytes; result
             {is_error, subtype, duration_ms}; script {name, exit_code,
-            output_tail}; notice {text}.
+            output_tail}; notice {text}; guard {id, kind, summary, state:
+            held} when the guard holds a risky action, then {id, state:
+            asked, request_id, reason} when its owner is asked, and {id,
+            state: allowed or refused, by, reason} when it is decided.
 
     SendMessageRequest:
       type: object

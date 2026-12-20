@@ -232,12 +232,12 @@ func waitForHealth(cmd *cobra.Command, timeoutS int) context.CancelFunc {
 // settings given.
 func newSetWorkspaceCmd() *cobra.Command {
 	var models []string
-	var health, image string
+	var health, image, allowedHosts string
 	var healthTimeout int
 	var paused, resumed bool
 	set := &cobra.Command{
 		Use:   "set <workspace>",
-		Short: "Change a workspace's models, health command, image, or pause it",
+		Short: "Change a workspace's models, health command, image, allowed hosts, or pause it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body := map[string]any{}
@@ -277,10 +277,34 @@ func newSetWorkspaceCmd() *cobra.Command {
 			if flags.Changed("resumed") {
 				body["paused"] = !resumed
 			}
-			return call(cmd, http.MethodPatch, workspacePath(args[0], ""), body, printWorkspace("Changed workspace"))
+			plain := printWorkspace("Changed workspace")
+			if flags.Changed("allowed-hosts") {
+				// Sent as given, split at commas: the API validates them.
+				hosts := []string{}
+				for _, h := range strings.Split(allowedHosts, ",") {
+					if h = strings.TrimSpace(h); h != "" {
+						hosts = append(hosts, h)
+					}
+				}
+				body["allowed_hosts"] = hosts
+				if len(body) == 1 {
+					plain = func(w io.Writer, v any) {
+						var shown []string
+						if m, ok := v.(map[string]any); ok {
+							list, _ := m["allowed_hosts"].([]any)
+							for _, h := range list {
+								shown = append(shown, fmt.Sprint(h))
+							}
+						}
+						fmt.Fprintf(w, "workspace %s: allowed hosts %s\n", args[0], strings.Join(shown, ", "))
+					}
+				}
+			}
+			return call(cmd, http.MethodPatch, workspacePath(args[0], ""), body, plain)
 		},
 	}
 	f := set.Flags()
+	f.StringVar(&allowedHosts, "allowed-hosts", "", "the hosts the workspace's tasks may reach beyond the defaults, comma-separated host names or *.domain; empty for none")
 	f.StringArrayVar(&models, "model", nil, "the model of a role (planner, implementer, reviewer), as ROLE=MODEL[@PROVIDER]; repeatable")
 	f.StringVar(&health, "health", "", "health command, run with sh -c in the repository on the default branch")
 	f.IntVar(&healthTimeout, "health-timeout", workspaces.DefaultHealthTimeoutS, "seconds the health command may run")

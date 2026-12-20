@@ -99,6 +99,17 @@ type Session struct {
 	// MCP is Outpost's MCP server for the agent; a zero URL configures
 	// none.
 	MCP MCP
+	// Guard is what the guard installed for the session: the agent's
+	// extra arguments and environment.
+	Guard Guard
+}
+
+// Guard is the agent's part of the guard: the arguments that set its
+// hook and the environment the guard and git's hooks read. The guard's
+// variables override the session's own.
+type Guard struct {
+	Args []string
+	Env  map[string]string
 }
 
 // MCP is where the agent reaches Outpost's MCP server.
@@ -160,6 +171,7 @@ func env(s Session, credential map[string]string) map[string]string {
 	if out == nil {
 		out = map[string]string{}
 	}
+	maps.Copy(out, s.Guard.Env)
 	maps.Copy(out, credential)
 	out["HOME"] = Home
 	out["PATH"] = Path

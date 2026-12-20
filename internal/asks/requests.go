@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -356,14 +357,53 @@ func (h *Handlers) answer(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	text := fmt.Sprintf("Answer to %q: %s", a.Text, answer)
-	if err := tasks.Send(ctx, a.TaskNumber, me, text, "a message"); err != nil {
-		h.logger().Error(fmt.Sprintf("request %s: message not delivered: %v", a.ID, err))
+	if fn := answerHandler(a.Source); fn != nil {
+		if err := fn(ctx, h.DB.SqlDB, a, me, answer); err != nil {
+			h.logger().Error(fmt.Sprintf("request %s: answer not handled: %v", a.ID, err))
+		}
+	} else {
+		text := fmt.Sprintf("Answer to %q: %s", a.Text, answer)
+		if err := tasks.Send(ctx, a.TaskNumber, me, text, "a message"); err != nil {
+			h.logger().Error(fmt.Sprintf("request %s: message not delivered: %v", a.ID, err))
+		}
 	}
 	if a, err = Load(ctx, h.DB.SqlDB, a.ID); err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, viewOfRequest(a))
+}
+
+// AnswerHandler takes the answer to a request in place of the message to
+// the task's agent: the request, the answerer's user id and the answer.
+type AnswerHandler func(ctx context.Context, db *sql.DB, a Ask, answererID, answer string) error
+
+var answerHandlers struct {
+	mu sync.Mutex
+	m  map[string]AnswerHandler
+}
+
+// RegisterAnswerHandler makes fn take the answers to the requests whose
+// Source starts with "<prefix>:", so that the package that made them,
+// which this one does not import, acts on them; their agent is sent no
+// message.
+func RegisterAnswerHandler(prefix string, fn AnswerHandler) {
+	answerHandlers.mu.Lock()
+	defer answerHandlers.mu.Unlock()
+	if answerHandlers.m == nil {
+		answerHandlers.m = map[string]AnswerHandler{}
+	}
+	answerHandlers.m[prefix] = fn
+}
+
+// answerHandler is the handler of a request's source, nil for none.
+func answerHandler(source string) AnswerHandler {
+	prefix, _, ok := strings.Cut(source, ":")
+	if !ok {
+		return nil
+	}
+	answerHandlers.mu.Lock()
+	defer answerHandlers.mu.Unlock()
+	return answerHandlers.m[prefix]
 }
 
 // notifyAnswer tells the task's owner of an answer by someone else.

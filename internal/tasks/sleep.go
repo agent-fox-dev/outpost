@@ -145,6 +145,7 @@ func (r *Runner) sleep(ctx context.Context, n int64, now time.Time) (bool, error
 	if err != nil {
 		return false, err
 	}
+	r.ended(ctx, n, EndSession)
 	r.stopAgent(n)
 	if t.containerID != "" {
 		rctx, cancel := context.WithTimeout(ctx, stopTimeout)
@@ -260,23 +261,36 @@ func (h *Handlers) clientAction(next echo.HandlerFunc) echo.HandlerFunc {
 }
 
 // patch serves PATCH /tasks/:n: its owner sets the task's idle timeout,
-// idle_timeout_m, to 5, 10, 15 or 30 minutes.
+// idle_timeout_m, to 5, 10, 15 or 30 minutes, and its mode, which applies
+// from the next turn. A session cannot change its own task's settings.
 func (h *Handlers) patch(c echo.Context) error {
 	t, err := h.owned(c)
 	if err != nil {
 		return err
 	}
+	if _, ok := sessions.TaskOf(c); ok {
+		return echo.NewHTTPError(http.StatusForbidden, MsgSessionPatch)
+	}
 	fields, err := team.ReadObject(c)
 	if err != nil {
 		return err
 	}
-	var m int
-	raw, ok := fields["idle_timeout_m"]
-	if !ok || json.Unmarshal(raw, &m) != nil || !validIdleTimeout(m) {
-		return bad(MsgBadIdle)
+	m, mode := t.idleTimeoutM, t.mode
+	raw, idle := fields["idle_timeout_m"]
+	_, modeGiven := fields["mode"]
+	if idle || !modeGiven {
+		m = 0
+		if json.Unmarshal(raw, &m) != nil || !validIdleTimeout(m) {
+			return bad(MsgBadIdle)
+		}
+	}
+	if modeGiven {
+		if mode, err = readMode(fields, t.agent); err != nil {
+			return err
+		}
 	}
 	ctx := c.Request().Context()
-	if _, err := h.DB.SqlDB.ExecContext(ctx, `UPDATE outpost_tasks SET idle_timeout_m = ? WHERE id = ?`, m, t.id); err != nil {
+	if _, err := h.DB.SqlDB.ExecContext(ctx, `UPDATE outpost_tasks SET idle_timeout_m = ?, mode = ? WHERE id = ?`, m, mode, t.id); err != nil {
 		return err
 	}
 	if t, err = loadTask(ctx, h.DB.SqlDB, t.number); err != nil {

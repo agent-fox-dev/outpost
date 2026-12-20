@@ -3,8 +3,11 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"strings"
 )
 
 // schema holds Outpost's tables, created when missing. They live beside
@@ -179,14 +182,14 @@ var schema = []string{
 	`CREATE INDEX IF NOT EXISTS outpost_tasks_owner ON outpost_tasks (owner_id, number)`,
 	// outpost_transcript holds every task's transcript: one row per event,
 	// numbered from 1 without gaps within its task. kind is user, agent,
-	// tool, result, script or notice; data is the JSON object of the kind's
+	// tool, result, script, notice or guard; data is the JSON object of the kind's
 	// fields. author is the sending member's user id for a user event and
 	// NULL otherwise. at is RFC 3339 UTC with milliseconds.
 	`CREATE TABLE IF NOT EXISTS outpost_transcript (
 	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
 	seq INTEGER NOT NULL,
 	at TEXT NOT NULL,
-	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice')),
+	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice', 'guard')),
 	author TEXT,
 	data TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
@@ -256,6 +259,40 @@ var schema = []string{
 	// request's question or a decision's title; options is a JSON array of
 	// strings. A request's or decision's state is open until its addressee
 	// answers it or its task is archived (cancelled).
+	// The hosts a verdict allowed a task to reach, beyond its workspace's.
+	`CREATE TABLE IF NOT EXISTS outpost_task_hosts (
+		task_number INTEGER NOT NULL,
+		host        TEXT NOT NULL,
+		PRIMARY KEY (task_number, host)
+	)`,
+	// outpost_guard_actions holds the tool calls the guard was asked
+	// about that it did not allow at once: a risky action of an auto turn,
+	// held until the reviewer or the owner decides it. kind is push,
+	// network or write; git_push marks a push from `git push`, which the
+	// pre-push hook consumes once allowed; call is the hook's JSON. state
+	// is held, asked (the owner was asked through request_id), allowed or
+	// refused; by is mode, rules, reviewer or the deciding member's
+	// username, and review the reviewer's reason for a refusal.
+	// created_at and decided_at are RFC 3339 UTC with milliseconds.
+	`CREATE TABLE IF NOT EXISTS outpost_guard_actions (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	turn INTEGER NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('push', 'network', 'write')),
+	git_push INTEGER NOT NULL DEFAULT 0,
+	consumed INTEGER NOT NULL DEFAULT 0,
+	summary TEXT NOT NULL,
+	host TEXT NOT NULL DEFAULT '',
+	call TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('held', 'asked', 'allowed', 'refused')),
+	by TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	review TEXT NOT NULL DEFAULT '',
+	request_id TEXT,
+	created_at TEXT NOT NULL,
+	decided_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_guard_actions_task ON outpost_guard_actions (task_number, state, created_at)`,
 	`CREATE TABLE IF NOT EXISTS outpost_asks (
 	id TEXT NOT NULL PRIMARY KEY,
 	type TEXT NOT NULL CHECK (type IN ('request', 'decision')),
@@ -392,6 +429,17 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_tasks", "last_turn_end_at", `TEXT`},
 	{"outpost_tasks", "last_client_at", `TEXT`},
 	{"outpost_tasks", "woken_by", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_tasks.mode is the task's permission mode, auto or full;
+	// turn counts the turns the runner started and turn_mode is the mode
+	// the current one started with. proxy_secret is the password of the
+	// task's egress proxy credentials.
+	{"outpost_tasks", "mode", `TEXT NOT NULL DEFAULT 'auto'`},
+	{"outpost_tasks", "turn", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_tasks", "turn_mode", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_tasks", "proxy_secret", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_workspaces.allowed_hosts is the JSON array of the hosts an
+	// Admin allows the workspace's tasks to reach.
+	{"outpost_workspaces", "allowed_hosts", `TEXT NOT NULL DEFAULT '[]'`},
 	// outpost_tasks.services is the JSON array of the services
 	// .agents/services.yaml declared at the task's last start,
 	// [{name, command, port}], port 0 for none.
@@ -412,6 +460,87 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	for _, c := range columns {
 		if err := AddColumn(ctx, db, c.table, c.column, c.decl); err != nil {
 			return err
+		}
+	}
+	if err := allowGuardEvents(ctx, db); err != nil {
+		return err
+	}
+	if err := giveProxySecrets(ctx, db); err != nil {
+		return err
+	}
+	// A codex task can only run in full mode, also one stored before
+	// modes existed.
+	if _, err := db.ExecContext(ctx, `UPDATE outpost_tasks SET mode = 'full' WHERE agent = 'codex' AND mode <> 'full'`); err != nil {
+		return fmt.Errorf("setting the codex tasks' mode: %w", err)
+	}
+	return nil
+}
+
+// allowGuardEvents rebuilds a transcript table created before guard
+// events existed, whose kind check refuses them: SQLite cannot change a
+// table's check in place.
+func allowGuardEvents(ctx context.Context, db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outpost_transcript'`).Scan(&ddl); err != nil {
+		return fmt.Errorf("reading the transcript's table: %w", err)
+	}
+	if strings.Contains(ddl, "'guard'") {
+		return nil
+	}
+	var create string
+	for _, stmt := range schema {
+		if strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS outpost_transcript (") {
+			create = strings.Replace(stmt, "outpost_transcript (", "outpost_transcript_new (", 1)
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS outpost_transcript_new`,
+		create,
+		`INSERT INTO outpost_transcript_new (task_id, seq, at, kind, author, data) SELECT task_id, seq, at, kind, author, data FROM outpost_transcript`,
+		`DROP TABLE outpost_transcript`,
+		`ALTER TABLE outpost_transcript_new RENAME TO outpost_transcript`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("letting the transcript hold guard events: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// giveProxySecrets gives each task stored before the egress proxy existed
+// a proxy secret of its own, as a new task gets one: without one, every
+// request of its session through the proxy is refused.
+func giveProxySecrets(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM outpost_tasks WHERE proxy_secret = ''`)
+	if err != nil {
+		return fmt.Errorf("reading the tasks without a proxy secret: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		secret := make([]byte, 24)
+		if _, err := rand.Read(secret); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE outpost_tasks SET proxy_secret = ? WHERE id = ? AND proxy_secret = ''`,
+			hex.EncodeToString(secret), id); err != nil {
+			return fmt.Errorf("giving a task a proxy secret: %w", err)
 		}
 	}
 	return nil

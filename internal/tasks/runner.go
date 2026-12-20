@@ -100,8 +100,12 @@ type Runner struct {
 	// services are the services started in each task's container.
 	services map[int64]*serviceSet
 	// turns are the messages whose turn each task's agent is taking.
-	turns    map[int64]Message
-	shutdown sync.Once
+	turns map[int64]Message
+	// onSessionStart is the hook of a claude-code session's start, onEnd
+	// that of a task's or a session's end.
+	onSessionStart func(ctx context.Context, s SessionStart) (agent.Guard, error)
+	onEnd          func(ctx context.Context, n int64, reason string)
+	shutdown       sync.Once
 }
 
 // session is what the runner holds of a task's session: the start running
@@ -113,6 +117,8 @@ type session struct {
 	done  chan struct{}
 	run   *agentRun
 	given map[string]string
+	// guard is what the session start hook answered for the session.
+	guard agent.Guard
 	// interrupted is set by Recover for a task whose turn a stopped server
 	// interrupted; the next start ends that turn with MsgRestarted.
 	interrupted bool
@@ -340,6 +346,7 @@ func (r *Runner) start(ctx context.Context, n int64) {
 	if !errors.As(err, &sf) {
 		r.log.Warn("starting a task", "task", n, "error", err)
 	}
+	r.ended(ctx, n, EndTask)
 	r.stopAgent(n)
 	r.mu.Lock()
 	if s, ok := r.sessions[n]; ok {
@@ -427,6 +434,9 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		return err
 	}
 	if err := r.resumeWork(ctx, t, id, given); err != nil {
+		return err
+	}
+	if err := r.startGuard(ctx, t, id); err != nil {
 		return err
 	}
 	if t.promptSent {
@@ -681,6 +691,9 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 	if _, err := r.moveState(ctx, t.number, StateWorking, ""); err != nil {
 		return err
 	}
+	if err := r.startTurn(ctx, t.number); err != nil {
+		return err
+	}
 	if err := ar.run.Turn(t.prompt); err != nil {
 		return failed("agent: %s", err.Error())
 	}
@@ -717,7 +730,7 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	}
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
 		Agent: t.agent, Model: t.model, SessionID: sessionID, MCP: mcp,
-		Credential: string(credential), CredentialKind: account.Kind, Env: given,
+		Credential: string(credential), CredentialKind: account.Kind, Env: given, Guard: r.guardOf(t.number),
 		Logger: r.log.With("task", t.number),
 		OnSession: func(sid string) {
 			err := r.exec(context.Background(), `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, sid, t.id)
@@ -792,6 +805,8 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 	}
 	r.mu.Unlock()
 	if !ar.expected.Load() {
+		// The run ended on its own: the actions its session held end too.
+		r.ended(ctx, t.number, EndSession)
 		r.turnEnded(ctx, t)
 	}
 }
@@ -842,7 +857,16 @@ func (r *Runner) agentTurnStarted(ctx context.Context, t *task) {
 	if moved {
 		// The turn is the agent's own, not a message's.
 		r.setTurn(t.number, Message{})
+		if err := r.startTurn(ctx, t.number); err != nil && !errors.Is(err, errStopping) {
+			r.log.Warn("recording the agent's own turn", "task", t.number, "error", err)
+		}
 	}
+}
+
+// startTurn records that a turn of task n starts, with the task's mode,
+// which judges the turn's guarded actions whatever the mode becomes.
+func (r *Runner) startTurn(ctx context.Context, n int64) error {
+	return r.exec(ctx, `UPDATE outpost_tasks SET turn = turn + 1, turn_mode = mode WHERE number = ?`, n)
 }
 
 // turnEnded moves a working task on at the end of its turn, under its
@@ -916,6 +940,9 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	r.appendEvent(ctx, t, agent.KindUser, m.Author, map[string]any{"text": m.Text, "mode": m.Mode})
 	// Recorded before the agent has it: the turn's result may come at once.
 	r.setTurn(t.number, m)
+	if err := r.startTurn(ctx, t.number); err != nil {
+		return err
+	}
 	if err := give(ar.run, m.Text); err != nil {
 		r.setTurn(t.number, Message{})
 		r.notice(ctx, t, "the agent did not take the message, which is queued again: "+err.Error())

@@ -85,7 +85,8 @@ func outpostEnv(d installDirs, extra ...string) []string {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "XDG_CONFIG_HOME="+d.config, "XDG_DATA_HOME="+d.data)
+	// Each server's egress proxy takes a free loopback port.
+	env = append(env, "XDG_CONFIG_HOME="+d.config, "XDG_DATA_HOME="+d.data, "OUTPOST_EGRESS_ADDR=127.0.0.1:0")
 	return append(env, extra...)
 }
 

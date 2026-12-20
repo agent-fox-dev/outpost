@@ -19,7 +19,7 @@ import (
 
 // viewFields are the fields of a workspace as the API answers it.
 var viewFields = []string{
-	"capabilities", "default_branch", "guarantee", "health_command", "health_timeout_s", "hub", "hub_url",
+	"allowed_hosts", "capabilities", "default_branch", "guarantee", "health_command", "health_timeout_s", "hub", "hub_url",
 	"id", "image", "items_allowed", "items_reason", "models", "name", "paused", "protected_paths", "repo",
 	"required_checks", "state", "state_reason", "warnings", "weak_policy",
 }

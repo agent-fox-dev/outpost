@@ -16,8 +16,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -61,9 +63,9 @@ type Server struct {
 	// Recorder holds every exchange when the server was built WithRecorder.
 	Recorder *Recorder
 
-	t         testing.TB
-	srv       *server.Server
-	configDir string
+	t                  testing.TB
+	srv                *server.Server
+	configDir, dataDir string
 
 	mu       sync.Mutex
 	adminKey string
@@ -219,6 +221,9 @@ userinfo_url = %q
 		Pre:             pre,
 		AuditPruneEvery: cfg.auditPruneEvery,
 		Engine:          eng,
+		GuardBinary:     stubGuard(t),
+		// Each server's egress proxy takes a free loopback port.
+		EgressAddr: "127.0.0.1:0",
 	}
 	for _, fn := range cfg.options {
 		fn(&serverOpts)
@@ -227,7 +232,7 @@ userinfo_url = %q
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
-	s.srv, s.configDir = srv, configDir
+	s.srv, s.configDir, s.dataDir = srv, configDir, dataDir
 	s.AdminToken = adminTokenPattern.FindString(stdout.String())
 	if s.AdminToken == "" && !bootstrapped {
 		t.Fatalf("the first start printed no admin token: %q", stdout.String())
@@ -256,6 +261,22 @@ userinfo_url = %q
 	}
 	t.Cleanup(s.Shutdown)
 	return s
+}
+
+// Restart shuts the server down and starts another on its directories with
+// the options, which must name its engine again (WithEngine) to keep its
+// containers; the new server knows the admin key the old one made.
+func (s *Server) Restart(t testing.TB, opts ...Option) *Server {
+	t.Helper()
+	s.Shutdown()
+	n := New(t, append([]Option{WithDirs(s.configDir, s.dataDir)}, opts...)...)
+	s.mu.Lock()
+	key, id := s.adminKey, s.adminID
+	s.mu.Unlock()
+	n.mu.Lock()
+	n.adminKey, n.adminID, n.AdminToken = key, id, s.AdminToken
+	n.mu.Unlock()
+	return n
 }
 
 // Shutdown shuts the server down and waits until it has stopped and closed
@@ -630,4 +651,63 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
 			return h(c)
 		}
 	}
+}
+
+// stubGuardScript stands in for the guard in a test server that does not
+// run the real one: it allows every tool call and every push.
+const stubGuardScript = `#!/bin/sh
+# The test servers' stand-in for outpost guard: it allows everything.
+[ "$2" = pre-push ] && exit 0
+cat > /dev/null
+echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"allowed by the test guard"}}'
+`
+
+// stubGuard writes the stand-in guard for the test and answers its path:
+// copying a server's own test binary into every session would be slow,
+// and it is no guard.
+func stubGuard(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "outpost")
+	if err := os.WriteFile(path, []byte(stubGuardScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+var outpostBinary struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+// OutpostBinary builds cmd/outpost with the tag e2e_local once per test
+// binary and answers its path, for a server whose sessions run the real
+// guard.
+func OutpostBinary(t testing.TB) string {
+	t.Helper()
+	outpostBinary.once.Do(func() {
+		dir, err := os.MkdirTemp("", "outpost-binary-")
+		if err != nil {
+			outpostBinary.err = err
+			return
+		}
+		path := filepath.Join(dir, "outpost")
+		cmd := exec.Command("go", "build", "-tags", "e2e_local", "-o", path, "./cmd/outpost")
+		cmd.Dir = moduleRoot()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			outpostBinary.err = fmt.Errorf("building cmd/outpost: %v\n%s", err, out)
+			return
+		}
+		outpostBinary.path = path
+	})
+	if outpostBinary.err != nil {
+		t.Fatal(outpostBinary.err)
+	}
+	return outpostBinary.path
+}
+
+// moduleRoot is the directory of the module this file is in.
+func moduleRoot() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..")
 }

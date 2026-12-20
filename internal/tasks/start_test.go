@@ -3,6 +3,8 @@ package tasks_test
 import (
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,6 +125,19 @@ func TestStartSession_ContainerAndBranch(t *testing.T) {
 // reserved are the names of the variables Outpost sets.
 var reserved = []string{"HOME", "PATH", "OUTPOST_X", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"}
 
+// proxyEnv is the egress proxy's variables of task n's agent: the URL
+// with the task's own credentials.
+func proxyEnv(t interface{ Fatal(...any) }, s *servertest.Server, n int64) map[string]string {
+	var secret string
+	if err := s.DB().SqlDB.QueryRow(`SELECT proxy_secret FROM outpost_tasks WHERE number = ?`, n).Scan(&secret); err != nil {
+		t.Fatal(err)
+	}
+	session, _ := url.Parse(s.Server().SessionURL())
+	_, port, _ := net.SplitHostPort(s.Server().EgressAddr())
+	proxy := fmt.Sprintf("http://t%d:%s@%s", n, secret, net.JoinHostPort(session.Hostname(), port))
+	return map[string]string{"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy}
+}
+
 func TestStartSession_Isolation(t *testing.T) {
 	fewChecks(t, 3)
 	f := newFixture(t)
@@ -207,6 +222,14 @@ func TestStartSession_Isolation(t *testing.T) {
 			}
 			wantAgent := maps.Clone(wantResume)
 			wantAgent["ANTHROPIC_API_KEY"] = credentialOf[task.owner]
+			// The guard's settings, and git's hooks pinned to its own.
+			maps.Copy(wantAgent, map[string]string{
+				"OUTPOST_SESSION_URL": f.s.Server().SessionURL(), "OUTPOST_TASK": fmt.Sprint(n),
+				"OUTPOST_GUARD_RETRY_WINDOW": "1m0s", "OUTPOST_GUARD_RETRY_EVERY": "5s", "OUTPOST_GUARD_POLL_WAIT": "1m0s",
+				"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/outpost/home/.outpost/hooks",
+				"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1",
+			})
+			maps.Copy(wantAgent, proxyEnv(rt, f.s, n))
 			if !maps.Equal(agents[0].Env, wantAgent) {
 				rt.Fatalf("task %d: the agent's environment %v, want %v", n, agents[0].Env, wantAgent)
 			}

@@ -86,7 +86,7 @@ func taskPath(n, rest string) string { return "/tasks/" + url.PathEscape(n) + re
 // newCreateTaskCmd returns `outpost tasks create`, which sends only the
 // flags given, and the prompt from --prompt, else from standard input.
 func newCreateTaskCmd() *cobra.Command {
-	var workspace, base, agentName, model, title, prompt string
+	var workspace, base, agentName, model, title, prompt, mode string
 	create := &cobra.Command{
 		Use:   "create",
 		Short: "Create a task and start its session; the prompt is read from --prompt or stdin",
@@ -105,6 +105,7 @@ func newCreateTaskCmd() *cobra.Command {
 				{"model", "model", model},
 				{"title", "title", title},
 				{"prompt", "prompt", prompt},
+				{"mode", "mode", mode},
 			} {
 				if flags.Changed(f.flag) {
 					body[f.key] = f.value
@@ -127,6 +128,7 @@ func newCreateTaskCmd() *cobra.Command {
 	f.StringVar(&model, "model", "", "the model the agent runs")
 	f.StringVar(&title, "title", "", "the task's title (default the prompt's first line)")
 	f.StringVar(&prompt, "prompt", "", "the task's first message; read from stdin when absent")
+	f.StringVar(&mode, "mode", "", "the permission mode: auto, where a reviewer and you check risky actions, or full (default auto)")
 	return create
 }
 

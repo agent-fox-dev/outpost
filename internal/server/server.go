@@ -2,6 +2,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
+	"github.com/agent-fox-dev/outpost/internal/guard"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -106,6 +108,24 @@ type Options struct {
 	// held and each decision, the event as JSON on its standard input;
 	// empty for none.
 	NotifyCommand string
+	// GuardBinary is the outpost binary copied into each claude-code
+	// session's volume as its guard; empty means os.Executable().
+	GuardBinary string
+	// ReviewTimeout bounds the reviewer's run; zero means 60 s.
+	ReviewTimeout time.Duration
+	// GuardRetryWindow and GuardRetryEvery are how long and how often the
+	// guard retries a server it cannot reach; zero means 60 s and 5 s.
+	GuardRetryWindow, GuardRetryEvery time.Duration
+	// GuardPollWait is how long one poll of the guard waits for a
+	// verdict; zero means 60 s.
+	GuardPollWait time.Duration
+	// EgressAddr is the address of the egress proxy, from --egress-addr;
+	// empty means :3128. An address that cannot be bound is logged and
+	// the server runs without the proxy.
+	EgressAddr string
+	// EgressDial dials the proxy's upstream connections; nil means a
+	// net.Dialer.
+	EgressDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// PreviewWait and TerminalWait bound how long a preview request waits
 	// for its port and a terminal for its task's container; zero means
 	// 30 s and 60 s.
@@ -146,6 +166,9 @@ type Server struct {
 	sessionURL  func() string
 	renewEvery  time.Duration
 	stopRenewer func()
+
+	reviewTimeout time.Duration
+	egress        *guard.Egress
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -296,7 +319,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	(&mcp.Handler{Router: api.Echo()}).Register(api.APIGroup())
 
 	sessionURL := sessionURLOf(api, opts.SessionURL)
-	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts, sessionURL)
+	runner, taskOpts, egress := startTasks(ctx, api, db, v, eng, teamID, opts, sessionURL)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -322,7 +345,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
-		runner: runner, notify: notifier,
+		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress,
 	}, nil
 }
 
@@ -339,6 +362,46 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 }
 
 // logger is the server's logger, slog.Default() when none is set.
+// startGuard mounts the guard's routes, starts the egress proxy and
+// installs the guard in every claude-code session the runner starts.
+func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
+	binary := opts.GuardBinary
+	if binary == "" {
+		if exe, err := os.Executable(); err == nil {
+			binary = exe
+		}
+	}
+	guard.RegisterAnswers()
+	reviewer := &guard.Reviewer{DB: db.SqlDB, Vault: v, Engine: eng, Timeout: opts.reviewTimeout(), Logger: opts.logger()}
+	handlers := &guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now, Reviewer: reviewer}
+	handlers.Register(api.APIGroup())
+	addr := cmp.Or(opts.EgressAddr, DefaultEgressAddr)
+	egress := guard.ServeEgress(addr, &guard.Proxy{Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger()}, opts.logger())
+	in := &guard.Installer{
+		Binary:      binary,
+		RetryWindow: cmp.Or(opts.GuardRetryWindow, 60*time.Second),
+		RetryEvery:  cmp.Or(opts.GuardRetryEvery, 5*time.Second),
+		PollWait:    cmp.Or(opts.GuardPollWait, 60*time.Second),
+		DB:          db.SqlDB,
+		// A proxy that could not be bound still names its configured port:
+		// the sessions' programs fail to reach it, and so reach nothing.
+		EgressPort: func() string {
+			_, port, _ := net.SplitHostPort(cmp.Or(egress.Addr(), addr))
+			return port
+		},
+	}
+	runner.OnSessionStart(in.Install)
+	runner.OnEnd(func(ctx context.Context, n int64, reason string) { guard.EndTask(ctx, db.SqlDB, n, reason) })
+	return egress
+}
+
+// DefaultEgressAddr is the egress proxy's address when Options names none.
+const DefaultEgressAddr = ":3128"
+
+// reviewTimeout bounds the guard's reviewer: ReviewTimeout, 60 s when
+// zero.
+func (o Options) reviewTimeout() time.Duration { return cmp.Or(o.ReviewTimeout, 60*time.Second) }
+
 func (o Options) logger() *slog.Logger {
 	if o.Logger != nil {
 		return o.Logger
@@ -354,7 +417,7 @@ func (o Options) logger() *slog.Logger {
 // queued ones are admitted while the awake limit allows. A volume the
 // engine cannot delete, or a task that cannot be taken up, is logged; the
 // start goes on.
-func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options) {
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options, *guard.Egress) {
 	taskOpts := tasks.Options{
 		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
 		Now: opts.Now, IdleScale: opts.IdleScale,
@@ -372,14 +435,20 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers.RegisterTerminals(api.Echo())
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
+	egress := startGuard(api, db, v, eng, runner, opts, sessionURL)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}
 	if err := runner.Recover(ctx); err != nil {
 		slog.Warn("taking up the tasks of the stopped server", "error", err)
 	}
+	// The stopped server's sessions ended with it, and so did the actions
+	// their guards held.
+	if err := guard.RecoverAtStart(ctx, db.SqlDB); err != nil {
+		slog.Warn("refusing the actions the stopped server held", "error", err)
+	}
 	runner.StartLoops()
-	return runner, taskOpts
+	return runner, taskOpts, egress
 }
 
 // requirePermission is middleware that refuses a PAT without the permission
@@ -442,6 +511,7 @@ func (s *Server) Start() error {
 	defer s.stopEvents()
 	defer s.stopRenewer()
 	defer s.notify.Stop()
+	defer s.egress.Close()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
@@ -466,6 +536,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopEvents()
 	s.stopRenewer()
 	s.notify.Stop()
+	s.egress.Close()
 	// Open streams would hold the drain until its timeout.
 	s.stream.Close()
 	return errors.Join(runnerErr, s.api.Shutdown(ctx))
@@ -530,6 +601,13 @@ func sessionURLOf(api *apikit.Server, flag string) func() string {
 		return sessions.URL("", os.Getenv, port)
 	}
 }
+
+// ReviewTimeout bounds the guard's reviewer.
+func (s *Server) ReviewTimeout() time.Duration { return s.reviewTimeout }
+
+// EgressAddr is the address the egress proxy is bound to; ” when it
+// could not be bound.
+func (s *Server) EgressAddr() string { return s.egress.Addr() }
 
 // EventKeepalive is how often an idle event stream sends a comment line.
 func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }

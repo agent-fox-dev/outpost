@@ -5,9 +5,9 @@
 // Install builds the fake agent (package fakeagent) as the commands claude
 // and codex into a directory for enginetest.Local.PathDirs. Called as
 // claude it takes the driver's flags (-p, --input-format stream-json,
-// --output-format stream-json, --verbose, --permission-mode, --model, and
-// --session-id <uuid> for a new session or --resume <uuid> for one it
-// started before), writes the system init line with the session id, and
+// --output-format stream-json, --verbose, --permission-mode, --model,
+// --mcp-config, --settings, --setting-sources, and --session-id <uuid> for
+// a new session or --resume <uuid> for one it started before), writes the system init line with the session id, and
 // answers each user line on its standard input with a turn: assistant
 // lines, then one result line. A line on standard input of any other shape
 // than the driver's user line is answered with a result whose is_error is
@@ -29,6 +29,16 @@
 //	           (claude; codex sleeps)
 //	tool CMD   runs CMD with sh -c as a tool call (Bash, or a
 //	           command_execution), its output the call's result
+//	tool NAME JSON
+//	           (claude) makes the call of the tool NAME with the input JSON:
+//	           the PreToolUse hooks of --settings run first, with the call
+//	           on their standard input, and a hook's deny (or exit code 2)
+//	           skips the call, its reason the call's result; else Bash runs
+//	           its command, Write and NotebookEdit write their file (a path
+//	           under /outpost/ is under $OUTPOST_FAKE_ROOT, by default the
+//	           directory above $HOME) and any other tool does nothing.
+//	           A message of such calls is split into them at " ; ", which
+//	           no JSON may hold
 //	say N      answers N agent texts "say 1" … "say N" and no echo
 //	fail       ends the turn with an error result (codex: turn.failed)
 //	exit N     writes two lines to standard error and exits N with no result
@@ -38,6 +48,12 @@
 //	           the bearer token from the variable it names), several calls
 //	           separated by " ; "; it records each call and answers
 //	           "mcp: " and the answers' bodies
+//
+// Called as claude -p <prompt> --output-format json it is the guard's
+// reviewer: it prints one result object, as `claude -p --output-format
+// json` does, whose result text holds the verdict written in
+// $HOME/.fake-reviewer: allow (the default), refuse, garbage (text with no
+// verdict), hang (it never answers) or allow-after <duration>.
 //
 // Every process appends a run to the record $HOME/fakeagent.json (Record),
 // and each message it reads to that run, with the time, whether the agent
