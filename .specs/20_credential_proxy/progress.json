@@ -3,7 +3,7 @@
   "spec_id": "20",
   "spec_name": "credential_proxy",
   "schema_version": 3,
-  "updated_at": "2026-12-20T22:49:31Z",
+  "updated_at": "2026-12-20T23:00:24Z",
   "activation": {
     "profile": "full",
     "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
@@ -878,7 +878,211 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_AgentCredential",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            },
+            {
+              "test": "./internal/agent:TestClaude_OneExecPerSession",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            },
+            {
+              "test": "./internal/agent:TestCodex_OneExecPerTurn",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            },
+            {
+              "test": "./internal/tasks:TestDrive_TurnOnDriversAccount",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "94721046d67a440b516638e489c18d2ea661ded8ca4e6ff4534c0c0ba0c94c0e"
+            },
+            {
+              "path": "internal/agent/claude_test.go",
+              "red": "e06cbc10fdf68165f94abcc9948e9bd86d0095afcf31c7052a79db63480f1279"
+            },
+            {
+              "path": "internal/agent/codex_test.go",
+              "red": "dd0350d6b8238b2bf90619eb58bdb393a99501343b0c26bc93796a673ccebf07"
+            },
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "51838feff35b2774aff655fd2c6ef9423410e6cebea515e05dad454f7522a2a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_CredentialNowhere",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "94721046d67a440b516638e489c18d2ea661ded8ca4e6ff4534c0c0ba0c94c0e"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_AgentCredential",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "9f027d6577bf55331038792ee9d439c4b4b56679c8c3f4574e32efe156abadd2"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/guard:TestReview_OwnersCredentialStaysOnTheServer",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            },
+            {
+              "test": "./internal/guard:TestReview_Allows",
+              "failed": {
+                "at": "2026-12-20T22:56:02Z",
+                "tree": "be6c03bdbe0dd4b49f4208073d3eb649ee018cbe",
+                "commit": "f6dfb77df8212e31d65c482e6753ff179ed08a78",
+                "patch": "27698a1782bd27215900e2f6b5b72bae5679bb2b3ea0a7f92d6e7c68e1844565"
+              },
+              "passed": {
+                "at": "2026-12-20T23:00:16Z",
+                "tree": "b68a434dc5e493acd4c9a20ef84662742a18d4c3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/review_test.go",
+              "red": "f9a0da5432c502ffac4289c10b873e57be733a4f8fc2dbdba999d4f1ee34de29"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "faff72c22a28670a31ad11e540545eb13a1bd38d9af6cc3196815369b842d50b"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "ee1e93abc839be08f083b957aca7a32e8371a38d1bdcd4911b41b4f6ea3faef8"
+        },
+        {
+          "path": "internal/agent/claude_test.go",
+          "sha256": "e06cbc10fdf68165f94abcc9948e9bd86d0095afcf31c7052a79db63480f1279"
+        },
+        {
+          "path": "internal/agent/codex.go",
+          "sha256": "01fa508f8aaf9c9db2f3eecffc2fc0b5cf1401219e8a14cf42082e8e065c3e0c"
+        },
+        {
+          "path": "internal/agent/codex_test.go",
+          "sha256": "dd0350d6b8238b2bf90619eb58bdb393a99501343b0c26bc93796a673ccebf07"
+        },
+        {
+          "path": "internal/guard/review.go",
+          "sha256": "9551006243e2a76f1bed31c69650c8d31401b0ce2a8e9da08999372b0fe21d46"
+        },
+        {
+          "path": "internal/guard/review_test.go",
+          "sha256": "f9a0da5432c502ffac4289c10b873e57be733a4f8fc2dbdba999d4f1ee34de29"
+        },
+        {
+          "path": "internal/tasks/proxy_e2e_test.go",
+          "sha256": "9f027d6577bf55331038792ee9d439c4b4b56679c8c3f4574e32efe156abadd2"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "0b15889d2dfb2e1ee0ce50810c938335f7c08665ecac07968cbbb02b20778bd2"
+        },
+        {
+          "path": "internal/tasks/start_test.go",
+          "sha256": "94721046d67a440b516638e489c18d2ea661ded8ca4e6ff4534c0c0ba0c94c0e"
+        }
+      ]
     },
     {
       "id": 6,

@@ -51,16 +51,16 @@ func withToken(cmd []string) []string {
 	return append([]string{"sh", "-c", `export ` + TokenEnv + `="$(cat "$HOME/.outpost/token")"; exec codex "$@"`, "codex"}, cmd[1:]...)
 }
 
-// Start prepares the session: an API key is given each turn in
-// OPENAI_API_KEY and CODEX_API_KEY, which codex exec reads; a subscription
-// is written to $HOME/.codex/auth.json now, and Outpost's MCP server, when
+// Start prepares the session: an API key is given each turn as the
+// placeholders of OPENAI_API_KEY and CODEX_API_KEY, which codex exec
+// reads; a subscription's container auth.json (s.Credential) is written to $HOME/.codex/auth.json now, and Outpost's MCP server, when
 // the session has one, to $HOME/.codex/config.toml. No process runs until
 // Turn.
 func (codexDriver) Start(ctx context.Context, eng engine.Engine, containerID string, s Session) (Run, error) {
 	var cred map[string]string
 	switch s.CredentialKind {
 	case accounts.KindAPIKey:
-		cred = map[string]string{"OPENAI_API_KEY": s.Credential, "CODEX_API_KEY": s.Credential}
+		cred = placeholders(CredentialVars(accounts.AgentCodex, accounts.KindAPIKey), "")
 	case accounts.KindSubscription:
 		if err := runToEnd(ctx, eng, containerID, engine.ExecSpec{
 			Cmd: []string{"sh", "-c", writeAuth}, Env: env(Session{}, nil), User: User, MergeStderr: true,
@@ -400,13 +400,14 @@ func (r *codexRun) Send(text string) error {
 	return r.Turn(text)
 }
 
-// SetCredential gives the next exec the credential: an API key in its
-// environment, a subscription written to $HOME/.codex/auth.json now.
+// SetCredential gives the next exec the credential: an API key as its
+// variables' placeholders, a subscription's container auth.json written to
+// $HOME/.codex/auth.json now.
 func (r *codexRun) SetCredential(kind, credential string) error {
 	var cred map[string]string
 	switch kind {
 	case accounts.KindAPIKey:
-		cred = map[string]string{"OPENAI_API_KEY": credential, "CODEX_API_KEY": credential}
+		cred = placeholders(CredentialVars(accounts.AgentCodex, accounts.KindAPIKey), "")
 	case accounts.KindSubscription:
 		ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
 		defer cancel()

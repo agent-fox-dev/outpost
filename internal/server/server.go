@@ -413,7 +413,7 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept
 		}
 	}
 	guard.RegisterAnswers()
-	reviewer := &guard.Reviewer{DB: db.SqlDB, Vault: v, Engine: eng, Timeout: opts.reviewTimeout(), Logger: opts.logger()}
+	reviewer := &guard.Reviewer{DB: db.SqlDB, Vault: v, Engine: eng, Timeout: opts.reviewTimeout(), Logger: opts.logger(), Env: runner.OutpostEnv}
 	handlers := &guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now, Reviewer: reviewer}
 	handlers.Register(api.APIGroup())
 	addr := cmp.Or(opts.EgressAddr, DefaultEgressAddr)

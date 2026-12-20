@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
+	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
@@ -524,6 +525,58 @@ func TestProxy_CodexRefreshFails(t *testing.T) {
 			p.codexBearer(t, auth)
 			if got := notices(); len(got) != 2 {
 				t.Fatalf("61 minutes on: notices %q, want two", got)
+			}
+		})
+	}
+}
+
+func TestProxy_AgentCredential(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, agent, kind, model, host, variable, header, scheme string
+	}{
+		{"claude-code api_key", "claude-code", "api_key", "sonnet", "api.anthropic.com", "ANTHROPIC_API_KEY", "x-api-key", ""},
+		{"claude-code subscription", "claude-code", "subscription", "opus", "api.anthropic.com", "CLAUDE_CODE_OAUTH_TOKEN", "Authorization", "Bearer "},
+		{"codex api_key, OPENAI_API_KEY", "codex", "api_key", "gpt-5", "api.openai.com", "OPENAI_API_KEY", "Authorization", "Bearer "},
+		{"codex api_key, CODEX_API_KEY", "codex", "api_key", "gpt-5", "chatgpt.com", "CODEX_API_KEY", "Authorization", "Bearer "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newEgressed(t, nil)
+			_, ownerKey := p.s.MakeMember(t, "own")
+			p.s.ConnectAccount(t, ownerKey, tc.agent, tc.kind, "owner-acct")
+			bID, bKey := p.s.MakeMember(t, "bea")
+			p.s.ConnectAccount(t, bKey, tc.agent, tc.kind, "bea-acct")
+			command := `curl -sS -H "` + tc.header + `: ` + tc.scheme + `$` + tc.variable + `" https://` + tc.host + `/v1/ping`
+			prompt := "tool " + command
+			if tc.agent == "claude-code" {
+				b, _ := json.Marshal(map[string]string{"command": command})
+				prompt = "tool Bash " + string(b)
+			}
+			n := p.create(t, ownerKey, map[string]any{"workspace": "web", "agent": tc.agent, "model": tc.model, "prompt": prompt, "mode": "full"}).Number
+			p.waitState(t, n, "idle")
+			seen := func(i int) string {
+				eventually(t, fmt.Sprintf("request %d to %s", i+1, tc.host), func() bool { return len(p.u.Requests(tc.host)) > i })
+				return p.u.Requests(tc.host)[i].Header.Get(tc.header)
+			}
+			if got := seen(0); got != tc.scheme+servertest.AccountCredential("owner-acct") {
+				t.Fatalf("%s received %s %q, want the owner's credential", tc.host, tc.header, got)
+			}
+			// The agent sent the placeholder: the proxy put the credential in.
+			rec, err := agenttest.ReadRecord(filepath.Join(p.eng.VolumeDir(containerName(n)), "home"))
+			if err != nil || len(rec.Runs) == 0 || rec.Runs[0].Env[tc.variable] != "outpost:credential:"+tc.variable {
+				t.Fatalf("the agent ran with %s other than its placeholder (%v)", tc.variable, err)
+			}
+
+			// A Driver's turn runs on the Driver's account.
+			if r := p.s.Do(t, http.MethodPut, taskPath(n, "grants/"+bID), ownerKey, map[string]any{"role": "driver"}); r.Status != http.StatusOK && r.Status != http.StatusNoContent {
+				t.Fatalf("granting b driver: status %d %s", r.Status, r.Body)
+			}
+			if r := p.s.Do(t, http.MethodPost, taskPath(n, "messages"), bKey, map[string]any{"text": prompt}); r.Status != http.StatusCreated {
+				t.Fatalf("b's message: status %d %s", r.Status, r.Body)
+			}
+			if got := seen(1); got != tc.scheme+servertest.AccountCredential("bea-acct") {
+				t.Fatalf("on b's turn %s received %s %q, want b's credential", tc.host, tc.header, got)
 			}
 		})
 	}

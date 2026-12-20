@@ -265,7 +265,10 @@ func TestStartSession_Isolation(t *testing.T) {
 				rt.Fatalf("task %d: resume's environment %v, want %v", n, resume[0].Env, wantResume)
 			}
 			wantAgent := maps.Clone(wantResume)
-			wantAgent["ANTHROPIC_API_KEY"] = credentialOf[task.owner]
+			wantAgent["ANTHROPIC_API_KEY"] = "outpost:credential:ANTHROPIC_API_KEY"
+			if got, _ := f.s.Tasks().Credential(bg(), n, "ANTHROPIC_API_KEY"); got != credentialOf[task.owner] {
+				rt.Fatalf("task %d's ANTHROPIC_API_KEY is answered with %q, want its owner's credential", n, got)
+			}
 			// The guard's settings, and git's hooks pinned to its own.
 			maps.Copy(wantAgent, map[string]string{
 				"OUTPOST_SESSION_URL": f.s.Server().SessionURL(), "OUTPOST_TASK": fmt.Sprint(n),
@@ -363,7 +366,7 @@ func TestStartSession_Isolation(t *testing.T) {
 			t.Fatalf("%d agent execs, want one", len(agents))
 		}
 		env := agents[0].Env
-		if env["HOME"] != homeDir || env["PATH"] != agent.Path || env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("mine") {
+		if env["HOME"] != homeDir || env["PATH"] != agent.Path || env["ANTHROPIC_API_KEY"] != "outpost:credential:ANTHROPIC_API_KEY" {
 			t.Fatalf("the agent's HOME %q, PATH %q, ANTHROPIC_API_KEY %q: a secret won over Outpost's own", env["HOME"], env["PATH"], env["ANTHROPIC_API_KEY"])
 		}
 		for _, name := range []string{"OUTPOST_X", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"} {
@@ -489,6 +492,71 @@ func TestStartSession_CodexLoginLacksField(t *testing.T) {
 	}
 }
 
+// holdsAny reports where under dir, or in the execs of task n, any of the
+// secrets is: "" for nowhere.
+func (f *fixture) holdsAny(t *testing.T, n int64, secrets ...string) string {
+	t.Helper()
+	for _, e := range f.execsOf(n) {
+		line := strings.Join(e.Cmd, " ")
+		for k, v := range e.Env {
+			line += "\n" + k + "=" + v
+		}
+		for _, s := range secrets {
+			if strings.Contains(line, s) {
+				return fmt.Sprintf("the exec %q", e.Cmd)
+			}
+		}
+	}
+	found := ""
+	_ = filepath.WalkDir(f.eng.VolumeDir(containerName(n)), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || found != "" {
+			return nil
+		}
+		b, _ := os.ReadFile(path)
+		for _, s := range secrets {
+			if strings.Contains(string(b), s) {
+				found = path
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+func TestStartSession_CredentialNowhere(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gitWorkspace(t, "web", nil)
+	for _, tc := range []struct{ login, agent, kind, model string }{
+		{"nai", "claude-code", "api_key", "sonnet"},
+		{"nas", "claude-code", "subscription", "opus"},
+		{"noa", "codex", "api_key", "gpt-5"},
+		{"nos", "codex", "subscription", "gpt-5-codex"},
+	} {
+		t.Run(tc.agent+" "+tc.kind, func(t *testing.T) {
+			t.Parallel()
+			_, key := f.s.MakeMember(t, tc.login)
+			secrets := []string{servertest.AccountCredential("acct-" + tc.login)}
+			if tc.agent == "codex" && tc.kind == "subscription" {
+				auth := servertest.CodexAuthJSON(t, time.Now().Add(2*time.Hour))
+				login, _ := accounts.ParseAuthJSON([]byte(auth))
+				secrets = []string{login.AccessToken, login.RefreshToken, login.IDToken}
+				f.s.ConnectAccountCredential(t, key, tc.agent, tc.kind, "acct-"+tc.login, auth)
+			} else {
+				f.s.ConnectAccount(t, key, tc.agent, tc.kind, "acct-"+tc.login)
+			}
+			n := f.create(t, key, map[string]any{"workspace": "web", "agent": tc.agent, "model": tc.model, "prompt": "hello"}).Number
+			f.waitState(t, n, "idle")
+			if !hasAgentText(f.transcript(t, key, n), "echo: hello") {
+				t.Fatal("the turn did not run")
+			}
+			if where := f.holdsAny(t, n, secrets...); where != "" {
+				t.Fatalf("%s holds the credential", where)
+			}
+		})
+	}
+}
+
 func TestStartSession_AgentCredential(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -545,9 +613,17 @@ func TestStartSession_AgentCredential(t *testing.T) {
 					}
 					continue
 				}
-				if want := place == tc.variable; (got == credential) != want {
-					t.Errorf("%q holds %q; the credential belongs there: %v", place, got, want)
+				// The credential stays on the server: its variable holds the
+				// placeholder, and no place the credential.
+				if got == credential {
+					t.Errorf("%q holds the credential", place)
 				}
+				if place != "" && (got == "outpost:credential:"+place) != (place == tc.variable) {
+					t.Errorf("%q holds %q; the placeholder belongs there: %v", place, got, place == tc.variable)
+				}
+			}
+			if tc.agent == "codex" && tc.kind == "api_key" && run.Env["CODEX_API_KEY"] != "outpost:credential:CODEX_API_KEY" {
+				t.Errorf("CODEX_API_KEY holds %q, want its placeholder", run.Env["CODEX_API_KEY"])
 			}
 			if tc.variable == "" {
 				info, err := os.Stat(filepath.Join(home, ".codex", "auth.json"))

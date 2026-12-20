@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -88,6 +88,8 @@ type Reviewer struct {
 	Engine  engine.Engine
 	Timeout time.Duration
 	Logger  *slog.Logger
+	// Env answers the egress proxy's variables of task n's execs.
+	Env func(ctx context.Context, n int64) (map[string]string, error)
 
 	mu      sync.Mutex
 	running map[string]int // reviews running, by container
@@ -158,26 +160,26 @@ func (rv *Reviewer) review(ctx context.Context, a held) (allow bool, reason, una
 		return false, "", fmt.Sprintf("the reviewer model %s is not a claude model", m.Model)
 	}
 	// The owner's own account, never a team key: the review is theirs.
-	var kind string
-	var sealed []byte
-	err := rv.DB.QueryRowContext(ctx, `SELECT kind, sealed FROM outpost_agent_accounts
-		WHERE owner_id = ? AND agent = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, a.owner, accounts.AgentClaudeCode).Scan(&kind, &sealed)
+	// The credential stays on the server: the reviewer gets the
+	// placeholder the egress proxy answers with it, and the proxy's
+	// variables.
+	kind, err := tasks.ReviewerKind(ctx, rv.DB, a.owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, "", "the owner has no claude-code account"
 	}
 	if err != nil {
 		return false, "", err.Error()
 	}
-	credential, err := rv.Vault.Open(sealed)
+	env, err := agent.ClaudeCredentialEnv(kind, tasks.ReviewerPrefix)
 	if err != nil {
 		return false, "", err.Error()
 	}
-	env, err := agent.ClaudeCredentialEnv(kind, string(credential))
-	if err != nil {
-		return false, "", err.Error()
-	}
-	if env == nil {
-		env = map[string]string{}
+	if rv.Env != nil {
+		proxy, err := rv.Env(ctx, a.number)
+		if err != nil {
+			return false, "", err.Error()
+		}
+		maps.Copy(env, proxy)
 	}
 	config := ReviewConfigDir + "/" + a.id
 	env["HOME"], env["PATH"], env["CLAUDE_CONFIG_DIR"] = HomeDir, agent.Path, config
