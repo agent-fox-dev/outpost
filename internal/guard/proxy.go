@@ -1,0 +1,354 @@
+package guard
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// EgressTool is the tool name of the calls the egress proxy holds.
+const EgressTool = "egress"
+
+// ProxyRealm is the realm of the proxy's Basic credentials.
+const ProxyRealm = `Basic realm="outpost"`
+
+// NoProxy is the sessions' NO_PROXY: the container's own services.
+const NoProxy = "localhost,127.0.0.1"
+
+// reviewSlack is how long the proxy waits for a held action past the
+// review's timeout, for the review to record what it decided.
+const reviewSlack = 5 * time.Second
+
+// Proxy is the egress proxy of the sessions' programs: CONNECT and
+// absolute-URI requests, with the Basic credentials t<n>:<proxy_secret>
+// of a task that is not archived. A host the task may reach passes; any
+// other is held as a network action and passes once it is allowed.
+type Proxy struct {
+	Handlers *Handlers
+	// Dial dials the upstream connections; nil is a net.Dialer's.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Wait is the review's timeout: how long a request waits for it.
+	Wait   time.Duration
+	Logger *slog.Logger
+
+	once      sync.Once
+	transport *http.Transport
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (p *Proxy) init() {
+	p.once.Do(func() {
+		p.transport = &http.Transport{DialContext: p.dial, ResponseHeaderTimeout: 5 * time.Minute, DisableKeepAlives: true}
+		p.done = make(chan struct{})
+	})
+}
+
+func (p *Proxy) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if p.Dial != nil {
+		return p.Dial(ctx, network, addr)
+	}
+	return (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, network, addr)
+}
+
+func (p *Proxy) log() *slog.Logger {
+	if p.Logger != nil {
+		return p.Logger
+	}
+	return slog.Default()
+}
+
+// Close ends the tunnels the proxy holds open.
+func (p *Proxy) Close() {
+	p.init()
+	p.closeOnce.Do(func() { close(p.done) })
+}
+
+// ServeHTTP checks the credentials, then the host, then passes the
+// request on.
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.init()
+	ctx := r.Context()
+	n, ok := p.authorize(ctx, r)
+	if !ok {
+		w.Header().Set("Proxy-Authenticate", ProxyRealm)
+		http.Error(w, "outpost: proxy credentials required", http.StatusProxyAuthRequired)
+		return
+	}
+	host, target, ok := targetOf(r)
+	if !ok {
+		http.Error(w, "outpost: the proxy takes CONNECT and absolute-URI requests", http.StatusBadRequest)
+		return
+	}
+	allowed, msg, err := p.check(ctx, n, r, host, target)
+	switch {
+	case err != nil:
+		p.log().Warn("egress proxy: checking a request", "task", n, "host", host, "error", err)
+		http.Error(w, "outpost: the request could not be checked", http.StatusBadGateway)
+		return
+	case !allowed:
+		http.Error(w, msg, http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodConnect {
+		p.tunnel(w, r, target)
+		return
+	}
+	p.forward(w, r)
+}
+
+// authorize reads the request's credentials: the number of a task that is
+// not archived, with its secret.
+func (p *Proxy) authorize(ctx context.Context, r *http.Request) (int64, bool) {
+	scheme, encoded, ok := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return 0, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return 0, false
+	}
+	user, pass, ok := strings.Cut(string(raw), ":")
+	if !ok || !strings.HasPrefix(user, "t") {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(user[1:], 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	var secret, state string
+	if err := p.Handlers.DB.QueryRowContext(ctx, `SELECT proxy_secret, state FROM outpost_tasks WHERE number = ?`, n).
+		Scan(&secret, &state); err != nil {
+		return 0, false
+	}
+	if secret == "" || state == "archived" || subtle.ConstantTimeCompare([]byte(secret), []byte(pass)) != 1 {
+		return 0, false
+	}
+	return n, true
+}
+
+// targetOf is the request's host, lower case, and its host:port.
+func targetOf(r *http.Request) (host, target string, ok bool) {
+	if r.Method == http.MethodConnect {
+		target = r.Host
+		if target == "" && r.URL != nil {
+			target = r.URL.Host
+		}
+	} else {
+		if r.URL == nil || !r.URL.IsAbs() || r.URL.Host == "" {
+			return "", "", false
+		}
+		target = r.URL.Host
+	}
+	h, port, err := net.SplitHostPort(target)
+	if err != nil {
+		h, port = target, "80"
+		if r.Method == http.MethodConnect || (r.URL != nil && r.URL.Scheme == "https") {
+			port = "443"
+		}
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	if h == "" {
+		return "", "", false
+	}
+	return h, net.JoinHostPort(h, port), true
+}
+
+// check decides whether task n may reach the host: in full or for an
+// allowed host at once; otherwise the request is held as a network action
+// and waits for the review, at most its timeout. The message is the 403's
+// body.
+func (p *Proxy) check(ctx context.Context, n int64, r *http.Request, host, target string) (bool, string, error) {
+	h := p.Handlers
+	turn, mode, err := h.modeOf(ctx, n)
+	if err != nil {
+		return false, "", err
+	}
+	if mode == "full" {
+		return true, "", nil
+	}
+	cctx, err := h.context(ctx, n)
+	if err != nil {
+		return false, "", err
+	}
+	if MatchHost(host, cctx.Allowed) {
+		return true, "", nil
+	}
+	what := target
+	if r.Method != http.MethodConnect {
+		what = r.URL.String()
+	}
+	input, _ := json.Marshal(map[string]string{"method": r.Method, "target": what})
+	call := Call{ToolName: EgressTool, ToolInput: input}
+	v, fresh, err := h.hold(ctx, n, turn, call, Action{Kind: KindNetwork, Host: host, Summary: r.Method + " " + what})
+	if err != nil {
+		return false, "", err
+	}
+	if fresh && h.Reviewer != nil {
+		go h.Reviewer.Review(context.WithoutCancel(ctx), v.ID)
+	}
+	deadline := time.Now().Add(p.Wait + reviewSlack)
+	for {
+		var state, request, reason string
+		if err := h.DB.QueryRowContext(ctx, `SELECT state, COALESCE(request_id, ''), reason FROM outpost_guard_actions WHERE id = ?`, v.ID).
+			Scan(&state, &request, &reason); err != nil {
+			return false, "", err
+		}
+		switch {
+		case state == StateAllowed:
+			return true, "", nil
+		case state == StateAsked && request != "":
+			var login string
+			if err := h.DB.QueryRowContext(ctx, `SELECT u.username FROM outpost_tasks t JOIN users u ON u.id = t.owner_id WHERE t.number = ?`, n).
+				Scan(&login); err != nil {
+				return false, "", err
+			}
+			return false, fmt.Sprintf("outpost: %s is not allowed for task %d; request %s asks %s", host, n, request, login), nil
+		case state == StateRefused:
+			return false, fmt.Sprintf("outpost: %s is not allowed for task %d: %s", host, n, reason), nil
+		case time.Now().After(deadline):
+			return false, fmt.Sprintf("outpost: %s is not allowed for task %d: the review did not end", host, n), nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, "", ctx.Err()
+		case <-time.After(pollEvery):
+		}
+	}
+}
+
+// tunnel answers a CONNECT: the upstream connection, then the bytes both
+// ways until either side closes or the proxy does.
+func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, target string) {
+	up, err := p.dial(r.Context(), "tcp", target)
+	if err != nil {
+		http.Error(w, "outpost: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		up.Close()
+		http.Error(w, "outpost: no tunnel on this connection", http.StatusInternalServerError)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		up.Close()
+		return
+	}
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		conn.Close()
+		up.Close()
+		return
+	}
+	finished := make(chan struct{}, 2)
+	go func() {
+		if n := buf.Reader.Buffered(); n > 0 {
+			b, _ := buf.Reader.Peek(n)
+			_, _ = up.Write(b)
+		}
+		_, _ = io.Copy(up, conn)
+		finished <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(conn, up)
+		finished <- struct{}{}
+	}()
+	select {
+	case <-finished:
+	case <-p.done:
+	}
+	conn.Close()
+	up.Close()
+}
+
+// hopHeaders are the headers of one hop, not passed on.
+var hopHeaders = []string{"Proxy-Authorization", "Proxy-Connection", "Connection", "Keep-Alive", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+// forward passes an absolute-URI request on and copies the answer back.
+func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	for _, k := range hopHeaders {
+		out.Header.Del(k)
+	}
+	resp, err := p.transport.RoundTrip(out)
+	if err != nil {
+		http.Error(w, "outpost: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	for _, k := range hopHeaders {
+		resp.Header.Del(k)
+	}
+	for k, vs := range resp.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// Egress is the running egress proxy.
+type Egress struct {
+	proxy *Proxy
+	srv   *http.Server
+	addr  string
+}
+
+// ServeEgress binds the proxy to addr and serves it. An address that
+// cannot be bound is logged, and the Egress answers ” for its address:
+// the server goes on without one.
+func ServeEgress(addr string, p *Proxy, logger *slog.Logger) *Egress {
+	e := &Egress{proxy: p}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		logger.Error(fmt.Sprintf("egress proxy: %v; auto sessions get no network", err))
+		return e
+	}
+	e.addr = ln.Addr().String()
+	e.srv = &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second}
+	go func() {
+		if err := e.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("egress proxy: " + err.Error())
+		}
+	}()
+	return e
+}
+
+// Addr is the address the proxy is bound to; ” when it is not.
+func (e *Egress) Addr() string { return e.addr }
+
+// Close stops the proxy and its tunnels.
+func (e *Egress) Close() {
+	if e.srv != nil {
+		_ = e.srv.Close()
+	}
+	e.proxy.Close()
+}
+
+// ProxyURL is task n's proxy URL: its credentials at the proxy's port on
+// the host sessions reach the server at.
+func ProxyURL(n int64, secret, host, port string) string {
+	return fmt.Sprintf("http://t%d:%s@%s", n, secret, net.JoinHostPort(host, port))
+}
+
+// proxySecret reads task n's proxy secret.
+func proxySecret(ctx context.Context, db *sql.DB, n int64) (string, error) {
+	var s string
+	err := db.QueryRowContext(ctx, `SELECT proxy_secret FROM outpost_tasks WHERE number = ?`, n).Scan(&s)
+	return s, err
+}

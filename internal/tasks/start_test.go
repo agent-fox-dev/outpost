@@ -3,6 +3,8 @@ package tasks_test
 import (
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -212,7 +214,18 @@ func TestStartSession_Isolation(t *testing.T) {
 				"OUTPOST_SESSION_URL": f.s.Server().SessionURL(), "OUTPOST_TASK": fmt.Sprint(n),
 				"OUTPOST_GUARD_RETRY_WINDOW": "1m0s", "OUTPOST_GUARD_RETRY_EVERY": "5s", "OUTPOST_GUARD_POLL_WAIT": "1m0s",
 				"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/outpost/home/.outpost/hooks",
+				"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1",
 			})
+			// The egress proxy, with the task's own credentials.
+			var secret string
+			if err := f.s.DB().SqlDB.QueryRow(`SELECT proxy_secret FROM outpost_tasks WHERE number = ?`, n).Scan(&secret); err != nil {
+				rt.Fatal(err)
+			}
+			session, _ := url.Parse(f.s.Server().SessionURL())
+			_, port, _ := net.SplitHostPort(f.s.Server().EgressAddr())
+			for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+				wantAgent[k] = fmt.Sprintf("http://t%d:%s@%s", n, secret, net.JoinHostPort(session.Hostname(), port))
+			}
 			if !maps.Equal(agents[0].Env, wantAgent) {
 				rt.Fatalf("task %d: the agent's environment %v, want %v", n, agents[0].Env, wantAgent)
 			}

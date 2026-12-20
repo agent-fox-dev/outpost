@@ -156,14 +156,9 @@ func (h *Handlers) ask(c echo.Context) error {
 		return err
 	}
 	action := Classify(call, cctx)
-	turn, mode, err := TurnOf(ctx, h.DB, n)
+	turn, mode, err := h.modeOf(ctx, n)
 	if err != nil {
 		return err
-	}
-	if mode == "" {
-		if err := h.DB.QueryRowContext(ctx, `SELECT mode FROM outpost_tasks WHERE number = ?`, n).Scan(&mode); err != nil {
-			return err
-		}
 	}
 	switch {
 	case mode == "full":
@@ -179,6 +174,21 @@ func (h *Handlers) ask(c echo.Context) error {
 		go h.Reviewer.Review(context.WithoutCancel(ctx), v.ID)
 	}
 	return c.JSON(http.StatusCreated, v)
+}
+
+// modeOf is task n's turn and the mode it runs in: the turn's, else the
+// task's before its first turn.
+func (h *Handlers) modeOf(ctx context.Context, n int64) (int64, string, error) {
+	turn, mode, err := TurnOf(ctx, h.DB, n)
+	if err != nil {
+		return 0, "", err
+	}
+	if mode == "" {
+		if err := h.DB.QueryRowContext(ctx, `SELECT mode FROM outpost_tasks WHERE number = ?`, n).Scan(&mode); err != nil {
+			return 0, "", err
+		}
+	}
+	return turn, mode, nil
 }
 
 // hold stores the risky action, or answers the one it is covered by;

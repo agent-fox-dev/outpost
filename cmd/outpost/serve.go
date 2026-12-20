@@ -22,7 +22,7 @@ const enginePingTimeout = 5 * time.Second
 // the annotation auth=none so that apikit's credential resolution, which
 // every client command runs, does not run for it.
 func newServeCmd() *cobra.Command {
-	var adminEmail, teamName, engineSocket, sessionURL, taskNetwork, notifyCommand string
+	var adminEmail, teamName, engineSocket, sessionURL, taskNetwork, notifyCommand, egressAddr string
 	var taskCPUs float64
 	var taskMemoryMB, maxAwake int
 	cmd := &cobra.Command{
@@ -50,6 +50,7 @@ func newServeCmd() *cobra.Command {
 				SessionURL:    sessionURL,
 				TaskNetwork:   firstSet(taskNetwork, os.Getenv("OUTPOST_TASK_NETWORK"), "outpost"),
 				NotifyCommand: firstSet(notifyCommand, os.Getenv("OUTPOST_NOTIFY_COMMAND")),
+				EgressAddr:    firstSet(egressAddr, os.Getenv("OUTPOST_EGRESS_ADDR"), server.DefaultEgressAddr),
 			}
 			testOptions(&opts)
 			s, err := server.New(cmd.Context(), opts)
@@ -68,6 +69,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().IntVar(&maxAwake, "max-awake", 0, "how many tasks may have a running container at once (env OUTPOST_MAX_AWAKE, default 40)")
 	cmd.Flags().StringVar(&notifyCommand, "notify-command", "", "a command run with sh -c for each workspace turning red or held and each decision, the event as JSON on its standard input (env OUTPOST_NOTIFY_COMMAND)")
 	cmd.Flags().StringVar(&taskNetwork, "task-network", "", "the container network task containers join, on which the server reaches their services (env OUTPOST_TASK_NETWORK, default outpost)")
+	cmd.Flags().StringVar(&egressAddr, "egress-addr", "", "the address of the egress proxy the auto sessions' programs reach the network through (env OUTPOST_EGRESS_ADDR, default "+server.DefaultEgressAddr+")")
 	cmd.Flags().StringVar(&engineSocket, "engine-socket", "", "the container engine's socket, unix:///path or tcp://host:port (env OUTPOST_ENGINE_SOCKET, else CONTAINER_HOST, default "+engine.DefaultSocket+")")
 	return cmd
 }

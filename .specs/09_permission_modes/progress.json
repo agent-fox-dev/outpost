@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "2026-12-20T19:38:29Z",
+  "updated_at": "2026-12-20T19:49:08Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -700,7 +700,144 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/guard:TestPrePush",
+              "failed": {
+                "at": "2026-12-20T19:43:14Z",
+                "tree": "8257fa914ab9ce06a0102b05e05d0a1c79f583ee",
+                "commit": "8cb2c5df71b15044a67340a6104bcba927e13173",
+                "patch": "ff8ebb7c00063229c841f84867bfdc803184c6f7d4684cfdd22558a158c00048"
+              },
+              "passed": {
+                "at": "2026-12-20T19:49:01Z",
+                "tree": "ff1cc51044971162c85ed326a3b72db6fcdf2f06"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/prepush_test.go",
+              "red": "103434605c395ab365d5f3c424e0689c9707ec5c5e10a15e1f5ced042fb7339f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/guard:TestProxy",
+              "failed": {
+                "at": "2026-12-20T19:43:14Z",
+                "tree": "8257fa914ab9ce06a0102b05e05d0a1c79f583ee",
+                "commit": "8cb2c5df71b15044a67340a6104bcba927e13173",
+                "patch": "ff8ebb7c00063229c841f84867bfdc803184c6f7d4684cfdd22558a158c00048"
+              },
+              "passed": {
+                "at": "2026-12-20T19:49:01Z",
+                "tree": "ff1cc51044971162c85ed326a3b72db6fcdf2f06"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/proxy_test.go",
+              "red": "5b3cf9bd098529c5475a98cd7e67707f0fda5bd8a3257445db3628985f091166"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/guard:TestProxy_Credentials",
+              "failed": {
+                "at": "2026-12-20T19:43:14Z",
+                "tree": "8257fa914ab9ce06a0102b05e05d0a1c79f583ee",
+                "commit": "8cb2c5df71b15044a67340a6104bcba927e13173",
+                "patch": "ff8ebb7c00063229c841f84867bfdc803184c6f7d4684cfdd22558a158c00048"
+              },
+              "passed": {
+                "at": "2026-12-20T19:49:01Z",
+                "tree": "ff1cc51044971162c85ed326a3b72db6fcdf2f06"
+              }
+            },
+            {
+              "test": "./internal/guard:TestProxy_BindFails",
+              "failed": {
+                "at": "2026-12-20T19:43:14Z",
+                "tree": "8257fa914ab9ce06a0102b05e05d0a1c79f583ee",
+                "commit": "8cb2c5df71b15044a67340a6104bcba927e13173",
+                "patch": "ff8ebb7c00063229c841f84867bfdc803184c6f7d4684cfdd22558a158c00048"
+              },
+              "passed": {
+                "at": "2026-12-20T19:49:01Z",
+                "tree": "ff1cc51044971162c85ed326a3b72db6fcdf2f06"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/proxy_test.go",
+              "red": "5b3cf9bd098529c5475a98cd7e67707f0fda5bd8a3257445db3628985f091166"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "0bcfe9f60a67ac9a1b5134d3908c02abdda5422cfa8e683afbc12b1c0128cc55"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "18a5bbe418a533565240b98e8c78435884a55b0793df1df0111c36420aa868b2"
+        },
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "168d9c0783a5a57288f22126f8ef702e07479caa41e2d7baa5cf8e862d0f2b62"
+        },
+        {
+          "path": "internal/cli/guard.go",
+          "sha256": "03d6076845c3128e60da7f8741173e40bf7bf20c58fd53230993224a16a9d278"
+        },
+        {
+          "path": "internal/guard/prepush.go",
+          "absent": true
+        },
+        {
+          "path": "internal/guard/prepush_test.go",
+          "sha256": "103434605c395ab365d5f3c424e0689c9707ec5c5e10a15e1f5ced042fb7339f"
+        },
+        {
+          "path": "internal/guard/proxy.go",
+          "absent": true
+        },
+        {
+          "path": "internal/guard/proxy_test.go",
+          "sha256": "5b3cf9bd098529c5475a98cd7e67707f0fda5bd8a3257445db3628985f091166"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "a9bbdc5da9814bf024ab380682cb4b8e2ff3f933d8e4d63fb471320abb9eb62b"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "826728ea92289bbb3b76203462beeaf0df601696e9525a9c98717bbfc863808b"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "c412a36a06411d2d1cd259425f40e5e74cafb16abbd50acb4ecd9d00c9c61fd2"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "86a5a378b90e54b7a339f42da449f9e3c7fd8a663ccfe3911a68e52dacba547f"
+        }
+      ]
     },
     {
       "id": 6,

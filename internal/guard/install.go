@@ -3,10 +3,12 @@ package guard
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -49,6 +51,11 @@ type Installer struct {
 	Binary string
 	// RetryWindow, RetryEvery and PollWait are the guard's settings.
 	RetryWindow, RetryEvery, PollWait time.Duration
+	// DB holds the tasks' proxy secrets, and EgressPort is the egress
+	// proxy's port: with both, every session's programs are given the
+	// proxy, whatever its mode, since the mode may change between turns.
+	DB         *sql.DB
+	EgressPort func() string
 
 	mu  sync.Mutex
 	sum string
@@ -109,6 +116,21 @@ func (in *Installer) Install(ctx context.Context, s tasks.SessionStart) (agent.G
 	}
 	if _, err := run([]string{"git", "config", "core.hooksPath", HooksPath}, nil, RepoDir); err != nil {
 		return agent.Guard{}, fmt.Errorf("setting core.hooksPath: %w", err)
+	}
+	if in.DB != nil && in.EgressPort != nil {
+		secret, err := proxySecret(ctx, in.DB, s.Number)
+		if err != nil {
+			return agent.Guard{}, fmt.Errorf("reading the proxy secret: %w", err)
+		}
+		host := ""
+		if u, err := url.Parse(s.SessionURL); err == nil {
+			host = u.Hostname()
+		}
+		proxy := ProxyURL(s.Number, secret, host, in.EgressPort())
+		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			env[k] = proxy
+		}
+		env["NO_PROXY"], env["no_proxy"] = NoProxy, NoProxy
 	}
 	env["GIT_CONFIG_COUNT"] = "1"
 	env["GIT_CONFIG_KEY_0"] = "core.hooksPath"

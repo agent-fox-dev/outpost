@@ -222,6 +222,8 @@ userinfo_url = %q
 		AuditPruneEvery: cfg.auditPruneEvery,
 		Engine:          eng,
 		GuardBinary:     stubGuard(t),
+		// Each server's egress proxy takes a free loopback port.
+		EgressAddr: "127.0.0.1:0",
 	}
 	for _, fn := range cfg.options {
 		fn(&serverOpts)

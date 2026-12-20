@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -74,6 +75,8 @@ func newGuardPrePushCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			gc := newGuardClient()
+			own := "refs/heads/outpost/" + gc.task
 			var refs []map[string]string
 			branch := ""
 			for _, line := range strings.Split(strings.TrimSpace(string(lines)), "\n") {
@@ -82,18 +85,24 @@ func newGuardPrePushCmd() *cobra.Command {
 					continue
 				}
 				refs = append(refs, map[string]string{"local_ref": f[0], "local_sha": f[1], "remote_ref": f[2], "remote_sha": f[3]})
-				if branch == "" {
+				// The refusal names the first ref that is not the session's
+				// branch pushed to origin.
+				risky := args[0] != "origin" || f[2] != own || strings.Trim(f[1], "0") == ""
+				if branch == "" && risky {
 					branch = strings.TrimPrefix(f[2], "refs/heads/")
 				}
+			}
+			if branch == "" && len(refs) > 0 {
+				branch = strings.TrimPrefix(refs[0]["remote_ref"], "refs/heads/")
 			}
 			input, err := json.Marshal(map[string]any{"hook_event_name": "PrePush", "tool_name": "git-pre-push",
 				"tool_input": map[string]any{"remote": args[0], "url": args[1], "refs": refs}})
 			if err != nil {
 				return err
 			}
-			allow, reason := newGuardClient().decide(input)
+			allow, reason := gc.decide(input)
 			if allow {
-				return nil
+				return gc.previousPrePush(cmd, args, lines)
 			}
 			msg := fmt.Sprintf("outpost: push to %s refused", branch)
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s\noutpost: %s\n", msg, reason)
@@ -104,7 +113,7 @@ func newGuardPrePushCmd() *cobra.Command {
 
 // guardClient asks a task's guard routes.
 type guardClient struct {
-	home, url, task                   string
+	home, url, task, prevHooks        string
 	retryWindow, retryEvery, pollWait time.Duration
 	http                              *http.Client
 }
@@ -134,9 +143,40 @@ func newGuardClient() *guardClient {
 		retryWindow: duration("OUTPOST_GUARD_RETRY_WINDOW", guardRetryWindow),
 		retryEvery:  duration("OUTPOST_GUARD_RETRY_EVERY", guardRetryEvery),
 		pollWait:    duration("OUTPOST_GUARD_POLL_WAIT", guardPollWait),
-		http:        &http.Client{Timeout: guardClientTimeout},
+		prevHooks:   get("OUTPOST_PREV_HOOKS"),
+		// The session's proxy variables are for its programs: the guard
+		// reaches the server directly, with or without the proxy.
+		http: &http.Client{Timeout: guardClientTimeout, Transport: &http.Transport{Proxy: nil}},
 	}
 }
+
+// previousPrePush runs the repository's previous pre-push hook, when it
+// has an executable one, with git's arguments and the ref lines on its
+// standard input; the guard's exit status is the hook's.
+func (c *guardClient) previousPrePush(cmd *cobra.Command, args []string, lines []byte) error {
+	if c.prevHooks == "" {
+		return nil
+	}
+	hook := filepath.Join(c.prevHooks, "pre-push")
+	if st, err := os.Stat(hook); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return nil
+	}
+	run := exec.CommandContext(cmd.Context(), hook, args...)
+	run.Stdin = bytes.NewReader(lines)
+	run.Stdout, run.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
+	err := run.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return &ExitError{Code: exit.ExitCode()}
+	}
+	return err
+}
+
+// ExitError ends the command with the exit code and prints nothing: the
+// command it ran printed what there was to say.
+type ExitError struct{ Code int }
+
+func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code) }
 
 // readEnvFile reads the KEY=VALUE lines of a file; none for a file that
 // cannot be read.
