@@ -29,6 +29,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/server"
+	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 )
@@ -65,6 +66,9 @@ type Server struct {
 	mu       sync.Mutex
 	adminKey string
 	adminID  string
+
+	stopOnce sync.Once
+	stop     func()
 }
 
 type config struct {
@@ -76,6 +80,7 @@ type config struct {
 	auditPruneEvery time.Duration
 	engineSet       bool
 	engine          engine.Engine
+	options         []func(*server.Options)
 }
 
 // Option configures New.
@@ -133,6 +138,12 @@ func WithAuditPruneEvery(d time.Duration) Option {
 // server runs on a fresh enginetest.Local.
 func WithEngine(e engine.Engine) Option {
 	return func(c *config) { c.engine, c.engineSet = e, true }
+}
+
+// WithOptions changes the server's options after the test server set its
+// own.
+func WithOptions(fn func(*server.Options)) Option {
+	return func(c *config) { c.options = append(c.options, fn) }
 }
 
 // WithRecorder records every request and its answer in Server.Recorder.
@@ -194,14 +205,18 @@ userinfo_url = %q
 		eng = local
 	}
 	var stdout bytes.Buffer
-	srv, err := startOn(configDir, dataDir, server.Options{
+	serverOpts := server.Options{
 		AdminEmail:      AdminEmail,
 		TeamName:        TeamName,
 		Stdout:          &stdout,
 		Pre:             pre,
 		AuditPruneEvery: cfg.auditPruneEvery,
 		Engine:          eng,
-	})
+	}
+	for _, fn := range cfg.options {
+		fn(&serverOpts)
+	}
+	srv, err := startOn(configDir, dataDir, serverOpts)
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
@@ -226,14 +241,21 @@ userinfo_url = %q
 		time.Sleep(5 * time.Millisecond)
 	}
 	s.URL = "http://" + srv.Addr()
-	t.Cleanup(func() {
+	s.stop = func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 		<-done
-	})
+	}
+	t.Cleanup(s.Shutdown)
 	return s
 }
+
+// Shutdown shuts the server down and waits until it has stopped and closed
+// its database, as the end of the test does; a test that builds another
+// server on the same directories (WithDirs) calls it first. Only the first
+// call does anything.
+func (s *Server) Shutdown() { s.stopOnce.Do(s.stop) }
 
 // startOn builds a server with server.New while the XDG variables name the
 // configuration and data directories, and puts the variables back after.
@@ -293,8 +315,15 @@ func (s *Server) LocalEngine() *enginetest.Local {
 	return local
 }
 
+// Tasks is the server's runner of task sessions.
+func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+
 // AuditPruneEvery is how often the server removes old audit entries.
 func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
+
+// SweepEvery is how often the server deletes the volumes of tasks archived
+// long ago.
+func (s *Server) SweepEvery() time.Duration { return s.srv.SweepEvery() }
 
 // DB is the database the server opened.
 func (s *Server) DB() *apikit.DB { return s.srv.DB() }

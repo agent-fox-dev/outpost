@@ -1,0 +1,718 @@
+diff --git a/internal/server/server.go b/internal/server/server.go
+index fa514c1..74f158b 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -348,3 +348,7 @@ func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
+ // Tasks is the runner of the tasks' sessions: tests start a task's
+ // session through it, as a task's retry and wake do.
+ func (s *Server) Tasks() *tasks.Runner { return s.runner }
++
++// SweepEvery is how often the running server deletes the volumes of tasks
++// archived long ago.
++func (s *Server) SweepEvery() time.Duration { return 0 }
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 106acd1..cfbb60f 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -311,6 +311,10 @@ func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+ // AuditPruneEvery is how often the server removes old audit entries.
+ func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
+ 
++// SweepEvery is how often the server deletes the volumes of tasks archived
++// long ago.
++func (s *Server) SweepEvery() time.Duration { return s.srv.SweepEvery() }
++
+ // DB is the database the server opened.
+ func (s *Server) DB() *apikit.DB { return s.srv.DB() }
+ 
+diff --git a/internal/tasks/archive.go b/internal/tasks/archive.go
+new file mode 100644
+index 0000000..73bf6d1
+--- /dev/null
++++ b/internal/tasks/archive.go
+@@ -0,0 +1,15 @@
++package tasks
++
++import (
++	"context"
++	"database/sql"
++	"errors"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/engine"
++)
++
++// SweepVolumes deletes the volumes of the tasks archived long ago.
++func SweepVolumes(ctx context.Context, db *sql.DB, eng engine.Engine, now time.Time) error {
++	return errors.New("not implemented")
++}
+diff --git a/internal/tasks/archive_test.go b/internal/tasks/archive_test.go
+new file mode 100644
+index 0000000..dc698d4
+--- /dev/null
++++ b/internal/tasks/archive_test.go
+@@ -0,0 +1,173 @@
++package tasks_test
++
++import (
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
++)
++
++const day = 24 * time.Hour
++
++func TestArchive_StopsAndKeepsTheVolume(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	n := f.create(t, f.memberKey, taskBody("web", "sleep 30", nil)).Number
++	f.waitState(t, n, "working")
++	m := f.sendMessage(t, n, "later", "queue")
++
++	v := f.archived(t, n)
++	if v.State != "archived" || v.ArchivedAt == nil {
++		t.Fatalf("the archive answered state %q, archived_at %v; want archived with its time", v.State, v.ArchivedAt)
++	}
++	if _, err := time.Parse(time.RFC3339, *v.ArchivedAt); err != nil {
++		t.Fatalf("archived_at %q: %v", *v.ArchivedAt, err)
++	}
++	cs := f.containersOf(n)
++	if len(cs) != 1 || !cs[0].Removed {
++		t.Fatalf("the task's containers %+v, want its one container removed", cs)
++	}
++	eventually(t, "the agent still runs", func() bool { return f.eng.Running() == 0 })
++	if f.eng.VolumeDir(containerName(n)) == "" {
++		t.Fatal("the archive deleted the task's volume")
++	}
++	var state string
++	if err := f.s.DB().SqlDB.QueryRow(`SELECT state FROM outpost_messages WHERE id = ?`, m.ID).Scan(&state); err != nil {
++		t.Fatal(err)
++	}
++	if state != "cancelled" {
++		t.Fatalf("the queued message is %s, want cancelled", state)
++	}
++
++	for _, tc := range []struct {
++		name string
++		r    *servertest.Response
++	}{
++		{"a second archive", f.archive(t, n)},
++		{"a message", f.send(t, n, map[string]any{"text": "x"})},
++	} {
++		if tc.r.Status != http.StatusConflict || tc.r.ErrorMessage() != "task is archived" {
++			t.Errorf("%s: status %d %q, want 409 %q", tc.name, tc.r.Status, tc.r.ErrorMessage(), "task is archived")
++		}
++	}
++	if c := f.countMessages(t, n); c != 1 {
++		t.Fatalf("%d messages stored, want only the cancelled one", c)
++	}
++	if got := f.get(t, f.memberKey, n); got.State != "archived" {
++		t.Fatalf("GET answers state %q, want archived", got.State)
++	}
++	f.transcript(t, f.memberKey, n)
++}
++
++func TestArchive_VolumeKeptThirtyDays(t *testing.T) {
++	t.Parallel()
++
++	t.Run("the sweep", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		f.gitWorkspace(t, "web", nil)
++		now := time.Now()
++		ages := []struct {
++			name    string
++			age     time.Duration
++			deleted bool
++		}{
++			{"A", 31 * day, true},
++			{"B", 30*day + time.Minute, true},
++			{"C", 30*day - time.Minute, false},
++			{"D", 29 * day, false},
++		}
++		numbers := map[string]int64{}
++		for _, a := range ages {
++			n := f.create(t, f.memberKey, taskBody("web", "hi", map[string]any{"title": a.name})).Number
++			f.waitState(t, n, "idle")
++			f.archived(t, n)
++			f.setArchivedAt(t, n, now.Add(-a.age))
++			numbers[a.name] = n
++		}
++
++		if err := tasks.SweepVolumes(bg(), f.s.DB().SqlDB, f.eng, now); err != nil {
++			t.Fatalf("SweepVolumes: %v", err)
++		}
++		for _, a := range ages {
++			n := numbers[a.name]
++			gone := f.eng.VolumeDir(containerName(n)) == ""
++			v := f.get(t, f.memberKey, n)
++			if gone != a.deleted || (v.FilesDeletedAt != nil) != a.deleted {
++				t.Errorf("task %s archived %v ago: volume deleted %v, files_deleted_at %v; want deleted %v",
++					a.name, a.age, gone, v.FilesDeletedAt, a.deleted)
++			}
++		}
++		if len(f.transcript(t, f.memberKey, numbers["A"])) == 0 {
++			t.Fatal("A's transcript is empty after the sweep")
++		}
++
++		if tasks.SweepEvery != 24*time.Hour {
++			t.Fatalf("tasks.SweepEvery is %v, want 24h", tasks.SweepEvery)
++		}
++		if got := f.s.SweepEvery(); got != tasks.SweepEvery {
++			t.Fatalf("the server sweeps every %v, want %v", got, tasks.SweepEvery)
++		}
++	})
++
++	t.Run("while the server runs", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t, servertest.WithOptions(func(o *server.Options) { o.SweepEvery = 50 * time.Millisecond }))
++		if got := f.s.SweepEvery(); got != 50*time.Millisecond {
++			t.Fatalf("the server sweeps every %v, want 50ms", got)
++		}
++		f.gitWorkspace(t, "web", nil)
++		n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++		f.waitState(t, n, "idle")
++		f.archived(t, n)
++		if f.eng.VolumeDir(containerName(n)) == "" {
++			t.Fatal("the archive deleted the volume")
++		}
++		f.setArchivedAt(t, n, time.Now().Add(-31*day))
++		deadline := time.Now().Add(time.Second)
++		for f.eng.VolumeDir(containerName(n)) != "" {
++			if time.Now().After(deadline) {
++				t.Fatal("the running server kept the volume of a task archived 31 days ago for a second")
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		eventually(t, "files_deleted_at is not set", func() bool { return f.get(t, f.memberKey, n).FilesDeletedAt != nil })
++	})
++
++	t.Run("at start", func(t *testing.T) {
++		t.Parallel()
++		local := enginetest.New()
++		t.Cleanup(func() { _ = local.Close() })
++		local.PathDirs(agenttest.Install(t))
++		configDir, dataDir := t.TempDir(), t.TempDir()
++		var n int64
++		t.Run("an earlier start", func(t *testing.T) {
++			f := newFixtureOn(t, local, servertest.WithDirs(configDir, dataDir))
++			f.gitWorkspace(t, "web", nil)
++			n = f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++			f.waitState(t, n, "idle")
++			f.archived(t, n)
++			f.setArchivedAt(t, n, time.Now().Add(-31*day))
++		})
++		if local.VolumeDir(containerName(n)) == "" {
++			t.Fatal("the volume is gone before the second start")
++		}
++		s := servertest.New(t, servertest.WithDirs(configDir, dataDir), servertest.WithEngine(local))
++		if local.VolumeDir(containerName(n)) != "" {
++			t.Fatal("the start kept the volume of a task archived 31 days ago")
++		}
++		var deleted *string
++		if err := s.DB().SqlDB.QueryRow(`SELECT files_deleted_at FROM outpost_tasks WHERE number = ?`, n).Scan(&deleted); err != nil {
++			t.Fatal(err)
++		}
++		if deleted == nil {
++			t.Fatalf("task %d shows no files_deleted_at after the start", n)
++		}
++	})
++}
+diff --git a/internal/tasks/helpers_test.go b/internal/tasks/helpers_test.go
+index 089b02b..56b8476 100644
+--- a/internal/tasks/helpers_test.go
++++ b/internal/tasks/helpers_test.go
+@@ -1,6 +1,7 @@
+ package tasks_test
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"encoding/json"
+ 	"flag"
+@@ -12,12 +13,14 @@ import (
+ 	"slices"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+ 
+ 	"github.com/google/uuid"
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/audit"
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
+@@ -54,12 +57,7 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
+ 	local := enginetest.New()
+ 	t.Cleanup(func() { _ = local.Close() })
+ 	local.PathDirs(agenttest.Install(t))
+-	f := &fixture{eng: local}
+-	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local)}, opts...)...)
+-	f.adminID, f.adminKey = f.s.AdminKey(t)
+-	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
+-	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
+-	return f
++	return newFixtureOn(t, local, opts...)
+ }
+ 
+ // gitWorkspace registers the workspace name over a new repository served
+@@ -607,3 +605,162 @@ func userEvent(t *testing.T, events []event, text string) event {
+ 	t.Fatalf("no user event holds %q", text)
+ 	return event{}
+ }
++
++// newFixtureOn starts the server on the local engine eng, which must have
++// the fake agent on its PATH, with the options; the engine may outlive the
++// server.
++func newFixtureOn(t *testing.T, eng *enginetest.Local, opts ...servertest.Option) *fixture {
++	t.Helper()
++	f := &fixture{eng: eng}
++	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(eng)}, opts...)...)
++	f.adminID, f.adminKey = f.s.AdminKey(t)
++	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
++	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
++	return f
++}
++
++// taskPath is the path of task n, followed by the parts given.
++func taskPath(n int64, parts ...string) string {
++	p := fmt.Sprintf("/api/v1/tasks/%d", n)
++	for _, s := range parts {
++		p += "/" + s
++	}
++	return p
++}
++
++// retry posts a retry of task n with the member's key.
++func (f *fixture) retry(t *testing.T, n int64) *servertest.Response {
++	t.Helper()
++	return f.s.Do(t, http.MethodPost, taskPath(n, "retry"), f.memberKey, nil)
++}
++
++// archive posts the archive of task n with the member's key.
++func (f *fixture) archive(t *testing.T, n int64) *servertest.Response {
++	t.Helper()
++	return f.s.Do(t, http.MethodPost, taskPath(n, "archive"), f.memberKey, nil)
++}
++
++// archived archives task n, failing the test on anything but 200, and
++// answers the task.
++func (f *fixture) archived(t *testing.T, n int64) view {
++	t.Helper()
++	r := f.archive(t, n)
++	if r.Status != http.StatusOK {
++		t.Fatalf("archiving task %d: status %d: %s", n, r.Status, r.Body)
++	}
++	var v view
++	r.JSON(t, &v)
++	return v
++}
++
++// setArchivedAt stores at as the time task n was archived.
++func (f *fixture) setArchivedAt(t *testing.T, n int64, at time.Time) {
++	t.Helper()
++	if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_tasks SET archived_at = ? WHERE number = ?`,
++		at.UTC().Format(audit.TimeLayout), n); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// createAll sends the create bodies from workers goroutines at once and
++// answers each one's status and task, in the order of the bodies.
++func (f *fixture) createAll(t *testing.T, workers int, bodies []map[string]any) ([]int, []view) {
++	t.Helper()
++	statuses, views := make([]int, len(bodies)), make([]view, len(bodies))
++	errs := make([]error, len(bodies))
++	next := make(chan int)
++	var wg sync.WaitGroup
++	for range workers {
++		wg.Go(func() {
++			for i := range next {
++				statuses[i], errs[i] = postJSON(f.s.URL+"/api/v1/tasks", f.memberKey, bodies[i], &views[i])
++			}
++		})
++	}
++	for i := range bodies {
++		next <- i
++	}
++	close(next)
++	wg.Wait()
++	for i, err := range errs {
++		if err != nil {
++			t.Fatalf("creating task %d of %d: %v", i+1, len(bodies), err)
++		}
++	}
++	return statuses, views
++}
++
++// postJSON posts body as JSON to url with the credential and decodes the
++// answer into v; it answers the status.
++func postJSON(url, credential string, body, v any) (int, error) {
++	data, err := json.Marshal(body)
++	if err != nil {
++		return 0, err
++	}
++	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
++	if err != nil {
++		return 0, err
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Authorization", "Bearer "+credential)
++	resp, err := http.DefaultClient.Do(req)
++	if err != nil {
++		return 0, err
++	}
++	defer resp.Body.Close()
++	return resp.StatusCode, json.NewDecoder(resp.Body).Decode(v)
++}
++
++// noContainerLeft fails the test unless every container of task n was
++// removed and none of the engine's execs still runs.
++func (f *fixture) noContainerLeft(t *testing.T, n int64) {
++	t.Helper()
++	for _, c := range f.containersOf(n) {
++		if !c.Removed {
++			t.Fatalf("task %d's container %s was not removed", n, c.ID)
++		}
++	}
++	eventually(t, fmt.Sprintf("the engine still runs %d execs", f.eng.Running()), func() bool { return f.eng.Running() == 0 })
++}
++
++// gitShim is a git on the engine's PATH, before the host's, that runs the
++// host's git unless told to fail one of its commands.
++type gitShim struct{ dir string }
++
++// shimGit puts a gitShim on the engine's PATH.
++func (f *fixture) shimGit(t *testing.T) *gitShim {
++	t.Helper()
++	real, err := exec.LookPath("git")
++	if err != nil {
++		t.Fatal(err)
++	}
++	dir := t.TempDir()
++	script := "#!/bin/sh\n" +
++		"if [ -e '" + dir + "/fail-'\"$1\" ]; then\n" +
++		"  echo \"fatal: $1 told to fail\" >&2\n" +
++		"  echo \"fatal: exiting with 128\" >&2\n" +
++		"  exit 128\n" +
++		"fi\n" +
++		"exec '" + real + "' \"$@\"\n"
++	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	f.eng.PathDirs(dir)
++	return &gitShim{dir: dir}
++}
++
++// fail makes git's command (clone, checkout) exit 128, or, with false, run
++// again.
++func (g *gitShim) fail(t *testing.T, command string, on bool) {
++	t.Helper()
++	path := filepath.Join(g.dir, "fail-"+command)
++	if !on {
++		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
++			t.Fatal(err)
++		}
++		return
++	}
++	if err := os.WriteFile(path, nil, 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
+diff --git a/internal/tasks/limits_test.go b/internal/tasks/limits_test.go
+new file mode 100644
+index 0000000..266975f
+--- /dev/null
++++ b/internal/tasks/limits_test.go
+@@ -0,0 +1,281 @@
++package tasks_test
++
++import (
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++)
++
++// wantFailed waits until task n has failed and fails the test unless its
++// failure is what match accepts, the transcript ends with a notice
++// holding the failure, and nothing of the task runs any more. It answers
++// the failure.
++func (f *fixture) wantFailed(t *testing.T, n int64, what string, match func(string) bool) string {
++	t.Helper()
++	f.waitState(t, n, "failed")
++	v := f.get(t, f.memberKey, n)
++	if v.Failure == nil || !match(*v.Failure) {
++		t.Fatalf("task %d's failure %v, want %s", n, v.Failure, what)
++	}
++	events := f.transcript(t, f.memberKey, n)
++	if last := events[len(events)-1]; last.Kind != "notice" || last.Data["text"] != *v.Failure {
++		t.Fatalf("task %d's transcript ends with %s %v, want a notice holding %q", n, last.Kind, last.Data, *v.Failure)
++	}
++	f.noContainerLeft(t, n)
++	return *v.Failure
++}
++
++// retried retries task n, failing the test on anything but 202.
++func (f *fixture) retried(t *testing.T, n int64) {
++	t.Helper()
++	if r := f.retry(t, n); r.Status != http.StatusAccepted {
++		t.Fatalf("retrying task %d: status %d: %s", n, r.Status, r.Body)
++	}
++}
++
++func TestStart_EngineFailure(t *testing.T) {
++	t.Parallel()
++
++	engineCases := []struct {
++		name string
++		fail func(*enginetest.Local)
++		msg  string
++	}{
++		{"the image cannot be pulled", func(l *enginetest.Local) { l.FailPull("manifest unknown") }, "manifest unknown"},
++		{"the container cannot start", func(l *enginetest.Local) { l.FailStart("no space left") }, "no space left"},
++	}
++	for _, tc := range engineCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			f := newFixture(t)
++			f.gitWorkspace(t, "web", scripts(appendTo("setup.log", "ran"), ""))
++			tc.fail(f.eng)
++			n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++			f.wantFailed(t, n, "the engine's message "+tc.msg, func(s string) bool { return s == tc.msg })
++			if cs := f.containersOf(n); len(cs) != 0 {
++				t.Fatalf("the engine holds %d containers of task %d, want none", len(cs), n)
++			}
++
++			f.eng.Clear()
++			f.retried(t, n)
++			f.waitState(t, n, "idle")
++			if v := f.get(t, f.memberKey, n); v.Failure != nil {
++				t.Fatalf("the retried task still shows the failure %q", *v.Failure)
++			}
++			if !hasAgentText(f.transcript(t, f.memberKey, n), "echo: hi") {
++				t.Fatal("the retried task has not the agent's answer to its prompt")
++			}
++			if runs := f.scriptExecs(n, setupPath); len(runs) != 1 {
++				t.Fatalf("setup ran %d times, want once", len(runs))
++			}
++			if got := lines(f.volumeFile(t, n, "home/setup.log")); !slices.Equal(got, []string{"ran"}) {
++				t.Fatalf("setup.log %q, want one run", got)
++			}
++
++			r := f.retry(t, n)
++			if r.Status != http.StatusConflict || r.ErrorMessage() != "task is not failed" {
++				t.Fatalf("retrying an idle task: status %d %q, want 409 %q", r.Status, r.ErrorMessage(), "task is not failed")
++			}
++		})
++	}
++
++	t.Run("the clone or checkout fails", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		shim := f.shimGit(t)
++		repo := f.gitWorkspace(t, "web", nil)
++		repo.Commit(t, "outpost/1", map[string]string{"one.txt": "1"}, "Add one")
++
++		// Task 1 starts from the branch it would create.
++		one := f.create(t, f.memberKey, taskBody("web", "hi", map[string]any{"base_branch": "outpost/1"})).Number
++		if one != 1 {
++			t.Fatalf("the first task is numbered %d, want 1", one)
++		}
++		f.wantFailed(t, one, `"checkout: exit code 128" and git's last lines`, func(s string) bool {
++			return strings.HasPrefix(s, "checkout: exit code 128\n") && strings.Contains(s, "already exists")
++		})
++
++		shim.fail(t, "clone", true)
++		two := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++		f.wantFailed(t, two, `"clone: exit code 128" and git's last lines`, func(s string) bool {
++			return s == "clone: exit code 128\nfatal: clone told to fail\nfatal: exiting with 128"
++		})
++		shim.fail(t, "clone", false)
++
++		// A checkout that fails leaves the clone behind it; the retry
++		// clones again into a clean directory.
++		shim.fail(t, "checkout", true)
++		f.retried(t, two)
++		f.wantFailed(t, two, `"checkout: exit code 128"`, func(s string) bool {
++			return strings.HasPrefix(s, "checkout: exit code 128\n")
++		})
++		stray := filepath.Join(f.eng.VolumeDir(containerName(two)), "repo.tmp", "stray.txt")
++		if err := os.WriteFile(stray, []byte("left behind"), 0o644); err != nil {
++			t.Fatalf("the failed checkout left no clone: %v", err)
++		}
++		shim.fail(t, "checkout", false)
++		f.retried(t, two)
++		f.waitState(t, two, "idle")
++		if branch := f.git(t, two, "branch", "--show-current"); branch != "outpost/2" {
++			t.Fatalf("task 2 is on %q, want outpost/2", branch)
++		}
++		if f.volumeFile(t, two, "repo/stray.txt") != "" {
++			t.Fatal("the retried clone kept a file of the failed one")
++		}
++		if n := len(f.cloneExecs(two)); n != 3 {
++			t.Fatalf("task 2 was cloned %d times, want 3", n)
++		}
++	})
++
++	t.Run("the fork fails", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		shim := f.shimGit(t)
++		p := fakeparley.New(t)
++		f.parleyWorkspace(t, p, "web", nil)
++
++		p.SetError(fakeparley.RouteForks, http.StatusInternalServerError, "the forge is down")
++		n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++		f.wantFailed(t, n, `the prefix "fork: "`, func(s string) bool { return strings.HasPrefix(s, "fork: ") })
++		p.SetError(fakeparley.RouteForks, 0, "")
++
++		// The fork is made, then the checkout fails; the next retry
++		// takes the same fork.
++		shim.fail(t, "checkout", true)
++		f.retried(t, n)
++		f.wantFailed(t, n, `"checkout: exit code 128"`, func(s string) bool {
++			return strings.HasPrefix(s, "checkout: exit code 128\n")
++		})
++		shim.fail(t, "checkout", false)
++		f.retried(t, n)
++		f.waitState(t, n, "idle")
++		var made int
++		for _, r := range p.RequestsTo(fakeparley.RouteForks) {
++			if r.Status == http.StatusCreated {
++				made++
++			}
++		}
++		if made != 1 {
++			t.Fatalf("the hub made %d forks, want one", made)
++		}
++		if branch := f.git(t, n, "branch", "--show-current"); branch != "outpost/1" {
++			t.Fatalf("the task is on %q, want outpost/1", branch)
++		}
++	})
++
++	t.Run("the agent exits without a result", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		f.gitWorkspace(t, "web", nil)
++		n := f.create(t, f.memberKey, taskBody("web", "exit 3", nil)).Number
++		f.waitState(t, n, "idle")
++		notices := ofKind(f.transcript(t, f.memberKey, n), "notice")
++		want := "the agent exited without a result: exit code 3\nfakeagent: told to exit\nfakeagent: exiting with 3"
++		if len(notices) != 1 || notices[0].Data["text"] != want {
++			t.Fatalf("notices %v, want one holding %q", notices, want)
++		}
++
++		f.sendMessage(t, n, "again", "")
++		f.waitState(t, n, "idle")
++		eventually(t, "the agent answered the next message", func() bool {
++			return hasAgentText(f.transcript(t, f.memberKey, n), "echo: again")
++		})
++		runs := f.agentExecs(n)
++		if len(runs) != 2 || !slices.Contains(runs[1].Cmd, "--resume") {
++			t.Fatalf("the agent ran %d times, want twice, the second resuming: %v", len(runs), runs)
++		}
++	})
++}
++
++func TestAwakeLimit_QueuesInOrder(t *testing.T) {
++	t.Parallel()
++
++	t.Run("a limit of 2", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t, servertest.WithOptions(func(o *server.Options) { o.MaxAwake = 2 }))
++		f.gitWorkspace(t, "web", nil)
++		bodies := make([]map[string]any, 4)
++		for i := range bodies {
++			bodies[i] = taskBody("web", "hi", nil)
++		}
++		statuses, views := f.createAll(t, 4, bodies)
++
++		var awake, queued []int64
++		for i, v := range views {
++			if statuses[i] != http.StatusCreated {
++				t.Fatalf("create %d: status %d", i+1, statuses[i])
++			}
++			if v.State == "queued" {
++				queued = append(queued, v.Number)
++			} else {
++				awake = append(awake, v.Number)
++			}
++		}
++		slices.Sort(awake)
++		slices.Sort(queued)
++		if !slices.Equal(awake, []int64{1, 2}) || !slices.Equal(queued, []int64{3, 4}) {
++			t.Fatalf("tasks %v answered awake and %v queued, want 1 and 2 awake, 3 and 4 queued", awake, queued)
++		}
++		for _, n := range awake {
++			f.waitState(t, n, "idle")
++			if cs := f.containersOf(n); len(cs) != 1 || !cs[0].Running {
++				t.Fatalf("task %d has containers %+v, want one running", n, cs)
++			}
++		}
++		stillQueued := func(n int64) {
++			t.Helper()
++			if s := f.stored(t, n, "state"); s != "queued" {
++				t.Fatalf("task %d is %s, want queued", n, s)
++			}
++			if cs := f.containersOf(n); len(cs) != 0 {
++				t.Fatalf("queued task %d has containers %+v", n, cs)
++			}
++		}
++		stillQueued(3)
++		stillQueued(4)
++
++		f.archived(t, 2)
++		f.waitState(t, 3, "idle")
++		stillQueued(4)
++		f.archived(t, 1)
++		f.waitState(t, 4, "idle")
++	})
++
++	t.Run("40 by default", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		f.gitWorkspace(t, "web", nil)
++		if got := f.s.Tasks().Options().MaxAwake; got != 40 {
++			t.Fatalf("the awake limit is %d, want 40", got)
++		}
++		bodies := make([]map[string]any, 41)
++		for i := range bodies {
++			bodies[i] = taskBody("web", "hi", nil)
++		}
++		statuses, views := f.createAll(t, 8, bodies)
++		var queued []int64
++		for i, v := range views {
++			if statuses[i] != http.StatusCreated {
++				t.Fatalf("create %d: status %d", i+1, statuses[i])
++			}
++			if v.State == "queued" {
++				queued = append(queued, v.Number)
++			}
++		}
++		if !slices.Equal(queued, []int64{41}) {
++			t.Fatalf("tasks %v answered queued, want only the 41st", queued)
++		}
++		f.waitState(t, 40, "idle")
++		if s := f.stored(t, 41, "state"); s != "queued" {
++			t.Fatalf("the 41st task is %s, want queued", s)
++		}
++	})
++}

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -21,21 +23,30 @@ const enginePingTimeout = 5 * time.Second
 // every client command runs, does not run for it.
 func newServeCmd() *cobra.Command {
 	var adminEmail, teamName, engineSocket string
+	var taskCPUs float64
+	var taskMemoryMB, maxAwake int
 	cmd := &cobra.Command{
 		Use:         "serve",
 		Short:       "Start the Outpost server",
 		Annotations: map[string]string{"auth": "none"},
 		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			limits, err := taskLimits(cmd, taskCPUs, taskMemoryMB, maxAwake, os.Getenv)
+			if err != nil {
+				return &server.StartError{Err: err}
+			}
 			eng := localEngine()
 			if eng == nil {
 				eng = engine.NewPodman(engine.ResolveSocket(engineSocket, os.Getenv))
 			}
 			s, err := server.New(cmd.Context(), server.Options{
-				AdminEmail: firstSet(adminEmail, os.Getenv("OUTPOST_ADMIN_EMAIL")),
-				TeamName:   firstSet(teamName, os.Getenv("OUTPOST_TEAM_NAME"), "team"),
-				Stdout:     cmd.OutOrStdout(),
-				Engine:     eng,
+				AdminEmail:   firstSet(adminEmail, os.Getenv("OUTPOST_ADMIN_EMAIL")),
+				TeamName:     firstSet(teamName, os.Getenv("OUTPOST_TEAM_NAME"), "team"),
+				Stdout:       cmd.OutOrStdout(),
+				Engine:       eng,
+				TaskCPUs:     limits.cpus,
+				TaskMemoryMB: limits.memoryMB,
+				MaxAwake:     limits.maxAwake,
 			})
 			if err != nil {
 				return err
@@ -46,6 +57,9 @@ func newServeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&adminEmail, "admin-email", "", "bootstrap admin email, required on the first start (env OUTPOST_ADMIN_EMAIL)")
 	cmd.Flags().StringVar(&teamName, "team-name", "", "name of the team created on the first start (env OUTPOST_TEAM_NAME, default \"team\")")
+	cmd.Flags().Float64Var(&taskCPUs, "task-cpus", 0, "CPUs of each task's container (env OUTPOST_TASK_CPUS, default 2)")
+	cmd.Flags().IntVar(&taskMemoryMB, "task-memory-mb", 0, "memory of each task's container in MiB (env OUTPOST_TASK_MEMORY_MB, default 4096)")
+	cmd.Flags().IntVar(&maxAwake, "max-awake", 0, "how many tasks may have a running container at once (env OUTPOST_MAX_AWAKE, default 40)")
 	cmd.Flags().StringVar(&engineSocket, "engine-socket", "", "the container engine's socket, unix:///path or tcp://host:port (env OUTPOST_ENGINE_SOCKET, else CONTAINER_HOST, default "+engine.DefaultSocket+")")
 	return cmd
 }
@@ -78,4 +92,42 @@ func firstSet(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// limits are the task settings `outpost serve` passes to the server; zero
+// leaves the server's default.
+type limits struct {
+	cpus     float64
+	memoryMB int
+	maxAwake int
+}
+
+// taskLimits reads the task settings: each flag when given, else its
+// environment variable when set, else zero. A value that is not a number
+// is an error.
+func taskLimits(cmd *cobra.Command, cpus float64, memoryMB, maxAwake int, getenv func(string) string) (limits, error) {
+	l := limits{cpus: cpus, memoryMB: memoryMB, maxAwake: maxAwake}
+	if v := getenv("OUTPOST_TASK_CPUS"); v != "" && !cmd.Flags().Changed("task-cpus") {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return l, fmt.Errorf("OUTPOST_TASK_CPUS must be a number, not %q", v)
+		}
+		l.cpus = f
+	}
+	for _, s := range []struct {
+		flag, env string
+		dst       *int
+	}{
+		{"task-memory-mb", "OUTPOST_TASK_MEMORY_MB", &l.memoryMB},
+		{"max-awake", "OUTPOST_MAX_AWAKE", &l.maxAwake},
+	} {
+		if v := getenv(s.env); v != "" && !cmd.Flags().Changed(s.flag) {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return l, fmt.Errorf("%s must be a whole number, not %q", s.env, v)
+			}
+			*s.dst = n
+		}
+	}
+	return l, nil
 }

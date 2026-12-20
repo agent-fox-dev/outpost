@@ -100,17 +100,32 @@ func (g *git) Reachable(ctx context.Context) error {
 
 // FollowsOrigin checks that the branch exists: the host is origin.
 func (g *git) FollowsOrigin(ctx context.Context, branch string) error {
-	out, err := g.lsRemote(ctx, "refs/heads/"+branch)
+	ok, err := g.HasBranch(ctx, branch)
 	if err != nil {
 		return err
 	}
+	if !ok {
+		return fmt.Errorf("branch %s not found", branch)
+	}
+	return nil
+}
+
+// HasBranch lists the branch with git ls-remote.
+func (g *git) HasBranch(ctx context.Context, branch string) (bool, error) {
+	out, err := g.lsRemote(ctx, "refs/heads/"+branch)
+	if err != nil {
+		return false, err
+	}
 	for line := range strings.SplitSeq(out, "\n") {
 		if _, ref, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && ref == "refs/heads/"+branch {
-			return nil
+			return true, nil
 		}
 	}
-	return fmt.Errorf("branch %s not found", branch)
+	return false, nil
 }
+
+// CreateFork fails with ErrNoForks: plain Git has no forks.
+func (g *git) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
 
 // CloneURL is the repository URL.
 func (g *git) CloneURL() string { return g.spec.Repo }

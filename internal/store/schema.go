@@ -136,6 +136,78 @@ var schema = []string{
 	created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
 	UNIQUE (workspace_id, glob)
 )`,
+	// outpost_tasks holds the members' agent tasks. number is one sequence
+	// for the install, so the branch outpost/<number> never collides across
+	// workspaces. state is queued, starting, working, idle or failed;
+	// failure is the message of a failed start, NULL otherwise. prompt is
+	// the first message, sent once (prompt_sent 1). session_id is Claude
+	// Code's session id and agent_session_id Codex's thread id, '' until the
+	// agent reported one. account_id is the agent account or team key the
+	// task's sessions run on. scripts is the JSON array of the latest
+	// start's script runs {name, exit_code, output_tail}. container_id is
+	// the engine's id of the task's container, '' before the first start;
+	// fork_url is the clone URL of a Parley task fork, '' elsewhere.
+	// setup_done is 1 once .agents/setup ran on the task's volume. id is a
+	// UUID v4; times are RFC 3339 UTC with milliseconds.
+	`CREATE TABLE IF NOT EXISTS outpost_tasks (
+	id TEXT NOT NULL PRIMARY KEY,
+	number INTEGER NOT NULL UNIQUE,
+	title TEXT NOT NULL,
+	workspace_id TEXT NOT NULL REFERENCES outpost_workspaces(id),
+	base_branch TEXT NOT NULL,
+	branch TEXT NOT NULL,
+	agent TEXT NOT NULL CHECK (agent IN ('claude-code', 'codex')),
+	model TEXT NOT NULL,
+	prompt TEXT NOT NULL,
+	session_id TEXT NOT NULL DEFAULT '',
+	agent_session_id TEXT NOT NULL DEFAULT '',
+	owner_id TEXT NOT NULL,
+	account_id TEXT NOT NULL,
+	state TEXT NOT NULL,
+	failure TEXT,
+	scripts TEXT NOT NULL DEFAULT '[]',
+	container_id TEXT NOT NULL DEFAULT '',
+	fork_url TEXT NOT NULL DEFAULT '',
+	setup_done INTEGER NOT NULL DEFAULT 0,
+	prompt_sent INTEGER NOT NULL DEFAULT 0,
+	archived_at TEXT,
+	files_deleted_at TEXT,
+	created_at TEXT NOT NULL
+)`,
+	// A member lists their own tasks.
+	`CREATE INDEX IF NOT EXISTS outpost_tasks_owner ON outpost_tasks (owner_id, number)`,
+	// outpost_transcript holds every task's transcript: one row per event,
+	// numbered from 1 without gaps within its task. kind is user, agent,
+	// tool, result, script or notice; data is the JSON object of the kind's
+	// fields. author is the sending member's user id for a user event and
+	// NULL otherwise. at is RFC 3339 UTC with milliseconds.
+	`CREATE TABLE IF NOT EXISTS outpost_transcript (
+	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
+	seq INTEGER NOT NULL,
+	at TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice')),
+	author TEXT,
+	data TEXT NOT NULL,
+	PRIMARY KEY (task_id, seq)
+)`,
+	// outpost_messages holds the messages members sent to tasks. mode is
+	// queue or steer, as sent. state is queued until the message is
+	// delivered to the agent (delivered, with delivered_at), withdrawn by
+	// its sender, or cancelled with its task; queued messages are delivered
+	// oldest first, one per turn. author_id is the sender's user id. id is
+	// a UUID v4; times are RFC 3339 UTC with milliseconds.
+	`CREATE TABLE IF NOT EXISTS outpost_messages (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
+	author_id TEXT NOT NULL,
+	text TEXT NOT NULL,
+	mode TEXT NOT NULL CHECK (mode IN ('queue', 'steer')),
+	state TEXT NOT NULL CHECK (state IN ('queued', 'delivered', 'cancelled', 'withdrawn')),
+	created_at TEXT NOT NULL,
+	delivered_at TEXT
+)`,
+	// A task's queue is read oldest first.
+	`CREATE INDEX IF NOT EXISTS outpost_messages_task ON outpost_messages (task_id, state, created_at)`,
 }
 
 // columns are the columns added to tables that released databases already

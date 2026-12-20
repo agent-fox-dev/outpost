@@ -1,0 +1,529 @@
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index cfbb60f..8643f01 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -66,6 +66,9 @@ type Server struct {
+ 	mu       sync.Mutex
+ 	adminKey string
+ 	adminID  string
++
++	stopOnce sync.Once
++	stop     func()
+ }
+ 
+ type config struct {
+@@ -238,15 +241,22 @@ userinfo_url = %q
+ 		time.Sleep(5 * time.Millisecond)
+ 	}
+ 	s.URL = "http://" + srv.Addr()
+-	t.Cleanup(func() {
++	s.stop = func() {
+ 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+ 		defer cancel()
+ 		_ = srv.Shutdown(ctx)
+ 		<-done
+-	})
++	}
++	t.Cleanup(s.Shutdown)
+ 	return s
+ }
+ 
++// Shutdown shuts the server down and waits until it has stopped and closed
++// its database, as the end of the test does; a test that builds another
++// server on the same directories (WithDirs) calls it first. Only the first
++// call does anything.
++func (s *Server) Shutdown() { s.stopOnce.Do(s.stop) }
++
+ // startOn builds a server with server.New while the XDG variables name the
+ // configuration and data directories, and puts the variables back after.
+ func startOn(configDir, dataDir string, opts server.Options) (*server.Server, error) {
+diff --git a/internal/tasks/helpers_test.go b/internal/tasks/helpers_test.go
+index 56b8476..69d3e4e 100644
+--- a/internal/tasks/helpers_test.go
++++ b/internal/tasks/helpers_test.go
+@@ -764,3 +764,53 @@ func (g *gitShim) fail(t *testing.T, command string, on bool) {
+ 		t.Fatal(err)
+ 	}
+ }
++
++// restart shuts the fixture's server down and builds another on the same
++// directories and engine, with the options, as a restarted server; the
++// fixture's people keep their keys.
++func (f *fixture) restart(t *testing.T, configDir, dataDir string, opts ...servertest.Option) *fixture {
++	t.Helper()
++	f.s.Shutdown()
++	g := *f
++	g.s = servertest.New(t, append([]servertest.Option{servertest.WithDirs(configDir, dataDir), servertest.WithEngine(f.eng)}, opts...)...)
++	return &g
++}
++
++// storedEvents reads task n's transcript from the database, in order,
++// without asking the server.
++func (f *fixture) storedEvents(t *testing.T, n int64) []event {
++	t.Helper()
++	rows, err := f.s.DB().SqlDB.Query(
++		`SELECT e.seq, e.at, e.kind, e.data FROM outpost_transcript e JOIN outpost_tasks t ON t.id = e.task_id
++		  WHERE t.number = ? ORDER BY e.seq`, n)
++	if err != nil {
++		t.Fatalf("reading the transcript of task %d: %v", n, err)
++	}
++	defer rows.Close()
++	var out []event
++	for rows.Next() {
++		var e event
++		var data string
++		if err := rows.Scan(&e.Seq, &e.At, &e.Kind, &data); err != nil {
++			t.Fatal(err)
++		}
++		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
++			t.Fatalf("event %d of task %d holds %q: %v", e.Seq, n, data, err)
++		}
++		out = append(out, e)
++	}
++	if err := rows.Err(); err != nil {
++		t.Fatal(err)
++	}
++	return out
++}
++
++// lastAgentRun is the fake agent's latest run for task n.
++func (f *fixture) lastAgentRun(t *testing.T, n int64) agenttest.RecordedRun {
++	t.Helper()
++	runs := f.agentRecord(t, n).Runs
++	if len(runs) == 0 {
++		t.Fatalf("the fake agent never ran for task %d", n)
++	}
++	return runs[len(runs)-1]
++}
+diff --git a/internal/tasks/privacy_test.go b/internal/tasks/privacy_test.go
+new file mode 100644
+index 0000000..c1ec8bc
+--- /dev/null
++++ b/internal/tasks/privacy_test.go
+@@ -0,0 +1,143 @@
++package tasks_test
++
++import (
++	"fmt"
++	"net/http"
++	"testing"
++)
++
++func TestTaskRoutes_PrivateAndScoped(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	_, otherKey := f.s.MakeMember(t, "noa")
++	f.s.ConnectAccount(t, otherKey, "claude-code", "api_key", "theirs")
++	readPAT := f.s.CreatePAT(t, f.memberKey, "tasks:read")
++	drivePAT := f.s.CreatePAT(t, f.memberKey, "tasks:drive")
++
++	// A failed task, to retry; an idle one; and a working one holding a
++	// queued message, which every refused call is made against.
++	f.eng.FailStart("no room for the container")
++	failed := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++	f.waitState(t, failed, "failed")
++	f.eng.Clear()
++	idle := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++	f.waitState(t, idle, "idle")
++	busy := f.create(t, f.memberKey, taskBody("web", "sleep 30", nil)).Number
++	f.waitState(t, busy, "working")
++	queued := f.sendMessage(t, busy, "later", "queue")
++
++	type route struct {
++		method, path string
++		body         any
++		write        bool
++	}
++	routes := func(n int64, messageID string) []route {
++		return []route{
++			{http.MethodGet, taskPath(n), nil, false},
++			{http.MethodGet, taskPath(n, "transcript"), nil, false},
++			{http.MethodGet, messagesPath(n), nil, false},
++			{http.MethodPost, messagesPath(n), map[string]any{"text": "hello"}, true},
++			{http.MethodDelete, messagesPath(n, messageID), nil, true},
++			{http.MethodPost, taskPath(n, "retry"), nil, true},
++			{http.MethodPost, taskPath(n, "setup"), nil, true},
++			{http.MethodPost, taskPath(n, "archive"), nil, true},
++		}
++	}
++
++	// What a refused call could change of the task.
++	snapshot := func() string {
++		t.Helper()
++		v := f.get(t, f.memberKey, busy)
++		var archived string
++		if v.ArchivedAt != nil {
++			archived = *v.ArchivedAt
++		}
++		var msgs []string
++		rows, err := f.s.DB().SqlDB.Query(
++			`SELECT m.id, m.state FROM outpost_messages m JOIN outpost_tasks t ON t.id = m.task_id WHERE t.number = ? ORDER BY m.rowid`, busy)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer rows.Close()
++		for rows.Next() {
++			var id, state string
++			if err := rows.Scan(&id, &state); err != nil {
++				t.Fatal(err)
++			}
++			msgs = append(msgs, id+"="+state)
++		}
++		return fmt.Sprintf("state %s, failure %v, archived %q, scripts %v, messages %v, user events %d, setup runs %d, containers %d, tasks %d",
++			v.State, v.Failure, archived, v.Scripts, msgs, len(ofKind(f.storedEvents(t, busy), "user")),
++			len(f.scriptExecs(busy, setupPath)), len(f.containersOf(busy)), f.countTasks(t))
++	}
++	before := snapshot()
++
++	for _, caller := range []struct {
++		name, credential string
++		refuses          func(route) bool
++		status           int
++		message          string
++	}{
++		{"another member", otherKey, func(route) bool { return true }, http.StatusNotFound, "task not found"},
++		{"the owner's PAT with tasks:read only", readPAT, func(r route) bool { return r.write }, http.StatusForbidden, "insufficient permissions"},
++		{"the owner's PAT with tasks:drive only", drivePAT, func(r route) bool { return !r.write }, http.StatusForbidden, "insufficient permissions"},
++	} {
++		for _, r := range routes(busy, queued.ID) {
++			if !caller.refuses(r) {
++				continue
++			}
++			got := f.s.Do(t, r.method, r.path, caller.credential, r.body)
++			if got.Status != caller.status || got.ErrorMessage() != caller.message {
++				t.Errorf("%s: %s %s answered %d %q, want %d %q", caller.name, r.method, r.path, got.Status, got.ErrorMessage(), caller.status, caller.message)
++			}
++		}
++	}
++	tasks := f.countTasks(t)
++	if r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", readPAT, taskBody("web", "hi", nil)); r.Status != http.StatusForbidden || r.ErrorMessage() != "insufficient permissions" {
++		t.Errorf("POST /api/v1/tasks with tasks:read only answered %d %q, want 403 \"insufficient permissions\"", r.Status, r.ErrorMessage())
++	}
++	if got := f.countTasks(t); got != tasks {
++		t.Errorf("a refused create left %d tasks, want %d", got, tasks)
++	}
++	if after := snapshot(); after != before {
++		t.Errorf("the refused calls changed the task:\nbefore %s\nafter  %s", before, after)
++	}
++
++	r := f.s.Do(t, http.MethodGet, "/api/v1/tasks", otherKey, nil)
++	var list struct {
++		Tasks []view `json:"tasks"`
++	}
++	if r.Status == http.StatusOK {
++		r.JSON(t, &list)
++	}
++	if r.Status != http.StatusOK || list.Tasks == nil || len(list.Tasks) != 0 {
++		t.Errorf("GET /api/v1/tasks as another member answered %d %s, want 200 {tasks: []}", r.Status, r.Body)
++	}
++
++	// The owner's PAT holding a route's own scope is served: each route is
++	// called on a task it applies to.
++	for _, c := range []struct {
++		route
++		status int
++	}{
++		{route{http.MethodGet, "/api/v1/tasks", nil, false}, http.StatusOK},
++		{routes(busy, "")[0], http.StatusOK},
++		{routes(busy, "")[1], http.StatusOK},
++		{routes(busy, "")[2], http.StatusOK},
++		{routes(busy, queued.ID)[4], http.StatusNoContent},
++		{routes(idle, "")[6], http.StatusAccepted},
++		{routes(idle, "")[3], http.StatusCreated},
++		{routes(failed, "")[5], http.StatusAccepted},
++		{routes(busy, "")[7], http.StatusOK},
++		{route{http.MethodPost, "/api/v1/tasks", taskBody("web", "hi", nil), true}, http.StatusCreated},
++	} {
++		credential := readPAT
++		if c.write {
++			credential = drivePAT
++		}
++		if got := f.s.Do(t, c.method, c.path, credential, c.body); got.Status != c.status {
++			t.Errorf("the owner's PAT: %s %s answered %d %s, want %d", c.method, c.path, got.Status, got.Body, c.status)
++		}
++	}
++}
+diff --git a/internal/tasks/transcript_test.go b/internal/tasks/transcript_test.go
+index 5042708..c646e97 100644
+--- a/internal/tasks/transcript_test.go
++++ b/internal/tasks/transcript_test.go
+@@ -1,13 +1,20 @@
+ package tasks_test
+ 
+ import (
++	"bytes"
+ 	"encoding/json"
+ 	"fmt"
+ 	"net/http"
+ 	"slices"
++	"strconv"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/server"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ )
+ 
+@@ -138,3 +145,257 @@ func TestTranscript_Pages(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// answerOf is what the fake agent writes as agent events for a message
++// that starts a turn: "say k" says "say 1" to "say k", anything else is
++// echoed.
++func answerOf(text string) []string {
++	if k, ok := strings.CutPrefix(text, "say "); ok {
++		n, _ := strconv.Atoi(k)
++		out := []string{}
++		for i := 1; i <= n; i++ {
++			out = append(out, fmt.Sprintf("say %d", i))
++		}
++		return out
++	}
++	return []string{"echo: " + text}
++}
++
++func TestTranscript_OrderAndNumbering(t *testing.T) {
++	fewChecks(t, 6)
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	// Answers of 0 to 3 agent events, and turns that take a while.
++	texts := rapid.SampledFrom([]string{"say 0", "say 1", "say 2", "say 3", "sleep 0.05", "sleep 0.2"})
++	type send struct {
++		text, mode string
++		delay      time.Duration
++	}
++
++	rapid.Check(t, func(rt *rapid.T) {
++		prompt := texts.Draw(rt, "prompt")
++		sends := rapid.SliceOfN(rapid.Custom(func(rt *rapid.T) send {
++			return send{
++				text:  texts.Draw(rt, "text"),
++				mode:  rapid.SampledFrom([]string{"queue", "steer"}).Draw(rt, "mode"),
++				delay: time.Duration(rapid.IntRange(0, 100).Draw(rt, "delay ms")) * time.Millisecond,
++			}
++		}), 1, 10).Draw(rt, "messages")
++
++		n := f.create(t, f.memberKey, taskBody("web", prompt, nil)).Number
++		for _, s := range sends {
++			time.Sleep(s.delay)
++			f.sendMessage(t, n, s.text, s.mode)
++		}
++
++		// Settled: every message reached the agent, and every turn it ran
++		// has its result stored.
++		var received []agenttest.Message
++		var events []event
++		eventually(t, fmt.Sprintf("task %d did not settle", n), func() bool {
++			if f.stored(t, n, "state") != "idle" {
++				return false
++			}
++			if received = f.received(t, n); len(received) != 1+len(sends) {
++				return false
++			}
++			turns := 0
++			for _, m := range received {
++				if m.ResultWritten {
++					turns++
++				}
++			}
++			events = f.storedEvents(t, n)
++			return len(ofKind(events, "result")) == turns
++		})
++
++		for i, e := range events {
++			if e.Seq != int64(i+1) {
++				rt.Fatalf("event %d of task %d has seq %d, want %d: the seqs are not 1..%d without gaps", i, n, e.Seq, i+1, len(events))
++			}
++		}
++
++		// The user events are the messages in the order the agent read them.
++		users := ofKind(events, "user")
++		if len(users) != len(received) {
++			rt.Fatalf("task %d holds %d user events, the agent read %d messages", n, len(users), len(received))
++		}
++		for i, u := range users {
++			if u.Data["text"] != received[i].Text {
++				rt.Fatalf("user event %d holds %q, the agent's message %d was %q", i, u.Data["text"], i, received[i].Text)
++			}
++		}
++
++		// What the agent wrote, in order: each turn's answer, the messages
++		// steered into it echoed, then its result; and the output each
++		// message caused first.
++		type turn struct {
++			answer  []string
++			steered []int
++		}
++		var turns []turn
++		for i, m := range received {
++			if m.ResultWritten || len(turns) == 0 {
++				turns = append(turns, turn{answer: answerOf(m.Text), steered: []int{i}})
++				continue
++			}
++			turns[len(turns)-1].steered = append(turns[len(turns)-1].steered, i)
++		}
++		var want []string
++		causedAt := make([]int, len(received)) // the index in want of the output message i caused first
++		for _, tu := range turns {
++			causedAt[tu.steered[0]] = len(want)
++			want = append(want, tu.answer...)
++			for _, i := range tu.steered[1:] {
++				causedAt[i] = len(want)
++				want = append(want, "echo: "+received[i].Text)
++			}
++			want = append(want, "result")
++		}
++		var outputs []event
++		var got []string
++		for _, e := range events {
++			switch e.Kind {
++			case "agent":
++				outputs = append(outputs, e)
++				got = append(got, fmt.Sprint(e.Data["text"]))
++			case "result":
++				outputs = append(outputs, e)
++				got = append(got, "result")
++			}
++		}
++		if !slices.Equal(got, want) {
++			rt.Fatalf("task %d's agent events are %q, want them in the order the agent wrote them: %q", n, got, want)
++		}
++		for i, u := range users {
++			if first := outputs[causedAt[i]]; first.Seq < u.Seq {
++				rt.Fatalf("the %s event %d of the turn of %q comes before its user event %d", first.Kind, first.Seq, received[i].Text, u.Seq)
++			}
++		}
++		f.archived(t, n)
++	})
++}
++
++func TestTranscript_GrowsWithNobodyConnected(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++
++	// A client of its own, whose connection is closed once the task is
++	// created.
++	transport := &http.Transport{}
++	client := &http.Client{Transport: transport}
++	data, err := json.Marshal(taskBody("web", "sleep 2", nil))
++	if err != nil {
++		t.Fatal(err)
++	}
++	req, err := http.NewRequest(http.MethodPost, f.s.URL+"/api/v1/tasks", bytes.NewReader(data))
++	if err != nil {
++		t.Fatal(err)
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Authorization", "Bearer "+f.memberKey)
++	resp, err := client.Do(req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var v view
++	err = json.NewDecoder(resp.Body).Decode(&v)
++	resp.Body.Close()
++	if err != nil || resp.StatusCode != http.StatusCreated {
++		t.Fatalf("creating the task: status %d, %v", resp.StatusCode, err)
++	}
++	transport.CloseIdleConnections()
++
++	// No request reaches the server from here on: the transcript is read
++	// from the database.
++	time.Sleep(3 * time.Second)
++	eventually(t, "the transcript holds no answer and no result", func() bool {
++		events := f.storedEvents(t, v.Number)
++		return hasAgentText(events, "echo: sleep 2") && len(ofKind(events, "result")) == 1
++	})
++}
++
++func TestTranscript_RestartEndsTheTurn(t *testing.T) {
++	t.Parallel()
++	const restarted = "the server restarted during this turn"
++	configDir, dataDir := t.TempDir(), t.TempDir()
++	f := newFixture(t, servertest.WithDirs(configDir, dataDir),
++		servertest.WithOptions(func(o *server.Options) { o.MaxAwake = 3 }))
++	f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "cx")
++	f.gitWorkspace(t, "web", scripts("", "true\n"))
++	// The first setup of a task on slow takes 30 s; a later one does not.
++	f.gitWorkspace(t, "slow", scripts(`[ -s "$HOME/slow-once" ] || { echo x > "$HOME/slow-once"; sleep 30; }`+"\n", ""))
++
++	// Each agent's turn runs a tool for 30 s; its call, the turn's first
++	// event, gives the task its agent's session id.
++	claude := f.create(t, f.memberKey, taskBody("web", "tool sleep 30", nil)).Number
++	f.waitState(t, claude, "working")
++	codex := f.create(t, f.memberKey, taskBody("web", "tool sleep 30", map[string]any{"agent": "codex", "model": "gpt-5"})).Number
++	f.waitState(t, codex, "working")
++	eventually(t, "the agents' session ids are not stored", func() bool {
++		return f.stored(t, claude, "session_id") != "" && f.stored(t, codex, "agent_session_id") != ""
++	})
++	starting := f.create(t, f.memberKey, taskBody("slow", "hi", nil)).Number
++	eventually(t, "the slow setup did not begin", func() bool {
++		return f.eng.VolumeDir(containerName(starting)) != "" && f.volumeFile(t, starting, "home/slow-once") != ""
++	})
++	queued := f.create(t, f.memberKey, taskBody("web", "hi", nil))
++	if queued.State != "queued" {
++		t.Fatalf("the fourth task is %s, want queued behind the awake limit of 3", queued.State)
++	}
++	for n, want := range map[int64]string{claude: "working", codex: "working", starting: "starting"} {
++		if got := f.stored(t, n, "state"); got != want {
++			t.Fatalf("task %d is %s before the restart, want %s", n, got, want)
++		}
++	}
++	sessionID, threadID := f.stored(t, claude, "session_id"), f.stored(t, codex, "agent_session_id")
++
++	g := f.restart(t, configDir, dataDir, servertest.WithOptions(func(o *server.Options) { o.MaxAwake = 4 }))
++
++	for _, n := range []int64{claude, codex} {
++		eventually(t, fmt.Sprintf("task %d is not idle with the notice last", n), func() bool {
++			if g.stored(t, n, "state") != "idle" {
++				return false
++			}
++			events := g.transcript(t, g.memberKey, n)
++			last := events[len(events)-1]
++			return last.Kind == "notice" && last.Data["text"] == restarted
++		})
++		containers := g.containersOf(n)
++		if len(containers) != 2 || !containers[0].Removed || containers[1].Removed {
++			t.Fatalf("task %d's containers %+v, want the old one removed and a new one", n, containers)
++		}
++		if resume := g.scriptExecs(n, resumePath); len(resume) != 2 {
++			t.Fatalf("task %d ran resume %d times, want again after the restart", n, len(resume))
++		}
++	}
++	for _, n := range []int64{starting, queued.Number} {
++		eventually(t, fmt.Sprintf("task %d was not started after the restart", n), func() bool {
++			return g.stored(t, n, "state") == "idle" && hasAgentText(g.transcript(t, g.memberKey, n), "echo: hi")
++		})
++	}
++	if containers := g.containersOf(starting); len(containers) != 2 || !containers[0].Removed {
++		t.Fatalf("the starting task's containers %+v, want the old one removed and a new one", containers)
++	}
++	// Only the agents of the two tasks that sent their prompts after the
++	// restart run: the interrupted ones are gone with their containers.
++	eventually(t, fmt.Sprintf("the engine runs %d execs, want the 2 new agents", g.eng.Running()), func() bool {
++		return g.eng.Running() == 2
++	})
++
++	g.sendMessage(t, claude, "again", "")
++	eventually(t, "the claude task did not answer again", func() bool {
++		return hasAgentText(g.transcript(t, g.memberKey, claude), "echo: again")
++	})
++	if args := g.lastAgentRun(t, claude).Args; !slices.Contains(args, "--resume") || !slices.Contains(args, sessionID) {
++		t.Fatalf("claude ran with %q, want --resume %s", args, sessionID)
++	}
++	g.sendMessage(t, codex, "again", "")
++	eventually(t, "the codex task did not answer again", func() bool {
++		return hasAgentText(g.transcript(t, g.memberKey, codex), "echo: again")
++	})
++	if args := g.lastAgentRun(t, codex).Args; len(args) < 2 || args[1] != "resume" || !slices.Contains(args, threadID) {
++		t.Fatalf("codex ran with %q, want exec resume %s", args, threadID)
++	}
++}

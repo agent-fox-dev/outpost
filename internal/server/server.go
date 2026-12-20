@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
+	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 	"github.com/agent-fox-dev/outpost/internal/workspaces"
@@ -48,6 +50,16 @@ type Options struct {
 	// Engine is the container engine the server runs containers on; nil
 	// means engine.Unavailable, whose every call fails as unreachable.
 	Engine engine.Engine
+	// TaskCPUs and TaskMemoryMB limit each task's container; zero means 2
+	// CPUs and 4096 MiB.
+	TaskCPUs     float64
+	TaskMemoryMB int
+	// MaxAwake is how many tasks may have a running container at once;
+	// zero means 40.
+	MaxAwake int
+	// SweepEvery is how often the running server deletes the volumes of
+	// tasks archived long ago; zero means tasks.SweepEvery.
+	SweepEvery time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -69,8 +81,11 @@ type Server struct {
 	vault  *vault.Vault
 	engine engine.Engine
 
-	pruneEvery time.Duration
-	stopPruner func()
+	pruneEvery  time.Duration
+	stopPruner  func()
+	sweepEvery  time.Duration
+	stopSweeper func()
+	runner      *tasks.Runner
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -199,14 +214,43 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
 	ws.Register(api.APIGroup())
 
-	// The pruner starts last, once nothing can fail: Shutdown, or the end of
-	// Start, stops it.
+	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts)
+
+	// The pruner and the sweeper start last, once nothing can fail:
+	// Shutdown, or the end of Start, stops them.
 	pruneEvery := opts.AuditPruneEvery
 	if pruneEvery <= 0 {
 		pruneEvery = audit.PruneEvery
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
-	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop}, nil
+	stopSweeper := tasks.StartSweeper(context.Background(), db.SqlDB, eng, taskOpts.SweepEvery, time.Now)
+	return &Server{
+		api: api, db: db, teamID: teamID, vault: v, engine: eng,
+		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
+		runner: runner,
+	}, nil
+}
+
+// startTasks mounts the task endpoints, behind membership, where only a
+// task's owner reads or drives a task, and makes the runner, which runs
+// the sessions until Shutdown. The volumes of tasks archived more than 30
+// days ago go first, then the tasks a stopped server left working or
+// starting start again, a working one's turn ended with a notice, and the
+// queued ones are admitted while the awake limit allows. A volume the
+// engine cannot delete, or a task that cannot be taken up, is logged; the
+// start goes on.
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options) (*tasks.Runner, tasks.Options) {
+	taskOpts := tasks.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery}.WithDefaults()
+	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
+	taskHandlers := &tasks.Handlers{DB: db, Vault: v, OpenHub: hub.Open, Runner: runner, TeamID: teamID}
+	taskHandlers.Register(api.APIGroup())
+	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
+		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
+	}
+	if err := runner.Recover(ctx); err != nil {
+		slog.Warn("taking up the tasks of the stopped server", "error", err)
+	}
+	return runner, taskOpts
 }
 
 // requirePermission is middleware that refuses a PAT without the permission
@@ -254,12 +298,22 @@ func printAdminToken(stdout io.Writer) error {
 	return nil
 }
 
+// runnerStopTimeout bounds how long the end of Start waits for the task
+// runner's goroutines.
+const runnerStopTimeout = 10 * time.Second
+
 // Start serves until shutdown. A failure to serve is a *StartError.
 func (s *Server) Start() error {
 	defer s.db.Close()
-	// Deferred last, so it runs first: the pruner stops before the database
-	// closes.
+	// Deferred after the database's close, so they run first: the pruner,
+	// the sweeper and the task runner stop before the database closes.
 	defer s.stopPruner()
+	defer s.stopSweeper()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
+		defer cancel()
+		_ = s.runner.Shutdown(ctx)
+	}()
 	if err := s.api.Start(); err != nil {
 		return startErr(err)
 	}
@@ -269,10 +323,13 @@ func (s *Server) Start() error {
 // Addr is the address the server listens on, once Start has bound it.
 func (s *Server) Addr() string { return s.api.Addr() }
 
-// Shutdown stops the audit pruner, then the server.
+// Shutdown stops the task runner, which writes nothing after, then the
+// volume sweeper and the audit pruner, then the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	runnerErr := s.runner.Shutdown(ctx)
+	s.stopSweeper()
 	s.stopPruner()
-	return s.api.Shutdown(ctx)
+	return errors.Join(runnerErr, s.api.Shutdown(ctx))
 }
 
 // Echo is the server's Echo instance.
@@ -293,3 +350,11 @@ func (s *Server) Engine() engine.Engine { return s.engine }
 // AuditPruneEvery is how often the running server removes old audit
 // entries.
 func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
+
+// Tasks is the runner of the tasks' sessions: tests start a task's
+// session through it, as a task's retry and wake do.
+func (s *Server) Tasks() *tasks.Runner { return s.runner }
+
+// SweepEvery is how often the running server deletes the volumes of tasks
+// archived long ago.
+func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }

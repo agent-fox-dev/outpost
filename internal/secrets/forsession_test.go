@@ -175,3 +175,53 @@ func TestForSession_WorkspaceScopes(t *testing.T) {
 		}
 	})
 }
+
+func TestForSessionSources_TheValueGivenAndItsScope(t *testing.T) {
+	s := servertest.New(t)
+	db := s.DB().SqlDB
+	v := s.Vault()
+	insert := func(scope, owner, name, value string, workspaces []string) {
+		sealed, err := v.Seal([]byte(value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, _ := json.Marshal(workspaces)
+		if _, err := db.Exec(
+			`INSERT INTO outpost_secrets (id, scope, owner_id, name, sealed, updated_at, workspaces) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			uuid.NewString(), scope, owner, name, sealed, "2026-01-01T00:00:00.000Z", string(list),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("team", "", "GH_TOKEN", "team-gh", []string{})
+	insert("team", "", "NPM_TOKEN", "team-npm", []string{})
+	insert("team", "", "ELSEWHERE", "team-elsewhere", []string{"ws-2"})
+	insert("member", "m1", "GH_TOKEN", "own-gh", []string{})
+	insert("member", "m1", "OWN", "own", []string{})
+	insert("member", "m2", "THEIRS", "theirs", []string{})
+
+	got, err := secrets.ForSessionSources(context.Background(), db, v, "m1", "ws-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []secrets.SessionSecret{
+		{Name: "GH_TOKEN", Value: "own-gh", Scope: secrets.ScopeMember},
+		{Name: "NPM_TOKEN", Value: "team-npm", Scope: secrets.ScopeTeam},
+		{Name: "OWN", Value: "own", Scope: secrets.ScopeMember},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ForSessionSources = %+v, want %+v", got, want)
+	}
+	values, err := secrets.ForSession(context.Background(), db, v, "m1", "ws-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sec := range got {
+		if values[sec.Name] != sec.Value {
+			t.Errorf("ForSession gives %s %q, ForSessionSources %q", sec.Name, values[sec.Name], sec.Value)
+		}
+	}
+	if len(values) != len(got) {
+		t.Errorf("ForSession gives %d secrets, ForSessionSources %d", len(values), len(got))
+	}
+}

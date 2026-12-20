@@ -245,7 +245,16 @@ type Hub interface {
 	// Name names the hub in messages: the hub URL on Parley and GitHub,
 	// the repository URL on Git.
 	Name() string
+	// HasBranch reports whether the repository has the branch.
+	HasBranch(ctx context.Context, branch string) (bool, error)
+	// CreateFork creates the fork name of the repository, or finds the one
+	// that exists, and returns its clone URL; ErrNoForks on a hub without
+	// forks.
+	CreateFork(ctx context.Context, name string) (cloneURL string, err error)
 }
+
+// ErrNoForks is CreateFork's error on a hub that has no forks.
+var ErrNoForks = errors.New(ReasonNoForks)
 
 // Open returns the hub of spec. It makes no call to the hub.
 func Open(spec Spec) (Hub, error) {
