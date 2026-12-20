@@ -60,6 +60,9 @@ func hookInput(command string) string {
 func TestGuardCommand(t *testing.T) {
 	g := newGuardedWith(t, []servertest.Option{servertest.WithRecorder()})
 	n, tok := g.task(t, nil)
+	// The held pushes stay undecided until the test decides: their
+	// reviewer never answers.
+	g.setReviewer(t, n, "hang")
 	home := t.TempDir()
 	tokenFile := filepath.Join(home, ".outpost", "token")
 	writeToken := func(s string) {
@@ -161,7 +164,7 @@ func TestGuardCommand(t *testing.T) {
 	// The settings reach the session's guard.
 	var claude map[string]string
 	for _, e := range g.Local.Execs() {
-		if len(e.Cmd) > 0 && e.Cmd[0] == "claude" {
+		if len(e.Cmd) > 0 && e.Cmd[0] == "claude" && flag(e.Cmd, "--input-format") == "stream-json" {
 			claude = e.Env
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // schema holds Outpost's tables, created when missing. They live beside
@@ -179,14 +180,14 @@ var schema = []string{
 	`CREATE INDEX IF NOT EXISTS outpost_tasks_owner ON outpost_tasks (owner_id, number)`,
 	// outpost_transcript holds every task's transcript: one row per event,
 	// numbered from 1 without gaps within its task. kind is user, agent,
-	// tool, result, script or notice; data is the JSON object of the kind's
+	// tool, result, script, notice or guard; data is the JSON object of the kind's
 	// fields. author is the sending member's user id for a user event and
 	// NULL otherwise. at is RFC 3339 UTC with milliseconds.
 	`CREATE TABLE IF NOT EXISTS outpost_transcript (
 	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
 	seq INTEGER NOT NULL,
 	at TEXT NOT NULL,
-	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice')),
+	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice', 'guard')),
 	author TEXT,
 	data TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
@@ -268,7 +269,8 @@ var schema = []string{
 	// network or write; git_push marks a push from `git push`, which the
 	// pre-push hook consumes once allowed; call is the hook's JSON. state
 	// is held, asked (the owner was asked through request_id), allowed or
-	// refused; by is mode, rules, reviewer or the deciding member's id.
+	// refused; by is mode, rules, reviewer or the deciding member's
+	// username, and review the reviewer's reason for a refusal.
 	// created_at and decided_at are RFC 3339 UTC with milliseconds.
 	`CREATE TABLE IF NOT EXISTS outpost_guard_actions (
 	id TEXT NOT NULL PRIMARY KEY,
@@ -283,6 +285,7 @@ var schema = []string{
 	state TEXT NOT NULL CHECK (state IN ('held', 'asked', 'allowed', 'refused')),
 	by TEXT NOT NULL DEFAULT '',
 	reason TEXT NOT NULL DEFAULT '',
+	review TEXT NOT NULL DEFAULT '',
 	request_id TEXT,
 	created_at TEXT NOT NULL,
 	decided_at TEXT
@@ -457,10 +460,49 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if err := allowGuardEvents(ctx, db); err != nil {
+		return err
+	}
 	// A codex task can only run in full mode, also one stored before
 	// modes existed.
 	if _, err := db.ExecContext(ctx, `UPDATE outpost_tasks SET mode = 'full' WHERE agent = 'codex' AND mode <> 'full'`); err != nil {
 		return fmt.Errorf("setting the codex tasks' mode: %w", err)
 	}
 	return nil
+}
+
+// allowGuardEvents rebuilds a transcript table created before guard
+// events existed, whose kind check refuses them: SQLite cannot change a
+// table's check in place.
+func allowGuardEvents(ctx context.Context, db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outpost_transcript'`).Scan(&ddl); err != nil {
+		return fmt.Errorf("reading the transcript's table: %w", err)
+	}
+	if strings.Contains(ddl, "'guard'") {
+		return nil
+	}
+	var create string
+	for _, stmt := range schema {
+		if strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS outpost_transcript (") {
+			create = strings.Replace(stmt, "outpost_transcript (", "outpost_transcript_new (", 1)
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS outpost_transcript_new`,
+		create,
+		`INSERT INTO outpost_transcript_new (task_id, seq, at, kind, author, data) SELECT task_id, seq, at, kind, author, data FROM outpost_transcript`,
+		`DROP TABLE outpost_transcript`,
+		`ALTER TABLE outpost_transcript_new RENAME TO outpost_transcript`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("letting the transcript hold guard events: %w", err)
+		}
+	}
+	return tx.Commit()
 }

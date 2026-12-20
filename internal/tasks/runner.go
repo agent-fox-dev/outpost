@@ -101,8 +101,10 @@ type Runner struct {
 	services map[int64]*serviceSet
 	// turns are the messages whose turn each task's agent is taking.
 	turns map[int64]Message
-	// onSessionStart is the hook of a claude-code session's start.
+	// onSessionStart is the hook of a claude-code session's start, onEnd
+	// that of a task's or a session's end.
 	onSessionStart func(ctx context.Context, s SessionStart) (agent.Guard, error)
+	onEnd          func(ctx context.Context, n int64, reason string)
 	shutdown       sync.Once
 }
 
@@ -344,6 +346,7 @@ func (r *Runner) start(ctx context.Context, n int64) {
 	if !errors.As(err, &sf) {
 		r.log.Warn("starting a task", "task", n, "error", err)
 	}
+	r.ended(ctx, n, EndTask)
 	r.stopAgent(n)
 	r.mu.Lock()
 	if s, ok := r.sessions[n]; ok {

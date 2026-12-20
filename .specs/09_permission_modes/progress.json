@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "2026-12-20T19:15:24Z",
+  "updated_at": "2026-12-20T19:38:29Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -487,7 +487,216 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "the test's committer moved from env to repository config (identify) and event lookups gained a starting index (eventFrom); the asserted behaviour is unchanged",
+          "tests": [
+            {
+              "test": "./internal/guard:TestReview_Allows",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            },
+            {
+              "test": "./internal/guard:TestReview_Defaults",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            },
+            {
+              "test": "./internal/guard:TestReview_Parse",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/review_test.go",
+              "red": "1d8d606ad0ecedc1fdd7eb2329d7cc1e1f49d1f612cc581bf9504a3591ee801e",
+              "green": "15d0304141e8c73f824d1ebc8f5415d509ea510c6c6ad21ae15ed6874fc5d794"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "the hang case now measures the review timeout from the send instead of from the observed held event, which raced; the bound asserted is the same",
+          "tests": [
+            {
+              "test": "./internal/guard:TestReview_AsksTheOwner",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            },
+            {
+              "test": "./internal/guard:TestReview_Parse",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/review_test.go",
+              "red": "1d8d606ad0ecedc1fdd7eb2329d7cc1e1f49d1f612cc581bf9504a3591ee801e",
+              "green": "15d0304141e8c73f824d1ebc8f5415d509ea510c6c6ad21ae15ed6874fc5d794"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "the pre-push summary names HEAD, as git reports a HEAD:main push's local ref; event lookups start after the events of earlier steps",
+          "tests": [
+            {
+              "test": "./internal/guard:TestReview_OwnerDecides",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/review_test.go",
+              "red": "1d8d606ad0ecedc1fdd7eb2329d7cc1e1f49d1f612cc581bf9504a3591ee801e",
+              "green": "15d0304141e8c73f824d1ebc8f5415d509ea510c6c6ad21ae15ed6874fc5d794"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "changed_after_red": "this test is unchanged; its file review_test.go changed in the other tests' helpers (identify, eventFrom, the poll wait)",
+          "tests": [
+            {
+              "test": "./internal/guard:TestReview_Unavailable",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/review_test.go",
+              "red": "1d8d606ad0ecedc1fdd7eb2329d7cc1e1f49d1f612cc581bf9504a3591ee801e",
+              "green": "15d0304141e8c73f824d1ebc8f5415d509ea510c6c6ad21ae15ed6874fc5d794"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "changed_after_red": "the restart and sleep cases no longer poll with a token their end revokes, and the others wait for the poll to be in flight before ending the session",
+          "tests": [
+            {
+              "test": "./internal/guard:TestReview_TaskEnds",
+              "failed": {
+                "at": "2026-12-20T19:22:45Z",
+                "tree": "91102e1f4d78c57c1ca91c66b8643a8d7ab9a195",
+                "commit": "d4e4ff1b41077bc34df65b36424f9a498c67cde8",
+                "patch": "23be06b165e8e03ea495de17ba35874134cb1710f67b016c827907b2bd9dacc7"
+              },
+              "passed": {
+                "at": "2026-12-20T19:38:24Z",
+                "tree": "b3943fa0563db3b7f7dccfbf0e7acad0b62d661e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/review_test.go",
+              "red": "1d8d606ad0ecedc1fdd7eb2329d7cc1e1f49d1f612cc581bf9504a3591ee801e",
+              "green": "15d0304141e8c73f824d1ebc8f5415d509ea510c6c6ad21ae15ed6874fc5d794"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "0237b2e6ce04483783aa1c348a872efe73bc13adad84127be00d2438868c1cbb"
+        },
+        {
+          "path": "internal/guard/review.go",
+          "sha256": "f82b8d73baa1e371cb8ce2f62ea8a26b71acd61399a29d558934e1f2f1e4a5c6"
+        },
+        {
+          "path": "internal/guard/review_test.go",
+          "sha256": "1d8d606ad0ecedc1fdd7eb2329d7cc1e1f49d1f612cc581bf9504a3591ee801e"
+        },
+        {
+          "path": "internal/guard/testdata/README.md",
+          "absent": true
+        },
+        {
+          "path": "internal/guard/testdata/claude-print.json",
+          "absent": true
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "1b8bb876d12c03e6ff614e86da2c04b82f333f02c9e85aa866391f4d707abaf0"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "3498d4ae0a63d5d9bcd0c267ecac39dde5b2f747c7d75c3c5371a06bddbc0ed8"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "b8d6ab94e85c81e1f1c68710d8a3689c08f76b4a82796a28d30dcbbcfe719ca8"
+        },
+        {
+          "path": "internal/tasks/hooks.go",
+          "sha256": "102913bc85ab48708b6ef4ca3419bac22fbcfa5f1b9dc768d086d4b14d187cc2"
+        }
+      ]
     },
     {
       "id": 5,

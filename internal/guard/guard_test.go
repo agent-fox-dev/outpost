@@ -20,7 +20,12 @@ import (
 type guarded struct {
 	*servertest.Sessions
 	clock *servertest.Clock
+	// opts build the server again on its directories (restart).
+	opts []servertest.Option
 }
+
+// reviewerModel is the workspace's reviewer model.
+const reviewerModel = "claude-haiku-4-5"
 
 // SessionURL is the URL the test's sessions reach the server at.
 func (g *guarded) SessionURL() string { return g.URL }
@@ -46,9 +51,21 @@ func newGuardedWith(t *testing.T, extra []servertest.Option, opts ...func(*serve
 	// The sessions, run on the host by enginetest.Local, reach the server
 	// at its own address.
 	s.Tasks().SetSessionURL(func() string { return s.URL })
-	g := &guarded{Sessions: s, clock: clk}
-	if r := s.Do(t, http.MethodPatch, "/api/v1/workspaces/"+s.Workspace, s.Admin.Key, map[string]any{"allowed_hosts": []string{"h.example"}}); r.Status != http.StatusOK {
-		t.Fatalf("allowing h.example: status %d %s", r.Status, r.Body)
+	g := &guarded{Sessions: s, clock: clk, opts: append([]servertest.Option{servertest.WithClock(clk), servertest.WithEngine(s.Local),
+		servertest.WithOptions(func(o *server.Options) {
+			o.GuardBinary = binary
+			o.ReviewTimeout, o.GuardRetryWindow = time.Second, time.Second
+			o.GuardRetryEvery, o.GuardPollWait = 100*time.Millisecond, 200*time.Millisecond
+			o.EgressAddr = "127.0.0.1:0"
+			for _, fn := range opts {
+				fn(o)
+			}
+		})}, extra...)}
+	if r := s.Do(t, http.MethodPatch, "/api/v1/workspaces/"+s.Workspace, s.Admin.Key, map[string]any{
+		"allowed_hosts": []string{"h.example"},
+		"models":        map[string]any{"reviewer": map[string]any{"model": reviewerModel, "provider": "anthropic"}},
+	}); r.Status != http.StatusOK {
+		t.Fatalf("allowing h.example and setting the reviewer: status %d %s", r.Status, r.Body)
 	}
 	return g
 }
@@ -184,6 +201,8 @@ func TestGuard_Rejects(t *testing.T) {
 	g := newGuarded(t)
 	one, tok := g.task(t, nil)
 	two, _ := g.task(t, nil)
+	// The held push stays undecided: its reviewer never answers.
+	g.setReviewer(t, one, "hang")
 	if r := g.ask(t, one, g.A.Key, "Bash", map[string]any{"command": "ls"}); r.Status != http.StatusForbidden || r.ErrorMessage() != "only a session may ask the guard" {
 		t.Fatalf("with an API key: status %d %q", r.Status, r.ErrorMessage())
 	}

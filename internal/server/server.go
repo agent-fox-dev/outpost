@@ -164,6 +164,8 @@ type Server struct {
 	sessionURL  func() string
 	renewEvery  time.Duration
 	stopRenewer func()
+
+	reviewTimeout time.Duration
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -340,7 +342,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
-		runner: runner, notify: notifier,
+		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(),
 	}, nil
 }
 
@@ -359,7 +361,7 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 // logger is the server's logger, slog.Default() when none is set.
 // startGuard mounts the guard's routes and installs the guard in every
 // claude-code session the runner starts.
-func startGuard(api *apikit.Server, db *apikit.DB, runner *tasks.Runner, opts Options, sessionURL func() string) {
+func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) {
 	binary := opts.GuardBinary
 	if binary == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -373,8 +375,15 @@ func startGuard(api *apikit.Server, db *apikit.DB, runner *tasks.Runner, opts Op
 		PollWait:    cmp.Or(opts.GuardPollWait, 60*time.Second),
 	}
 	runner.OnSessionStart(in.Install)
-	(&guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now}).Register(api.APIGroup())
+	runner.OnEnd(func(ctx context.Context, n int64, reason string) { guard.EndTask(ctx, db.SqlDB, n, reason) })
+	guard.RegisterAnswers()
+	reviewer := &guard.Reviewer{DB: db.SqlDB, Vault: v, Engine: eng, Timeout: opts.reviewTimeout(), Logger: opts.logger()}
+	(&guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now, Reviewer: reviewer}).Register(api.APIGroup())
 }
+
+// reviewTimeout bounds the guard's reviewer: ReviewTimeout, 60 s when
+// zero.
+func (o Options) reviewTimeout() time.Duration { return cmp.Or(o.ReviewTimeout, 60*time.Second) }
 
 func (o Options) logger() *slog.Logger {
 	if o.Logger != nil {
@@ -409,12 +418,17 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers.RegisterTerminals(api.Echo())
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
-	startGuard(api, db, runner, opts, sessionURL)
+	startGuard(api, db, v, eng, runner, opts, sessionURL)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}
 	if err := runner.Recover(ctx); err != nil {
 		slog.Warn("taking up the tasks of the stopped server", "error", err)
+	}
+	// The stopped server's sessions ended with it, and so did the actions
+	// their guards held.
+	if err := guard.RecoverAtStart(ctx, db.SqlDB); err != nil {
+		slog.Warn("refusing the actions the stopped server held", "error", err)
 	}
 	runner.StartLoops()
 	return runner, taskOpts
@@ -568,6 +582,9 @@ func sessionURLOf(api *apikit.Server, flag string) func() string {
 		return sessions.URL("", os.Getenv, port)
 	}
 }
+
+// ReviewTimeout bounds the guard's reviewer.
+func (s *Server) ReviewTimeout() time.Duration { return s.reviewTimeout }
 
 // EventKeepalive is how often an idle event stream sends a comment line.
 func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }

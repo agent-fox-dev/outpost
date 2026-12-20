@@ -63,9 +63,9 @@ type Server struct {
 	// Recorder holds every exchange when the server was built WithRecorder.
 	Recorder *Recorder
 
-	t         testing.TB
-	srv       *server.Server
-	configDir string
+	t                  testing.TB
+	srv                *server.Server
+	configDir, dataDir string
 
 	mu       sync.Mutex
 	adminKey string
@@ -230,7 +230,7 @@ userinfo_url = %q
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
-	s.srv, s.configDir = srv, configDir
+	s.srv, s.configDir, s.dataDir = srv, configDir, dataDir
 	s.AdminToken = adminTokenPattern.FindString(stdout.String())
 	if s.AdminToken == "" && !bootstrapped {
 		t.Fatalf("the first start printed no admin token: %q", stdout.String())
@@ -259,6 +259,22 @@ userinfo_url = %q
 	}
 	t.Cleanup(s.Shutdown)
 	return s
+}
+
+// Restart shuts the server down and starts another on its directories with
+// the options, which must name its engine again (WithEngine) to keep its
+// containers; the new server knows the admin key the old one made.
+func (s *Server) Restart(t testing.TB, opts ...Option) *Server {
+	t.Helper()
+	s.Shutdown()
+	n := New(t, append([]Option{WithDirs(s.configDir, s.dataDir)}, opts...)...)
+	s.mu.Lock()
+	key, id := s.adminKey, s.adminID
+	s.mu.Unlock()
+	n.mu.Lock()
+	n.adminKey, n.adminID, n.AdminToken = key, id, s.AdminToken
+	n.mu.Unlock()
+	return n
 }
 
 // Shutdown shuts the server down and waits until it has stopped and closed

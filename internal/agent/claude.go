@@ -34,6 +34,12 @@ func claudeCredential(s Session) (map[string]string, error) {
 	return nil, fmt.Errorf("unknown credential kind %q", s.CredentialKind)
 }
 
+// ClaudeCredentialEnv is the environment that gives Claude Code a
+// credential of the kind.
+func ClaudeCredentialEnv(kind, credential string) (map[string]string, error) {
+	return claudeCredential(Session{CredentialKind: kind, Credential: credential})
+}
+
 // Start runs `claude -p --input-format stream-json --output-format
 // stream-json --verbose --permission-mode bypassPermissions --model <model>`
 // with --session-id <a new uuid>, or --resume <s.SessionID>, and, when

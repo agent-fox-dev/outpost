@@ -105,6 +105,8 @@ type Handlers struct {
 	SessionURL func() string
 	// Now is the time actions are stamped with; nil is time.Now.
 	Now func() time.Time
+	// Reviewer reviews each action held; nil leaves it held.
+	Reviewer *Reviewer
 }
 
 func (h *Handlers) now() time.Time {
@@ -169,18 +171,22 @@ func (h *Handlers) ask(c echo.Context) error {
 	case action.Kind == KindNone:
 		return c.JSON(http.StatusCreated, Verdict{ID: uuid.NewString(), Kind: KindNone, State: StateAllowed, By: ByRules})
 	}
-	v, err := h.hold(ctx, n, turn, call, action)
+	v, fresh, err := h.hold(ctx, n, turn, call, action)
 	if err != nil {
 		return err
+	}
+	if fresh && h.Reviewer != nil {
+		go h.Reviewer.Review(context.WithoutCancel(ctx), v.ID)
 	}
 	return c.JSON(http.StatusCreated, v)
 }
 
-// hold stores the risky action, or answers the one it is covered by.
-func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Action) (Verdict, error) {
+// hold stores the risky action, or answers the one it is covered by;
+// fresh is set for an action it stored.
+func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Action) (v Verdict, fresh bool, err error) {
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return Verdict{}, err
+		return Verdict{}, false, err
 	}
 	defer tx.Rollback()
 	if call.ToolName == PrePushTool && action.Kind == KindPush {
@@ -192,14 +198,14 @@ func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Ac
 		switch {
 		case err == nil:
 			if _, err := tx.ExecContext(ctx, `UPDATE outpost_guard_actions SET consumed = 1 WHERE id = ?`, id); err != nil {
-				return Verdict{}, err
+				return Verdict{}, false, err
 			}
 			if err := tx.Commit(); err != nil {
-				return Verdict{}, err
+				return Verdict{}, false, err
 			}
-			return Verdict{ID: id, Kind: KindPush, State: StateAllowed, By: by}, nil
+			return Verdict{ID: id, Kind: KindPush, State: StateAllowed, By: by}, false, nil
 		case !errors.Is(err, sql.ErrNoRows):
-			return Verdict{}, err
+			return Verdict{}, false, err
 		}
 	}
 	if action.Kind == KindNetwork {
@@ -209,23 +215,23 @@ func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Ac
 			ORDER BY created_at, rowid LIMIT 1`, n, action.Host).Scan(&v.ID, &v.Kind, &v.State, &v.By, &v.Reason)
 		switch {
 		case err == nil:
-			return v, nil
+			return v, false, nil
 		case !errors.Is(err, sql.ErrNoRows):
-			return Verdict{}, err
+			return Verdict{}, false, err
 		}
 	}
 	raw, err := json.Marshal(call)
 	if err != nil {
-		return Verdict{}, err
+		return Verdict{}, false, err
 	}
-	v := Verdict{ID: uuid.NewString(), Kind: action.Kind, State: StateHeld}
+	v = Verdict{ID: uuid.NewString(), Kind: action.Kind, State: StateHeld}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO outpost_guard_actions
 		(id, task_number, turn, kind, git_push, summary, host, call, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.ID, n, turn, action.Kind, action.GitPush, action.Summary, action.Host, string(raw), StateHeld,
 		h.now().UTC().Format(timeLayout)); err != nil {
-		return Verdict{}, err
+		return Verdict{}, false, err
 	}
-	return v, tx.Commit()
+	return v, true, tx.Commit()
 }
 
 // waitParam is a decimal number of seconds.

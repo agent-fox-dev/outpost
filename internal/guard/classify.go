@@ -103,6 +103,12 @@ func Classify(call Call, ctx Context) Action {
 		if outside(ctx.Repo, p) {
 			a.take(finding{kind: KindWrite, path: p})
 		}
+	case PrePushTool:
+		a.Summary = "push to origin"
+		if risky := prePushRisky(call.ToolInput, ctx.Branch); len(risky) > 0 {
+			a.Summary = strings.Join(risky, ", ")
+			a.take(finding{kind: KindPush})
+		}
 	case "WebFetch":
 		u := str("url")
 		a.Summary = "fetch " + u
@@ -641,4 +647,39 @@ func copyHost(arg string) (string, bool) {
 		return "", false
 	}
 	return remoteHost(before), true
+}
+
+// PrePushInput is the pre-push hook's call: git's remote name and URL and
+// the refs it pushes, as its standard input gives them.
+type PrePushInput struct {
+	Remote string       `json:"remote"`
+	URL    string       `json:"url"`
+	Refs   []PrePushRef `json:"refs"`
+}
+
+// PrePushRef is one ref a push updates.
+type PrePushRef struct {
+	LocalRef  string `json:"local_ref"`
+	LocalSHA  string `json:"local_sha"`
+	RemoteRef string `json:"remote_ref"`
+	RemoteSHA string `json:"remote_sha"`
+}
+
+// prePushRisky describes each ref of a pre-push call that is not the
+// session's branch pushed to origin: a ref to another remote, to another
+// branch, or deleted.
+func prePushRisky(raw json.RawMessage, branch string) []string {
+	var in PrePushInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return []string{"push to an unreadable destination"}
+	}
+	var out []string
+	for _, r := range in.Refs {
+		deleted := strings.Trim(r.LocalSHA, "0") == ""
+		if in.Remote == "origin" && r.RemoteRef == "refs/heads/"+branch && !deleted {
+			continue
+		}
+		out = append(out, "push "+r.LocalRef+" to "+r.RemoteRef+" on "+in.Remote)
+	}
+	return out
 }

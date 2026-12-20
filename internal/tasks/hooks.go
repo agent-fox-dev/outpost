@@ -120,3 +120,29 @@ func (r *Runner) guardOf(n int64) agent.Guard {
 	defer r.mu.Unlock()
 	return r.session(n).guard
 }
+
+// The reasons a task's session ends, as OnEnd's hook is given them.
+const (
+	EndTask    = "the task ended"
+	EndSession = "the session ended"
+)
+
+// OnEnd registers fn to run when one of the runner's tasks ends, archived
+// or failed (EndTask, even when its agent process ended first), and when
+// its session ends otherwise, the task asleep (EndSession); it runs before
+// the session's token is revoked. Like OnSessionStart it is the runner's.
+func (r *Runner) OnEnd(fn func(ctx context.Context, n int64, reason string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onEnd = fn
+}
+
+// ended runs the end hook for task n.
+func (r *Runner) ended(ctx context.Context, n int64, reason string) {
+	r.mu.Lock()
+	fn := r.onEnd
+	r.mu.Unlock()
+	if fn != nil {
+		fn(context.WithoutCancel(ctx), n, reason)
+	}
+}

@@ -927,7 +927,10 @@ func review(print bool, values map[string]string, positional []string) int {
 	case "garbage":
 		result = "I would rather not say."
 	case "hang":
-		select {}
+		_ = os.WriteFile(filepath.Join(home(), ".fake-reviewer.pid"), []byte(strconv.Itoa(os.Getpid())), 0o644)
+		for {
+			time.Sleep(time.Hour)
+		}
 	case "allow-after":
 		d, err := time.ParseDuration(arg)
 		if err != nil {

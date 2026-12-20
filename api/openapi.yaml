@@ -3209,7 +3209,7 @@ components:
         at: { type: string, format: date-time }
         kind:
           type: string
-          enum: [user, agent, tool, result, script, notice]
+          enum: [user, agent, tool, result, script, notice, guard]
         author:
           type: [string, "null"]
           description: The sender's user id for a user event; null for the others.
@@ -3220,7 +3220,10 @@ components:
             {text}; tool {name, input} for a call or {tool_use_id, output}
             for its result, the output cut to 65536 bytes; result
             {is_error, subtype, duration_ms}; script {name, exit_code,
-            output_tail}; notice {text}.
+            output_tail}; notice {text}; guard {id, kind, summary, state:
+            held} when the guard holds a risky action, then {id, state:
+            asked, request_id, reason} when its owner is asked, and {id,
+            state: allowed or refused, by, reason} when it is decided.
 
     SendMessageRequest:
       type: object

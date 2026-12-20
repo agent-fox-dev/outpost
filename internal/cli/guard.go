@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/txsvc/apikit"
 )
 
 // The guard's defaults, when neither its environment nor session.env sets
@@ -28,7 +29,7 @@ const (
 )
 
 func newGuardCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "guard",
 		Short: "Hold an agent's tool call until Outpost allows it (run by the agent's hook)",
 		Long: "guard reads the agent's PreToolUse hook input on standard input, asks the task's Outpost server about the " +
@@ -54,6 +55,49 @@ func newGuardCmd() *cobra.Command {
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(line))
 			return err
+		},
+	}
+	cmd.AddCommand(newGuardPrePushCmd())
+	return cmd
+}
+
+func newGuardPrePushCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "pre-push <remote> <url>",
+		Short: "Check a push with Outpost (run by git's pre-push hook)",
+		Long: "pre-push reads the refs git pushes on standard input, asks the task's Outpost server about them as one " +
+			"call, and exits 0 only when Outpost allows the push.",
+		Annotations: map[string]string{"auth": "none"},
+		Args:        cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			lines, err := io.ReadAll(cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			var refs []map[string]string
+			branch := ""
+			for _, line := range strings.Split(strings.TrimSpace(string(lines)), "\n") {
+				f := strings.Fields(line)
+				if len(f) != 4 {
+					continue
+				}
+				refs = append(refs, map[string]string{"local_ref": f[0], "local_sha": f[1], "remote_ref": f[2], "remote_sha": f[3]})
+				if branch == "" {
+					branch = strings.TrimPrefix(f[2], "refs/heads/")
+				}
+			}
+			input, err := json.Marshal(map[string]any{"hook_event_name": "PrePush", "tool_name": "git-pre-push",
+				"tool_input": map[string]any{"remote": args[0], "url": args[1], "refs": refs}})
+			if err != nil {
+				return err
+			}
+			allow, reason := newGuardClient().decide(input)
+			if allow {
+				return nil
+			}
+			msg := fmt.Sprintf("outpost: push to %s refused", branch)
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s\noutpost: %s\n", msg, reason)
+			return apikit.NewCLIError(1, msg)
 		},
 	}
 }

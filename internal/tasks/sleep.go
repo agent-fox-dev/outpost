@@ -145,6 +145,7 @@ func (r *Runner) sleep(ctx context.Context, n int64, now time.Time) (bool, error
 	if err != nil {
 		return false, err
 	}
+	r.ended(ctx, n, EndSession)
 	r.stopAgent(n)
 	if t.containerID != "" {
 		rctx, cancel := context.WithTimeout(ctx, stopTimeout)
