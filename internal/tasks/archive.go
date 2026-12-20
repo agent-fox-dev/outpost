@@ -70,6 +70,7 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 	})
 	var done chan struct{}
 	if err == nil {
+		r.revoke(ctx, n)
 		r.mu.Lock()
 		if s, ok := r.sessions[n]; ok && s.cancel != nil {
 			s.cancel()

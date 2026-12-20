@@ -5,10 +5,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +111,15 @@ func newRecorder(agent string, args []string) *recorder {
 	return r
 }
 
+// mcp records an MCP call of the run.
+func (r *recorder) mcp(call agenttest.MCPCall) {
+	r.update(func(rec *agenttest.Record) {
+		if r.index < len(rec.Runs) {
+			rec.Runs[r.index].MCP = append(rec.Runs[r.index].MCP, call)
+		}
+	})
+}
+
 func (r *recorder) message(text string, resultWritten bool) {
 	r.update(func(rec *agenttest.Record) {
 		if r.index < len(rec.Runs) {
@@ -150,8 +161,124 @@ func parse(text string) directive {
 		}
 	case "fail":
 		return directive{verb: verb}
+	case "mcp":
+		if arg != "" {
+			return directive{verb: verb, arg: arg}
+		}
 	}
 	return directive{}
+}
+
+// mcpServer is the MCP server the agent was configured with.
+type mcpServer struct {
+	url     string
+	headers func() (map[string]string, error)
+}
+
+// runHelper runs a headers helper as an executable and decodes the JSON
+// object of headers it prints.
+func runHelper(path string) (map[string]string, error) {
+	out, err := exec.Command(path).Output()
+	if err != nil {
+		return nil, fmt.Errorf("running %s: %w", path, err)
+	}
+	var h map[string]string
+	if err := json.Unmarshal(out, &h); err != nil {
+		return nil, fmt.Errorf("%s printed %q: %w", path, out, err)
+	}
+	return h, nil
+}
+
+// codexMCP reads the server outpost of $HOME/.codex/config.toml, whose
+// bearer token is in the variable it names.
+func codexMCP() mcpServer {
+	raw, err := os.ReadFile(filepath.Join(home(), ".codex", "config.toml"))
+	if err != nil {
+		return mcpServer{}
+	}
+	var url, tokenEnv string
+	in := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == "[mcp_servers.outpost]"
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !in || !ok {
+			continue
+		}
+		v, err := strconv.Unquote(strings.TrimSpace(value))
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "url":
+			url = v
+		case "bearer_token_env_var":
+			tokenEnv = v
+		}
+	}
+	return mcpServer{url: url, headers: func() (map[string]string, error) {
+		return map[string]string{"Authorization": "Bearer " + os.Getenv(tokenEnv)}, nil
+	}}
+}
+
+// callMCP runs the calls of an mcp prompt, "<tool> <JSON object>" each,
+// separated by " ; " (a later one may repeat "mcp "), against the server,
+// records each call and its answer, and answers the answers' bodies.
+func callMCP(server mcpServer, rec *recorder, arg string) string {
+	var answers []string
+	for i, part := range strings.Split(arg, " ; ") {
+		part = strings.TrimSpace(part)
+		if i > 0 {
+			part = strings.TrimPrefix(part, "mcp ")
+		}
+		tool, args, _ := strings.Cut(part, " ")
+		call := agenttest.MCPCall{Tool: tool, Arguments: json.RawMessage(strings.TrimSpace(args))}
+		if len(call.Arguments) == 0 {
+			call.Arguments = json.RawMessage("{}")
+		}
+		call.Status, call.Answer, call.Error = postTool(server, tool, call.Arguments)
+		rec.mcp(call)
+		if call.Error != "" {
+			answers = append(answers, "error: "+call.Error)
+		} else {
+			answers = append(answers, call.Answer)
+		}
+	}
+	return strings.Join(answers, "\n")
+}
+
+// postTool sends one tools/call to the server.
+func postTool(server mcpServer, tool string, args json.RawMessage) (int, string, string) {
+	if server.url == "" {
+		return 0, "", "no MCP server configured"
+	}
+	headers, err := server.headers()
+	if err != nil {
+		return 0, "", err.Error()
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": tool, "arguments": args}})
+	if err != nil {
+		return 0, "", err.Error()
+	}
+	req, err := http.NewRequest(http.MethodPost, server.url, bytes.NewReader(body))
+	if err != nil {
+		return 0, "", err.Error()
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, "", err.Error()
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, strings.TrimSpace(string(answer)), ""
 }
 
 // exitNow writes two lines to standard error and exits with code.
@@ -181,6 +308,7 @@ type claudeAgent struct {
 	model   string
 	rec     *recorder
 	tools   int
+	mcp     mcpServer
 
 	mu      sync.Mutex
 	inTurn  bool
@@ -196,7 +324,7 @@ func claude(args []string) int {
 			print = true
 		case "--verbose":
 			verbose = true
-		case "--input-format", "--output-format", "--permission-mode", "--model", "--session-id", "--resume":
+		case "--input-format", "--output-format", "--permission-mode", "--model", "--session-id", "--resume", "--mcp-config":
 			if i+1 >= len(args) {
 				return usage("%s needs a value", a)
 			}
@@ -231,6 +359,21 @@ func claude(args []string) int {
 		}
 	}
 	a := &claudeAgent{session: session, model: values["--model"], rec: newRecorder("claude", args)}
+	if raw := values["--mcp-config"]; raw != "" {
+		var cfg struct {
+			MCPServers map[string]struct {
+				Type          string `json:"type"`
+				URL           string `json:"url"`
+				HeadersHelper string `json:"headersHelper"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return usage("--mcp-config is not JSON: %v", err)
+		}
+		if o, ok := cfg.MCPServers["outpost"]; ok {
+			a.mcp = mcpServer{url: o.URL, headers: func() (map[string]string, error) { return runHelper(o.HeadersHelper) }}
+		}
+	}
 	cwd, _ := os.Getwd()
 	a.out.line(map[string]any{
 		"type": "system", "subtype": "init", "cwd": cwd, "session_id": session, "tools": []string{"Bash"},
@@ -347,6 +490,8 @@ func (a *claudeAgent) turn(text string) {
 			a.say(fmt.Sprintf("say %d", i))
 		}
 		answer = ""
+	case "mcp":
+		answer = "mcp: " + callMCP(a.mcp, a.rec, d.arg)
 	}
 	if answer != "" {
 		a.say(answer)
@@ -476,6 +621,8 @@ func codex(args []string) int {
 			message(fmt.Sprintf("say %d", i))
 		}
 		answer = ""
+	case "mcp":
+		answer = "mcp: " + callMCP(codexMCP(), rec, d.arg)
 	}
 	if answer != "" {
 		message(answer)

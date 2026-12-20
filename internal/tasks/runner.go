@@ -18,6 +18,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 	"github.com/agent-fox-dev/outpost/internal/workspaces"
@@ -81,6 +82,10 @@ type Runner struct {
 	writeMu  sync.RWMutex
 	stopping bool
 
+	// sessionURL is the URL sessions reach the server at; nil gives them
+	// no MCP server.
+	sessionURL func() string
+
 	mu       sync.Mutex
 	closed   bool
 	locks    map[int64]*sync.Mutex
@@ -129,6 +134,18 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 
 // Options are the runner's settings, defaults filled.
 func (r *Runner) Options() Options { return r.opts }
+
+// SetSessionURL gives the runner the URL sessions reach the server at,
+// asked at each agent launch: the agent's MCP server is <url>/api/v1/mcp.
+// It is set before Recover.
+func (r *Runner) SetSessionURL(url func() string) { r.sessionURL = url }
+
+// revoke revokes every token of task n's session, which has ended.
+func (r *Runner) revoke(ctx context.Context, n int64) {
+	if err := sessions.RevokeSession(context.WithoutCancel(ctx), r.db, n, time.Now()); err != nil {
+		r.log.Warn("revoking the session's tokens", "task", n, "error", err)
+	}
+}
 
 // lock takes task n's lock and returns its release.
 func (r *Runner) lock(n int64) func() {
@@ -321,6 +338,7 @@ func (r *Runner) start(ctx context.Context, n int64) {
 		r.log.Warn("recording a failed start", "task", n, "error", err)
 		return
 	}
+	r.revoke(ctx, n)
 	r.admitWaiting(ctx)
 }
 
@@ -375,6 +393,15 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 
 	if err := r.prepare(ctx, t, ws, id); err != nil {
 		return err
+	}
+	// The session's own token: the tokens of an earlier session go first.
+	r.revoke(ctx, t.number)
+	token, err := sessions.Issue(context.WithoutCancel(ctx), r.db, t.ownerID, t.number, time.Now())
+	if err != nil {
+		return err
+	}
+	if err := sessions.Install(ctx, eng, id, token); err != nil {
+		return failed("%s", err.Error())
 	}
 	given, err := r.secretsFor(ctx, t)
 	if err != nil {
@@ -622,8 +649,14 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	if !resume {
 		sessionID = ""
 	}
+	var mcp agent.MCP
+	if r.sessionURL != nil {
+		if url := r.sessionURL(); url != "" {
+			mcp = agent.MCP{URL: strings.TrimSuffix(url, "/") + "/api/v1/mcp", HeadersHelper: sessions.HeadersHelper}
+		}
+	}
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
-		Agent: t.agent, Model: t.model, SessionID: sessionID,
+		Agent: t.agent, Model: t.model, SessionID: sessionID, MCP: mcp,
 		Credential: string(credential), CredentialKind: account.Kind, Env: given,
 		Logger: r.log.With("task", t.number),
 		OnSession: func(sid string) {

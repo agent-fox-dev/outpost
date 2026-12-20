@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "event_stream_and_mcp",
   "schema_version": 3,
-  "updated_at": "2026-12-20T13:50:43Z",
+  "updated_at": "2026-12-20T14:00:29Z",
   "activation": {
     "profile": "full",
     "intent_hash": "a06458f8a512987c938fff488540e8b7613c64b636938699287d87f1699d43a7",
@@ -711,7 +711,359 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_Issued",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            },
+            {
+              "test": "./internal/sessions:TestSessionToken_ResumedWithTheSameConfig",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_LimitedToItsTask",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_RevokedWhenTheSessionEnds",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_Renewed",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionURL",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestServe_SessionURL",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            },
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "5cef8d9c681d45f9174bdbb036cf7d4552bc3c1f5d8a85df25998d0a191bd002"
+            },
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "9fbc6bd14c2cbf5db73ce9d8d4e46fc4233fdf6bf33919e7b74387644fa7d9ce"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "4999f5e8c8d987814179600157d1c11135dd0da13213194074dd996f885689d3"
+        },
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "5cef8d9c681d45f9174bdbb036cf7d4552bc3c1f5d8a85df25998d0a191bd002"
+        },
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "f69f1764497a8665d58a46788e70507b939c3174d75a59a6200cac158dee6272"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "57f02b141388de7c5b0df7dfba0219886b026409fd1c048cf02cdfe8240bd21c"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "a2f458a904526a91f39f7f9ea9574d30f3cfa0a08e6708ee70e85ee8dc974e5e"
+        },
+        {
+          "path": "internal/agent/codex.go",
+          "sha256": "d187a2e3fa0caf2155d29760e61048ed67af520f457cb643be141a89e8c241a9"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "ccc92a0709a352961a4fec917eb25570b7f5d635b21a84ff62a0a69e16fdca10"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "1f07b5dcc52b1d4d82d3017a66577ae50980eeab712ae146e958c318fa187a34"
+        },
+        {
+          "path": "internal/sessions/limit.go",
+          "absent": true
+        },
+        {
+          "path": "internal/sessions/limit_test.go",
+          "sha256": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+        },
+        {
+          "path": "internal/sessions/realagent_test.go",
+          "sha256": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+        },
+        {
+          "path": "internal/sessions/renew.go",
+          "absent": true
+        },
+        {
+          "path": "internal/sessions/renew_test.go",
+          "sha256": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+        },
+        {
+          "path": "internal/sessions/tokens.go",
+          "sha256": "2a2e04bd79cc105381352ee60494e0dd6d018323ae21569649ae7e5a6b99e6c3"
+        },
+        {
+          "path": "internal/sessions/tokens_test.go",
+          "sha256": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76"
+        },
+        {
+          "path": "internal/sessions/url.go",
+          "sha256": "a75f29d97b0f7682d4df4ea429c6a1db177ceb69d5a849010c76fc57101117af"
+        },
+        {
+          "path": "internal/sessions/url_test.go",
+          "sha256": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "357c9cc04168a5bc2b7f6a0f868e91523b893930a344b88ed983594b1a575c7a"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "4361abb1907c1e18d5d2151635c908b23f079c9030837e988881f0ebeda08ecd"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "sha256": "791cbf39729f1d97f0c9085c87f61c32e15834b2e0748b871dd5dc3747a05c50"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "76e33b91407a75486a6a7fe18dda32ff97753f3eac8121c72648c98cce3d15e3"
+        }
+      ]
     },
     {
       "id": 5,

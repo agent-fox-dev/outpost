@@ -566,10 +566,12 @@ type Exchange struct {
 	Path   string
 	// Query is the request's raw query string, without the "?"; "" for
 	// none.
-	Query        string
-	RequestBody  []byte
-	Status       int
-	ResponseBody []byte
+	Query       string
+	RequestBody []byte
+	// Authorization is the request's Authorization header.
+	Authorization string
+	Status        int
+	ResponseBody  []byte
 }
 
 // Recorder records the exchanges of a server built WithRecorder.
@@ -600,12 +602,13 @@ func (r *Recorder) middleware() echo.MiddlewareFunc {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.exchanges = append(r.exchanges, Exchange{
-			Method:       c.Request().Method,
-			Path:         path,
-			Query:        query,
-			RequestBody:  reqBody,
-			Status:       c.Response().Status,
-			ResponseBody: resBody,
+			Method:        c.Request().Method,
+			Path:          path,
+			Query:         query,
+			RequestBody:   reqBody,
+			Authorization: c.Request().Header.Get("Authorization"),
+			Status:        c.Response().Status,
+			ResponseBody:  resBody,
 		})
 	})
 	return func(next echo.HandlerFunc) echo.HandlerFunc {

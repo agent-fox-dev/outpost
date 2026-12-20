@@ -142,6 +142,8 @@ func (r *Runner) Retry(ctx context.Context, n int64) error {
 	if err != nil {
 		return err
 	}
+	// The failed session's tokens end; the start issues the new one's.
+	r.revoke(ctx, n)
 	return r.admitQueued(ctx)
 }
 

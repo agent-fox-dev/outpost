@@ -27,6 +27,12 @@
 //	say N      answers N agent texts "say 1" … "say N" and no echo
 //	fail       ends the turn with an error result (codex: turn.failed)
 //	exit N     writes two lines to standard error and exits N with no result
+//	mcp T ARGS calls the tool T with the JSON object ARGS on the MCP server
+//	           outpost the agent was configured with (claude: --mcp-config,
+//	           its headersHelper run for the headers; codex: config.toml,
+//	           the bearer token from the variable it names), several calls
+//	           separated by " ; "; it records each call and answers
+//	           "mcp: " and the answers' bodies
 //
 // Every process appends a run to the record $HOME/fakeagent.json (Record),
 // and each message it reads to that run, with the time and whether the
@@ -69,6 +75,19 @@ type RecordedRun struct {
 	// StartedAt is when the process started.
 	StartedAt time.Time `json:"started_at"`
 	Messages  []Message `json:"messages"`
+	// MCP are the tool calls the prompt command mcp made, in order.
+	MCP []MCPCall `json:"mcp,omitempty"`
+}
+
+// MCPCall is one tools/call the fake agent sent to the configured MCP
+// server, and the answer.
+type MCPCall struct {
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	// Status is the HTTP status; 0 when no answer came, with Error.
+	Status int    `json:"status"`
+	Answer string `json:"answer"`
+	Error  string `json:"error,omitempty"`
 }
 
 // Message is one message the fake agent read: a line on Claude Code's

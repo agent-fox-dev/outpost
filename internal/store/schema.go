@@ -234,6 +234,18 @@ var schema = []string{
 	pruned_through INTEGER NOT NULL
 )`,
 	`INSERT OR IGNORE INTO outpost_events_state (id, pruned_through) VALUES (1, 0)`,
+	// outpost_session_tokens records the personal access tokens issued to
+	// task sessions: token_id is the pats row's, task_number the task the
+	// token is limited to. Times are written as apikit writes them; a
+	// revoked token has revoked_at.
+	`CREATE TABLE IF NOT EXISTS outpost_session_tokens (
+	token_id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	issued_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	revoked_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_session_tokens_task ON outpost_session_tokens (task_number)`,
 }
 
 // columns are the columns added to tables that released databases already

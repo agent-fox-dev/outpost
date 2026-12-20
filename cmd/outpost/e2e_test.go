@@ -115,6 +115,13 @@ func startAndJoin(t *testing.T) *joinedTeam {
 // given to `outpost serve`.
 func startAndJoinWith(t *testing.T, extraEnv ...string) *joinedTeam {
 	t.Helper()
+	return startAndJoinServing(t, nil, extraEnv...)
+}
+
+// startAndJoinServing is startAndJoinWith with extra arguments to
+// `outpost serve`.
+func startAndJoinServing(t *testing.T, args []string, extraEnv ...string) *joinedTeam {
+	t.Helper()
 	j := &joinedTeam{d: newInstallDirs(t), oauth: testutil.NewFakeOAuth(t)}
 	writeConfig(t, j.d, fmt.Sprintf(`[server]
 port = 0
@@ -129,7 +136,7 @@ authorize_url = %q
 token_url = %q
 userinfo_url = %q
 `, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
-	j.s = startServe(t, j.d, []string{"--admin-email", e2eAdminEmail}, extraEnv...)
+	j.s = startServe(t, j.d, append([]string{"--admin-email", e2eAdminEmail}, args...), extraEnv...)
 	tokens := adminTokenPattern.FindAllString(j.s.stdout.String(), -1)
 	if len(tokens) != 1 {
 		t.Fatalf("the first start printed %d admin tokens, want 1", len(tokens))
@@ -548,9 +555,15 @@ type transcriptEvent struct {
 // API key account. It returns the team and the volumes' directory.
 func taskServing(t *testing.T, extraEnv ...string) (*joinedTeam, string) {
 	t.Helper()
+	return taskServingWith(t, nil, extraEnv...)
+}
+
+// taskServingWith is taskServing with extra arguments to `outpost serve`.
+func taskServingWith(t *testing.T, args []string, extraEnv ...string) (*joinedTeam, string) {
+	t.Helper()
 	volumes := t.TempDir()
 	env := append([]string{localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH=" + agenttest.Install(t), "TMPDIR=" + volumes}, extraEnv...)
-	j := startAndJoinWith(t, env...)
+	j := startAndJoinServing(t, args, env...)
 	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
 
 	repo := gitrepo.New(t)
