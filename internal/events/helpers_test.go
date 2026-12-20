@@ -21,6 +21,7 @@ type stored struct {
 	Type        string
 	TaskNumber  sql.NullInt64
 	WorkspaceID sql.NullString
+	OwnerID     string
 	Data        map[string]any
 }
 
@@ -28,7 +29,7 @@ type stored struct {
 func after(t testing.TB, s *servertest.Server, id int64) []stored {
 	t.Helper()
 	rows, err := s.DB().SqlDB.Query(
-		`SELECT id, at, type, task_number, workspace_id, data FROM outpost_events WHERE id > ? ORDER BY id`, id)
+		`SELECT id, at, type, task_number, workspace_id, COALESCE(owner_id, ''), data FROM outpost_events WHERE id > ? ORDER BY id`, id)
 	if err != nil {
 		t.Fatalf("reading the events: %v", err)
 	}
@@ -37,7 +38,7 @@ func after(t testing.TB, s *servertest.Server, id int64) []stored {
 	for rows.Next() {
 		var e stored
 		var data string
-		if err := rows.Scan(&e.ID, &e.At, &e.Type, &e.TaskNumber, &e.WorkspaceID, &data); err != nil {
+		if err := rows.Scan(&e.ID, &e.At, &e.Type, &e.TaskNumber, &e.WorkspaceID, &e.OwnerID, &data); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {

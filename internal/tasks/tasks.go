@@ -255,6 +255,9 @@ type View struct {
 	// IdleTimeoutM is how many minutes after its last turn the idle task
 	// may sleep.
 	IdleTimeoutM int `json:"idle_timeout_m"`
+	// Status is the task's status for the caller, when a status hook is
+	// registered (SetStatus).
+	Status string `json:"status,omitempty"`
 }
 
 // task is a stored task.
@@ -322,6 +325,15 @@ func loadTask(ctx context.Context, db *sql.DB, n int64) (*task, error) {
 		return nil, errNoTask
 	}
 	return t, err
+}
+
+// viewFor is t's view for the caller, with the caller's status of it.
+func (h *Handlers) viewFor(c echo.Context, t *task) View {
+	v := t.view()
+	if me, err := team.CallerID(c); err == nil {
+		v.Status = statusOf(c.Request().Context(), h.DB.SqlDB, t.number, t.state, me)
+	}
+	return v
 }
 
 // view is the task as the API answers it.
@@ -502,7 +514,7 @@ func (h *Handlers) create(c echo.Context) error {
 	// The answer holds the state the admission gave the task, which its
 	// start may already have moved on.
 	t.state = state
-	return c.JSON(http.StatusCreated, t.view())
+	return c.JSON(http.StatusCreated, h.viewFor(c, t))
 }
 
 // insert stores the task queued, with the number after the last task's,
@@ -553,16 +565,23 @@ func (h *Handlers) list(c echo.Context) error {
 		return err
 	}
 	defer rows.Close()
-	out := []View{}
+	var all []*task
 	for rows.Next() {
 		t, err := scanTask(rows)
 		if err != nil {
 			return err
 		}
-		out = append(out, t.view())
+		all = append(all, t)
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	// The views are built once the rows are read: a status reads the
+	// database too.
+	rows.Close()
+	out := []View{}
+	for _, t := range all {
+		out = append(out, h.viewFor(c, t))
 	}
 	return c.JSON(http.StatusOK, map[string][]View{"tasks": out})
 }
@@ -573,7 +592,7 @@ func (h *Handlers) get(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, t.view())
+	return c.JSON(http.StatusOK, h.viewFor(c, t))
 }
 
 // setup serves POST /tasks/:n/setup: .agents/setup runs again in the

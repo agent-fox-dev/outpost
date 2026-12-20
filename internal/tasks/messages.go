@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -62,13 +63,33 @@ type Message struct {
 	State     string `json:"state"`
 	Author    string `json:"author"`
 	CreatedAt string `json:"created_at"`
+	// Source is what sent it: SourceMessage, SourceCheckin or SourceCI.
+	Source string `json:"-"`
 }
 
-const messageColumns = `id, text, mode, state, author_id, created_at`
+// The sources of a message, stored in outpost_messages.source.
+const (
+	SourceMessage = "message"
+	SourceCheckin = "checkin"
+	SourceCI      = "ci"
+)
+
+// sourceOf is the source of a message sent for the wake reason.
+func sourceOf(reason string) string {
+	switch reason {
+	case "a check-in":
+		return SourceCheckin
+	case "a CI result":
+		return SourceCI
+	}
+	return SourceMessage
+}
+
+const messageColumns = `id, text, mode, state, author_id, created_at, source`
 
 func scanMessage(row scanner) (Message, error) {
 	var m Message
-	err := row.Scan(&m.ID, &m.Text, &m.Mode, &m.State, &m.Author, &m.CreatedAt)
+	err := row.Scan(&m.ID, &m.Text, &m.Mode, &m.State, &m.Author, &m.CreatedAt, &m.Source)
 	return m, err
 }
 
@@ -162,9 +183,9 @@ func (r *Runner) storeMessage(ctx context.Context, t *task, m Message) error {
 	return r.write(func() error {
 		return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO outpost_messages (id, task_id, author_id, text, mode, state, created_at, delivered_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				m.ID, t.id, m.Author, m.Text, m.Mode, m.State, m.CreatedAt, delivered); err != nil {
+				`INSERT INTO outpost_messages (id, task_id, author_id, text, mode, state, created_at, delivered_at, source)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				m.ID, t.id, m.Author, m.Text, m.Mode, m.State, m.CreatedAt, delivered, cmp.Or(m.Source, SourceMessage)); err != nil {
 				return err
 			}
 			return publishMessage(ctx, tx, t.number, t.ownerID, m.ID, m.State)

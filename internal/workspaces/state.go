@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
@@ -22,15 +23,16 @@ const MsgRecheckRaced = "workspace changed during the recheck; recheck it again"
 
 // SetState stores the state of the workspace id, StateGreen, StateRed or
 // StateHeld, and the reason it gives for it, in tx, and records the event
-// workspace.state {workspace_id, from, to, reason} when the state changes;
-// the caller commits tx through events.Commit. An id that names no
+// workspace.state {workspace_id, from, to, reason} when the state changes,
+// notifying every member when it turns red or held; the caller commits tx
+// through events.Commit. An id that names no
 // workspace is ErrNotFound.
 func SetState(ctx context.Context, tx *sql.Tx, id, state, reason string) error {
 	if !slices.Contains([]string{StateGreen, StateRed, StateHeld}, state) {
 		return fmt.Errorf("state must be %s, %s or %s, not %q", StateGreen, StateRed, StateHeld, state)
 	}
-	var from string
-	err := tx.QueryRowContext(ctx, `SELECT state FROM outpost_workspaces WHERE id = ?`, id).Scan(&from)
+	var from, name string
+	err := tx.QueryRowContext(ctx, `SELECT state, name FROM outpost_workspaces WHERE id = ?`, id).Scan(&from, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -43,10 +45,25 @@ func SetState(ctx context.Context, tx *sql.Tx, id, state, reason string) error {
 	if from == state {
 		return nil
 	}
-	_, err = events.Publish(ctx, tx, events.Workspace(events.WorkspaceState, id, map[string]string{
+	if _, err := events.Publish(ctx, tx, events.Workspace(events.WorkspaceState, id, map[string]string{
 		"workspace_id": id, "from": from, "to": state, "reason": reason,
-	}))
-	return err
+	})); err != nil {
+		return err
+	}
+	if state == StateGreen {
+		return nil
+	}
+	members, err := notify.Members(ctx, tx)
+	if err != nil {
+		return err
+	}
+	typ := notify.TypeWorkspaceRed
+	if state == StateHeld {
+		typ = notify.TypeWorkspaceHeld
+	}
+	return notify.Notify(ctx, tx, notify.Event{
+		Type: typ, Title: fmt.Sprintf("Workspace %s is %s", name, state), Body: reason, Link: "/workspaces/" + name,
+	}, members)
 }
 
 // recheck serves POST /workspaces/:ref/recheck: it runs the four checks on

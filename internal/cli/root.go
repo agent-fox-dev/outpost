@@ -17,5 +17,6 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newTeamCmd(), newInvitesCmd())
 	root.AddCommand(newAccountsCmd(), newSecretsCmd(), newSessionPreviewCmd(), newAuditCmd())
 	root.AddCommand(newWorkspacesCmd(), newTasksCmd(), newEventsCmd())
+	root.AddCommand(newInboxCmd(), newAnswerCmd(), newDecideCmd(), newDecisionsCmd(), newNotificationsCmd())
 	return root
 }

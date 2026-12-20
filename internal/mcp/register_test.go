@@ -31,6 +31,16 @@ func TestRegister_RefusesDecisionRoutes(t *testing.T) {
 		}
 	}
 
+	// Any answer route is a person's, whatever its resource.
+	for _, path := range []string{"/requests/{id}/answer", "/api/v1/items/{n}/answer"} {
+		reg := mcp.NewRegistry()
+		err := reg.Register(mcp.Tool{Name: "answer", Description: "answers", Method: http.MethodPost, Path: path,
+			InputSchema: mcp.Object(nil)})
+		if err == nil || err.Error() != "answers come from people, not through MCP" {
+			t.Fatalf("POST %s: error %v, want %q", path, err, "answers come from people, not through MCP")
+		}
+	}
+
 	reg := mcp.NewRegistry()
 	ok := mcp.Tool{Name: "fetch", Description: "fetches", Method: http.MethodGet, Path: "/things", InputSchema: mcp.Object(nil)}
 	if err := reg.Register(ok); err != nil {

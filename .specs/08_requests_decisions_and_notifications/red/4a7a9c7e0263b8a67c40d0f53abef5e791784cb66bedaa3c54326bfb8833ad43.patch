@@ -1,0 +1,967 @@
+diff --git a/cmd/outpost/serve_test.go b/cmd/outpost/serve_test.go
+index c81662b..e3a6d55 100644
+--- a/cmd/outpost/serve_test.go
++++ b/cmd/outpost/serve_test.go
+@@ -834,3 +834,33 @@ func TestServe_SessionURL(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestServe_NotifyCommand(t *testing.T) {
++	for _, viaFlag := range []bool{true, false} {
++		out := filepath.Join(t.TempDir(), "out")
++		var args, env []string
++		if viaFlag {
++			args = []string{"--notify-command", "cat >> " + out}
++		} else {
++			env = []string{"OUTPOST_NOTIFY_COMMAND=cat >> " + out}
++		}
++		j, _ := taskServingWith(t, args, env...)
++		_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
++		cliJSON(t, j, adminKey, "", nil, "workspaces", "set", "web", "--health", "true")
++		cliJSON(t, j, adminKey, "", nil, "workspaces", "recheck", "web")
++		cliJSON(t, j, adminKey, "", nil, "workspaces", "set", "web", "--health", "false")
++		cliJSON(t, j, adminKey, "", nil, "workspaces", "recheck", "web")
++		deadline := time.Now().Add(20 * time.Second)
++		for {
++			raw, _ := os.ReadFile(out)
++			var e map[string]any
++			if json.Unmarshal(raw, &e) == nil && e["type"] == "workspace_red" && e["title"] == "Workspace web is red" {
++				break
++			}
++			if time.Now().After(deadline) {
++				t.Fatalf("via the flag %v: the notify command wrote %q", viaFlag, raw)
++			}
++			time.Sleep(100 * time.Millisecond)
++		}
++	}
++}
+diff --git a/internal/notify/command_test.go b/internal/notify/command_test.go
+new file mode 100644
+index 0000000..2a6feb6
+--- /dev/null
++++ b/internal/notify/command_test.go
+@@ -0,0 +1,116 @@
++package notify_test
++
++import (
++	"bufio"
++	"context"
++	"database/sql"
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/decisions"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/workspaces"
++)
++
++// lines reads the file's lines, none for a missing file.
++func lines(t testing.TB, path string) []string {
++	t.Helper()
++	fh, err := os.Open(path)
++	if os.IsNotExist(err) {
++		return nil
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer fh.Close()
++	var out []string
++	sc := bufio.NewScanner(fh)
++	for sc.Scan() {
++		out = append(out, sc.Text())
++	}
++	return out
++}
++
++func TestNotifyCommand(t *testing.T) {
++	t.Parallel()
++	t.Run("writes each event once", func(t *testing.T) {
++		t.Parallel()
++		out := filepath.Join(t.TempDir(), "out")
++		f := newFixture(t, func(o *server.Options) { o.NotifyCommand = "cat >> " + out })
++		if r := f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "question", "question": "No line?"}); r.Status != 201 {
++			t.Fatalf("asking: status %d", r.Status)
++		}
++		f.TurnWorkspaceRed(t)
++		var wsID string
++		_ = f.DB().SqlDB.QueryRow(`SELECT id FROM outpost_workspaces WHERE name = ?`, f.Workspace).Scan(&wsID)
++		f.tx(t, func(ctx context.Context, tx *sql.Tx) error { return workspaces.SetState(ctx, tx, wsID, "held", "weak") })
++		d := f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Decide"})
++		eventually(t, "three lines", func() bool { return len(lines(t, out)) >= 3 })
++		time.Sleep(300 * time.Millisecond)
++		got := lines(t, out)
++		if len(got) != 3 {
++			t.Fatalf("the command wrote %d lines: %q", len(got), got)
++		}
++		raw, _ := os.ReadFile(out)
++		if !strings.HasSuffix(string(raw), "}\n") {
++			t.Fatalf("the output does not end in a newline: %q", raw)
++		}
++		for i, typ := range []string{"workspace_red", "workspace_held", "decision"} {
++			var e map[string]any
++			if err := json.Unmarshal([]byte(got[i]), &e); err != nil {
++				t.Fatalf("line %d is not JSON: %q", i, got[i])
++			}
++			if e["type"] != typ || e["event_id"] == nil || e["title"] == nil || e["body"] == nil || e["link"] == nil ||
++				e["created_at"] == nil || len(e) != 6 {
++				t.Fatalf("line %d is %v, want an event of type %s", i, e, typ)
++			}
++		}
++		var last map[string]any
++		_ = json.Unmarshal([]byte(got[2]), &last)
++		if last["link"] != "/decisions/"+d.ID || last["title"] != "Decision: Decide" {
++			t.Fatalf("the decision's line is %v", last)
++		}
++	})
++	t.Run("exit 3", func(t *testing.T) {
++		t.Parallel()
++		attempts := filepath.Join(t.TempDir(), "attempts")
++		f := newFixture(t, func(o *server.Options) { o.NotifyCommand = "echo x >> " + attempts + "; exit 3" })
++		f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Fails"})
++		var id string
++		eventually(t, "the event", func() bool {
++			_ = f.DB().SqlDB.QueryRow(`SELECT id FROM outpost_notify_events WHERE type = 'decision'`).Scan(&id)
++			return id != ""
++		})
++		f.attemptsAt(t, func() int { return len(lines(t, attempts)) }, "event "+id+" to command failed: exit status 3")
++	})
++	t.Run("killed after 30 s", func(t *testing.T) {
++		t.Parallel()
++		attempts := filepath.Join(t.TempDir(), "attempts")
++		f := newFixture(t, func(o *server.Options) { o.NotifyCommand = "echo x >> " + attempts + "; sleep 60" })
++		f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Slow"})
++		eventually(t, "the attempt", func() bool { return len(lines(t, attempts)) == 1 })
++		began := time.Now()
++		deadline := time.Now().Add(40 * time.Second)
++		for f.count(t, `SELECT attempts FROM outpost_deliveries WHERE target = 'command'`) != 1 {
++			if time.Now().After(deadline) {
++				t.Fatal("the command was not killed after 40 s")
++			}
++			time.Sleep(100 * time.Millisecond)
++		}
++		if took := time.Since(began); took < 29*time.Second || took > 33*time.Second {
++			t.Fatalf("the command was killed after %v, want 30 s", took)
++		}
++		var lastError, state string
++		_ = f.DB().SqlDB.QueryRow(`SELECT last_error, state FROM outpost_deliveries WHERE target = 'command'`).Scan(&lastError, &state)
++		if lastError != "timed out after 30s" || state != "pending" {
++			t.Fatalf("after the kill: %s %q", state, lastError)
++		}
++		f.clock.Advance(time.Minute)
++		eventually(t, "the retry", func() bool { return len(lines(t, attempts)) == 2 })
++	})
++}
+diff --git a/internal/notify/notify_test.go b/internal/notify/notify_test.go
+new file mode 100644
+index 0000000..eaa8fe8
+--- /dev/null
++++ b/internal/notify/notify_test.go
+@@ -0,0 +1,377 @@
++package notify_test
++
++import (
++	"bytes"
++	"context"
++	"database/sql"
++	"encoding/json"
++	"io"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/asks"
++	"github.com/agent-fox-dev/outpost/internal/clock"
++	"github.com/agent-fox-dev/outpost/internal/decisions"
++	"github.com/agent-fox-dev/outpost/internal/events"
++	"github.com/agent-fox-dev/outpost/internal/events/eventstest"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
++	"github.com/agent-fox-dev/outpost/internal/workspaces"
++)
++
++// syncBuffer is a log buffer safe for the server's goroutines.
++type syncBuffer struct {
++	mu sync.Mutex
++	b  bytes.Buffer
++}
++
++func (s *syncBuffer) Write(p []byte) (int, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.b.Write(p)
++}
++
++func (s *syncBuffer) String() string {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.b.String()
++}
++
++// fixture is a server with members ada (A, the owner of task 1) and bob
++// (B), its clock and log, and task 1's session token.
++type fixture struct {
++	*servertest.Sessions
++	clock *servertest.Clock
++	log   *syncBuffer
++	tok   string
++}
++
++func newFixture(t *testing.T, opts ...func(*server.Options)) *fixture {
++	t.Helper()
++	clk := servertest.NewClock()
++	log := &syncBuffer{}
++	s := servertest.NewSessions(t, servertest.WithClock(clk), servertest.WithLogger(slog.New(slog.NewTextHandler(log, nil))),
++		servertest.WithOptions(func(o *server.Options) {
++			o.NotifyTick = 50 * time.Millisecond
++			o.SleepCheckEvery, o.CheckinTick, o.CIPollEvery = time.Hour, time.Hour, time.Hour
++			for _, fn := range opts {
++				fn(o)
++			}
++		}))
++	f := &fixture{Sessions: s, clock: clk, log: log}
++	s.CreateTask(t, s.A.Key, "hello")
++	s.WaitState(t, 1, "idle")
++	path := filepath.Join(s.Local.VolumeDir("outpost-task-1"), "home", ".outpost", "token")
++	eventually(t, "the session token", func() bool {
++		b, _ := os.ReadFile(path)
++		f.tok = strings.TrimSpace(string(b))
++		return f.tok != ""
++	})
++	return f
++}
++
++// eventually polls cond every 20 ms for up to 20 s.
++func eventually(t testing.TB, what string, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("after 20 s: %s", what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++// ctx is a context with the server's clock.
++func (f *fixture) ctx() context.Context { return clock.With(context.Background(), f.clock.Now) }
++
++// tx runs fn in a transaction committed through events.Commit.
++func (f *fixture) tx(t testing.TB, fn func(ctx context.Context, tx *sql.Tx) error) {
++	t.Helper()
++	ctx := tasks.WithRunner(f.ctx(), f.Tasks())
++	if err := events.WithTx(ctx, f.DB().SqlDB, func(tx *sql.Tx) error { return fn(ctx, tx) }); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// decide creates a decision.
++func (f *fixture) decide(t testing.TB, n decisions.New) decisions.Decision {
++	t.Helper()
++	var d decisions.Decision
++	f.tx(t, func(ctx context.Context, tx *sql.Tx) (err error) {
++		d, err = decisions.Create(ctx, tx, n)
++		return err
++	})
++	return d
++}
++
++// settings patches the member's notification settings.
++func (f *fixture) settings(t testing.TB, key string, body any) map[string]any {
++	t.Helper()
++	r := f.Do(t, http.MethodPatch, "/api/v1/me/notifications", key, body)
++	if r.Status != http.StatusOK {
++		t.Fatalf("PATCH /me/notifications %v: status %d: %s", body, r.Status, r.Body)
++	}
++	var v map[string]any
++	r.JSON(t, &v)
++	return v
++}
++
++// note is a stored notification.
++type note struct {
++	ID, Type, User, Title, Body, Link string
++}
++
++// notes are the stored notifications, oldest first.
++func (f *fixture) notes(t testing.TB) []note {
++	t.Helper()
++	rows, err := f.DB().SqlDB.Query(`SELECT n.id, e.type, n.user_id, e.title, e.body, e.link FROM outpost_notifications n
++		JOIN outpost_notify_events e ON e.id = n.event_id ORDER BY n.created_at, n.rowid`)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []note
++	for rows.Next() {
++		var n note
++		if err := rows.Scan(&n.ID, &n.Type, &n.User, &n.Title, &n.Body, &n.Link); err != nil {
++			t.Fatal(err)
++		}
++		out = append(out, n)
++	}
++	return out
++}
++
++func (f *fixture) count(t testing.TB, query string, args ...any) int {
++	t.Helper()
++	var n int
++	if err := f.DB().SqlDB.QueryRow(query, args...).Scan(&n); err != nil {
++		t.Fatal(err)
++	}
++	return n
++}
++
++// receiver is a webhook receiver recording what it is sent.
++type receiver struct {
++	*httptest.Server
++	mu    sync.Mutex
++	posts []post
++	// answer answers the attempt numbered from 1, by default 200.
++	answer func(n int, w http.ResponseWriter)
++	clock  *servertest.Clock
++}
++
++type post struct {
++	At          time.Time // the server's clock
++	ContentType string
++	Signature   string
++	Body        []byte
++}
++
++func newReceiver(t testing.TB, clk *servertest.Clock) *receiver {
++	rc := &receiver{clock: clk}
++	rc.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, _ := io.ReadAll(r.Body)
++		rc.mu.Lock()
++		rc.posts = append(rc.posts, post{At: rc.clock.Now(), ContentType: r.Header.Get("Content-Type"),
++			Signature: r.Header.Get("X-Outpost-Signature"), Body: body})
++		n, answer := len(rc.posts), rc.answer
++		rc.mu.Unlock()
++		if answer != nil {
++			answer(n, w)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++	}))
++	t.Cleanup(rc.Server.Close)
++	return rc
++}
++
++func (rc *receiver) got() []post {
++	rc.mu.Lock()
++	defer rc.mu.Unlock()
++	return append([]post(nil), rc.posts...)
++}
++
++// streamed reads the notification events of a member's stream until it
++// has n or a second passes without one.
++func streamed(t testing.TB, c *eventstest.Client, n int) []eventstest.Payload {
++	t.Helper()
++	var out []eventstest.Payload
++	for len(out) < n {
++		e, ok := c.Next(5 * time.Second)
++		if !ok {
++			break
++		}
++		if p := e.Decode(t); strings.HasPrefix(p.Type, "notification.") {
++			out = append(out, p)
++		}
++	}
++	return out
++}
++
++func TestNotify_Events(t *testing.T) {
++	f := newFixture(t)
++	members := []string{f.Admin.ID, f.A.ID, f.B.ID}
++	streams := map[string]*eventstest.Client{}
++	for id, key := range map[string]string{f.Admin.ID: f.Admin.Key, f.A.ID: f.A.Key, f.B.ID: f.B.Key} {
++		streams[id] = eventstest.Open(t, f.URL, key, eventstest.Options{})
++	}
++	rc := newReceiver(t, f.clock)
++	f.settings(t, f.A.Key, map[string]any{"browser": map[string]any{"decision": false},
++		"webhook": map[string]any{"url": rc.URL, "types": []string{"decision"}}})
++
++	var want []note
++	// expect checks the notifications the step added.
++	expect := func(step string, added ...note) {
++		t.Helper()
++		want = append(want, added...)
++		got := f.notes(t)
++		if len(got) != len(want) {
++			t.Fatalf("%s: %d notifications %+v, want %d %+v", step, len(got), got, len(want), want)
++		}
++		for i := range want {
++			g := got[i]
++			g.ID = ""
++			if g != want[i] {
++				t.Fatalf("%s: notification %d is %+v, want %+v", step, i, g, want[i])
++			}
++		}
++	}
++	every := func(typ, title, body, link string) []note {
++		var out []note
++		for _, m := range members {
++			out = append(out, note{Type: typ, User: m, Title: title, Body: body, Link: link})
++		}
++		return out
++	}
++
++	// A request to A; A's webhook takes only decisions.
++	if r := f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "question", "question": "Q1?"}); r.Status != 201 {
++		t.Fatalf("asking: status %d", r.Status)
++	}
++	expect("a request to A", note{Type: "request", User: f.A.ID, Title: "Task 1 asks you", Body: "Q1?", Link: "/tasks/1"})
++	if err := f.Notify().RunOnce(f.ctx()); err != nil {
++		t.Fatal(err)
++	}
++	if n := f.count(t, `SELECT COUNT(*) FROM outpost_deliveries WHERE target = 'webhook'`); n != 0 || len(rc.got()) != 0 {
++		t.Fatalf("a request queued %d webhook deliveries and POSTed %d", n, len(rc.got()))
++	}
++	// A refused request.
++	if r := f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "poll", "question": "Q?"}); r.Status != 400 {
++		t.Fatalf("a poll: status %d", r.Status)
++	}
++	expect("a refused request")
++
++	// Decisions to B, and to A, whose browser is off for decisions.
++	long := strings.Repeat("b", 600)
++	toB := f.decide(t, decisions.New{Kind: "approval", TaskNumber: 1, Title: "Approve", Body: long, To: f.B.ID})
++	expect("a decision to B", note{Type: "decision", User: f.B.ID, Title: "Decision: Approve", Body: long[:500], Link: "/decisions/" + toB.ID})
++	toA := f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Plan"})
++	expect("a decision to A", note{Type: "decision", User: f.A.ID, Title: "Decision: Plan", Body: "", Link: "/decisions/" + toA.ID})
++	eventually(t, "the decision's webhook delivery", func() bool { return len(rc.got()) == 1 })
++
++	// A request of A's task addressed to B, answered by B.
++	var toBob asks.Ask
++	f.tx(t, func(ctx context.Context, tx *sql.Tx) (err error) {
++		toBob, err = asks.CreateRequest(ctx, tx, asks.RequestSpec{TaskNumber: 1, Kind: "question", Question: "Bob?", To: f.B.ID, Source: "test"})
++		return err
++	})
++	expect("a request to B", note{Type: "request", User: f.B.ID, Title: "Task 1 asks you", Body: "Bob?", Link: "/tasks/1"})
++	if r := f.Do(t, http.MethodPost, "/api/v1/requests/"+toBob.ID+"/answer", f.B.Key, map[string]any{"answer": "yes, ada"}); r.Status != 200 {
++		t.Fatalf("bob answering: status %d %s", r.Status, r.Body)
++	}
++	expect("B answering", note{Type: "answer", User: f.A.ID, Title: "bob answered on task 1", Body: "yes, ada", Link: "/tasks/1"})
++
++	// B refused on A's request; A answering on A's own task.
++	var mine struct {
++		ID string `json:"id"`
++	}
++	f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "question", "question": "Mine?"}).JSON(t, &mine)
++	expect("another request to A", note{Type: "request", User: f.A.ID, Title: "Task 1 asks you", Body: "Mine?", Link: "/tasks/1"})
++	if r := f.Do(t, http.MethodPost, "/api/v1/requests/"+mine.ID+"/answer", f.B.Key, map[string]any{"answer": "x"}); r.Status != 403 {
++		t.Fatalf("bob answering ada's request: status %d", r.Status)
++	}
++	expect("a refused answer")
++	if r := f.Do(t, http.MethodPost, "/api/v1/requests/"+mine.ID+"/answer", f.A.Key, map[string]any{"answer": "mine"}); r.Status != 200 {
++		t.Fatalf("ada answering: status %d", r.Status)
++	}
++	expect("A answering on A's own task")
++	f.WaitState(t, 1, "idle")
++
++	// The workspace turning red, staying red, then held.
++	f.TurnWorkspaceRed(t)
++	var reason, wsID string
++	if err := f.DB().SqlDB.QueryRow(`SELECT id, state_reason FROM outpost_workspaces WHERE name = ?`, f.Workspace).Scan(&wsID, &reason); err != nil {
++		t.Fatal(err)
++	}
++	expect("red", every("workspace_red", "Workspace app is red", reason, "/workspaces/app")...)
++	f.TurnWorkspaceRed(t)
++	expect("still red")
++	f.tx(t, func(ctx context.Context, tx *sql.Tx) error { return workspaces.SetState(ctx, tx, wsID, "held", "the policy is weak") })
++	expect("held", every("workspace_held", "Workspace app is held", "the policy is weak", "/workspaces/app")...)
++	f.TurnWorkspaceGreen(t)
++
++	// A check-in whose turn fails; then an ordinary failing turn.
++	if r := f.Do(t, http.MethodPost, "/api/v1/tasks/1/checkins", f.tok, map[string]any{"in_minutes": 1, "note": "fail"}); r.Status != 201 {
++		t.Fatalf("scheduling a check-in: status %d %s", r.Status, r.Body)
++	}
++	f.clock.Advance(2 * time.Minute)
++	if err := f.Tasks().RunCheckins(tasks.WithRunner(f.ctx(), f.Tasks())); err != nil {
++		t.Fatal(err)
++	}
++	eventually(t, "the check-in's notification", func() bool { return len(f.notes(t)) == len(want)+1 })
++	expect("a failed check-in", note{Type: "checkin_failed", User: f.A.ID, Title: "Check-in failed on task 1", Body: "fail", Link: "/tasks/1"})
++	f.WaitState(t, 1, "idle")
++	f.SendMessage(t, f.A.Key, 1, "fail", "")
++	f.WaitState(t, 1, "idle")
++	time.Sleep(200 * time.Millisecond)
++	expect("an ordinary failing turn")
++
++	// With A's webhook taking requests, a request is POSTed; its event
++	// has browser true.
++	f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"types": []string{"request"}}})
++	before := len(rc.got())
++	f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "question", "question": "Hook?"})
++	expect("a hooked request", note{Type: "request", User: f.A.ID, Title: "Task 1 asks you", Body: "Hook?", Link: "/tasks/1"})
++	eventually(t, "the request's webhook delivery", func() bool { return len(rc.got()) == before+1 })
++
++	// Each stream received its member's notifications alone, in order.
++	all := f.notes(t)
++	for _, m := range members {
++		var mine []note
++		for _, n := range all {
++			if n.User == m {
++				mine = append(mine, n)
++			}
++		}
++		got := streamed(t, streams[m], len(mine))
++		if len(got) != len(mine) {
++			t.Fatalf("member %s streamed %d notifications, want %d", m, len(got), len(mine))
++		}
++		for i, p := range got {
++			n := mine[i]
++			wantBrowser := !(m == f.A.ID && n.Type == "decision")
++			if p.Type != "notification."+n.Type || p.Data["id"] != n.ID || p.Data["type"] != n.Type || p.Data["title"] != n.Title ||
++				p.Data["body"] != n.Body || p.Data["link"] != n.Link || p.Data["browser"] != wantBrowser {
++				t.Fatalf("member %s's event %d is %+v, want %+v with browser %v", m, i, p, n, wantBrowser)
++			}
++		}
++		if e, ok := streams[m].Next(300 * time.Millisecond); ok && strings.HasPrefix(e.Decode(t).Type, "notification.") {
++			t.Fatalf("member %s streamed another notification: %+v", m, e.Decode(t))
++		}
++	}
++	// The decision POSTed is A's, as JSON.
++	var sent map[string]any
++	if err := json.Unmarshal(rc.got()[0].Body, &sent); err != nil || sent["type"] != "decision" || sent["link"] != "/decisions/"+toA.ID {
++		t.Fatalf("the first POST is %s (%v)", rc.got()[0].Body, err)
++	}
++}
+diff --git a/internal/notify/settings_test.go b/internal/notify/settings_test.go
+new file mode 100644
+index 0000000..0d39424
+--- /dev/null
++++ b/internal/notify/settings_test.go
+@@ -0,0 +1,111 @@
++package notify_test
++
++import (
++	"crypto/hmac"
++	"crypto/sha256"
++	"encoding/hex"
++	"fmt"
++	"net/http"
++	"regexp"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/decisions"
++)
++
++var types = []string{"request", "decision", "answer", "workspace_red", "workspace_held", "checkin_failed"}
++
++func TestSettings(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	get := func() map[string]any {
++		t.Helper()
++		r := f.Do(t, http.MethodGet, "/api/v1/me/notifications", f.A.Key, nil)
++		if r.Status != http.StatusOK {
++			t.Fatalf("GET: status %d", r.Status)
++		}
++		var v map[string]any
++		r.JSON(t, &v)
++		return v
++	}
++	allTrue := map[string]any{}
++	for _, ty := range types {
++		allTrue[ty] = true
++	}
++	if v := get(); fmt.Sprint(v["browser"]) != fmt.Sprint(allTrue) || v["webhook"] != nil {
++		t.Fatalf("the defaults are %v", v)
++	}
++	hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
++	webhookOf := func(v map[string]any) map[string]any {
++		w, _ := v["webhook"].(map[string]any)
++		return w
++	}
++
++	v := f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": "https://h.example/x", "types": []string{"decision", "workspace_red"}}})
++	w := webhookOf(v)
++	first, _ := w["secret"].(string)
++	if w["url"] != "https://h.example/x" || fmt.Sprint(w["types"]) != "[decision workspace_red]" || !hex64.MatchString(first) {
++		t.Fatalf("setting a webhook answered %v", v)
++	}
++	if w := webhookOf(get()); w["secret"] != nil || w["url"] != "https://h.example/x" {
++		t.Fatalf("GET after it answered %v", w)
++	}
++	v = f.settings(t, f.A.Key, map[string]any{"browser": map[string]any{"decision": false}})
++	b := v["browser"].(map[string]any)
++	for _, ty := range types {
++		if b[ty] != (ty != "decision") {
++			t.Fatalf("after turning decisions off the browser settings are %v", b)
++		}
++	}
++
++	for _, tc := range []struct {
++		body any
++		msg  string
++	}{
++		{map[string]any{"webhook": map[string]any{"url": "ftp://x"}}, "webhook url must be http or https"},
++		{map[string]any{"webhook": map[string]any{"types": []string{"party"}, "url": "ftp://x"}}, "unknown notification type party"},
++		{map[string]any{"browser": map[string]any{"party": true}}, "unknown notification type party"},
++	} {
++		if r := f.Do(t, http.MethodPatch, "/api/v1/me/notifications", f.A.Key, tc.body); r.Status != 400 || r.ErrorMessage() != tc.msg {
++			t.Fatalf("PATCH %v: status %d %q, want 400 %q", tc.body, r.Status, r.ErrorMessage(), tc.msg)
++		}
++	}
++
++	// Types alone keep the url and the secret; so does the same url.
++	v = f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"types": []string{"request"}}})
++	if w := webhookOf(v); w["url"] != "https://h.example/x" || fmt.Sprint(w["types"]) != "[request]" || w["secret"] != nil {
++		t.Fatalf("changing the types answered %v", v)
++	}
++	if w := webhookOf(f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": "https://h.example/x"}})); w["secret"] != nil {
++		t.Fatalf("the same url answered a secret: %v", w)
++	}
++
++	// A new url answers a new secret, which signs the deliveries.
++	rc := newReceiver(t, f.clock)
++	v = f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": rc.URL, "types": []string{"decision"}}})
++	second, _ := webhookOf(v)["secret"].(string)
++	if !hex64.MatchString(second) || second == first {
++		t.Fatalf("a new url answered the secret %q, the first was %q", second, first)
++	}
++	f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Signed"})
++	eventually(t, "the signed delivery", func() bool { return len(rc.got()) == 1 })
++	p := rc.got()[0]
++	mac := hmac.New(sha256.New, []byte(second))
++	mac.Write(p.Body)
++	if p.Signature != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
++		t.Fatalf("the delivery's signature %q does not verify under the new secret", p.Signature)
++	}
++
++	// Removing it; then types with no url stored.
++	if v := f.settings(t, f.A.Key, map[string]any{"webhook": nil}); v["webhook"] != nil {
++		t.Fatalf("removing the webhook answered %v", v)
++	}
++	if r := f.Do(t, http.MethodPatch, "/api/v1/me/notifications", f.A.Key, map[string]any{"webhook": map[string]any{"types": []string{"decision"}}}); r.Status != 400 ||
++		r.ErrorMessage() != "webhook url is required" {
++		t.Fatalf("types with no url: status %d %q", r.Status, r.ErrorMessage())
++	}
++	// A webhook set without types takes every type.
++	v = f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": "http://h.example/y"}})
++	if fmt.Sprint(webhookOf(v)["types"]) != fmt.Sprint(types) {
++		t.Fatalf("a webhook without types answered %v", v)
++	}
++}
+diff --git a/internal/notify/webhook_test.go b/internal/notify/webhook_test.go
+new file mode 100644
+index 0000000..572e743
+--- /dev/null
++++ b/internal/notify/webhook_test.go
+@@ -0,0 +1,223 @@
++package notify_test
++
++import (
++	"crypto/hmac"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"net"
++	"net/http"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/decisions"
++)
++
++// hooked gives A a webhook of the types at the url and answers its secret.
++func (f *fixture) hooked(t *testing.T, url string, types ...string) string {
++	t.Helper()
++	v := f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": url, "types": types}})
++	return v["webhook"].(map[string]any)["secret"].(string)
++}
++
++// deliveryState is the state of the only webhook delivery.
++func (f *fixture) deliveryState(t testing.TB) string {
++	t.Helper()
++	var s string
++	_ = f.DB().SqlDB.QueryRow(`SELECT state FROM outpost_deliveries WHERE target = 'webhook'`).Scan(&s)
++	return s
++}
++
++func TestWebhook_Delivers(t *testing.T) {
++	t.Parallel()
++	t.Run("at once", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		rc := newReceiver(t, f.clock)
++		secret := f.hooked(t, rc.URL, "decision")
++		d := f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Go"})
++		start := time.Now()
++		eventually(t, "the POST", func() bool { return len(rc.got()) == 1 })
++		if time.Since(start) > time.Second {
++			t.Fatalf("the POST came after %v", time.Since(start))
++		}
++		p := rc.got()[0]
++		var body map[string]any
++		if err := json.Unmarshal(p.Body, &body); err != nil {
++			t.Fatal(err)
++		}
++		mac := hmac.New(sha256.New, []byte(secret))
++		mac.Write(p.Body)
++		if p.ContentType != "application/json" || p.Signature != "sha256="+hex.EncodeToString(mac.Sum(nil)) ||
++			body["type"] != "decision" || body["title"] != "Decision: Go" || body["body"] != "" ||
++			body["link"] != "/decisions/"+d.ID || body["id"] == nil || body["created_at"] == nil || len(body) != 6 {
++			t.Fatalf("the POST: %+v %s", p, p.Body)
++		}
++		eventually(t, "delivered", func() bool { return f.deliveryState(t) == "delivered" })
++	})
++	for _, tc := range []struct {
++		name  string
++		delay time.Duration
++		code  int
++		first string // the state after the first attempt
++	}{
++		{"200 after 9 s", 9 * time.Second, 200, "delivered"},
++		{"204", 0, 204, "delivered"},
++		{"200 after 11 s", 11 * time.Second, 200, "pending"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			f := newFixture(t)
++			rc := newReceiver(t, f.clock)
++			rc.answer = func(n int, w http.ResponseWriter) {
++				if n == 1 {
++					time.Sleep(tc.delay)
++				}
++				w.WriteHeader(tc.code)
++			}
++			f.hooked(t, rc.URL, "decision")
++			f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Slow"})
++			eventually(t, "the first attempt's end", func() bool {
++				var attempts int
++				_ = f.DB().SqlDB.QueryRow(`SELECT attempts FROM outpost_deliveries WHERE target = 'webhook'`).Scan(&attempts)
++				return f.deliveryState(t) == "delivered" || attempts == 1
++			})
++			if got := f.deliveryState(t); got != tc.first {
++				t.Fatalf("after the first attempt the delivery is %s, want %s", got, tc.first)
++			}
++			if tc.first == "pending" {
++				f.clock.Advance(time.Minute)
++				eventually(t, "the retry", func() bool { return f.deliveryState(t) == "delivered" })
++				if n := len(rc.got()); n != 2 {
++					t.Fatalf("%d attempts, want 2", n)
++				}
++			}
++		})
++	}
++}
++
++// attemptsAt checks the attempts the receiver got as the clock advances:
++// at t, t+1m, t+4m and t+10m, none in between, then failed and the log
++// line with the reason.
++func (f *fixture) attemptsAt(t *testing.T, count func() int, logLine string) {
++	t.Helper()
++	eventually(t, "the first attempt", func() bool { return count() == 1 })
++	for i, wait := range []time.Duration{time.Minute, 3 * time.Minute, 6 * time.Minute} {
++		f.clock.Advance(wait - time.Second)
++		time.Sleep(300 * time.Millisecond)
++		if n := count(); n != i+1 {
++			t.Fatalf("%d attempts a second before the retry %d, want %d", n, i+1, i+1)
++		}
++		f.clock.Advance(time.Second)
++		eventually(t, "the next attempt", func() bool { return count() == i+2 })
++	}
++	eventually(t, "the log line", func() bool { return strings.Contains(f.log.String(), logLine) })
++	f.clock.Advance(time.Hour)
++	time.Sleep(300 * time.Millisecond)
++	if n := count(); n != 4 {
++		t.Fatalf("%d attempts after the last, want 4", n)
++	}
++}
++
++func TestWebhook_Retries(t *testing.T) {
++	t.Parallel()
++	notificationID := func(f *fixture) string {
++		var id string
++		_ = f.DB().SqlDB.QueryRow(`SELECT notification_id FROM outpost_deliveries WHERE target = 'webhook'`).Scan(&id)
++		return id
++	}
++	for _, code := range []int{500, 404} {
++		t.Run(http.StatusText(code), func(t *testing.T) {
++			t.Parallel()
++			f := newFixture(t)
++			rc := newReceiver(t, f.clock)
++			rc.answer = func(_ int, w http.ResponseWriter) { w.WriteHeader(code) }
++			f.hooked(t, rc.URL, "decision")
++			f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Fails"})
++			var id string
++			eventually(t, "the delivery", func() bool { id = notificationID(f); return id != "" })
++			f.attemptsAt(t, func() int { return len(rc.got()) }, "notification "+id+" to "+rc.URL+" failed: status "+itoa(code))
++			if got := f.deliveryState(t); got != "failed" {
++				t.Fatalf("the delivery is %s, want failed", got)
++			}
++		})
++	}
++	t.Run("500 then 200", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		rc := newReceiver(t, f.clock)
++		rc.answer = func(n int, w http.ResponseWriter) {
++			if n == 1 {
++				w.WriteHeader(500)
++				return
++			}
++			w.WriteHeader(200)
++		}
++		f.hooked(t, rc.URL, "decision")
++		start := f.clock.Now()
++		f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Then works"})
++		eventually(t, "the first attempt", func() bool { return len(rc.got()) == 1 })
++		f.clock.Advance(time.Minute)
++		eventually(t, "delivered", func() bool { return f.deliveryState(t) == "delivered" })
++		f.clock.Advance(time.Hour)
++		time.Sleep(300 * time.Millisecond)
++		if got := rc.got(); len(got) != 2 || !got[1].At.Equal(start.Add(time.Minute)) {
++			t.Fatalf("attempts %+v, want two, the second at t+1m", got)
++		}
++	})
++	t.Run("connection refused", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		l, err := net.Listen("tcp", "127.0.0.1:0")
++		if err != nil {
++			t.Fatal(err)
++		}
++		url := "http://" + l.Addr().String() + "/hook"
++		l.Close()
++		f.hooked(t, url, "decision")
++		f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Nobody"})
++		var id string
++		eventually(t, "the delivery", func() bool { id = notificationID(f); return id != "" })
++		attempts := func() int {
++			var n int
++			_ = f.DB().SqlDB.QueryRow(`SELECT attempts FROM outpost_deliveries WHERE target = 'webhook'`).Scan(&n)
++			return n
++		}
++		f.attemptsAt(t, attempts, "notification "+id+" to "+url+" failed: ")
++		if !strings.Contains(f.log.String(), "connection refused") {
++			t.Fatalf("the log lacks the connection error:\n%s", f.log.String())
++		}
++	})
++	t.Run("never answers", func(t *testing.T) {
++		t.Parallel()
++		f := newFixture(t)
++		release := make(chan struct{})
++		t.Cleanup(func() { close(release) })
++		rc := newReceiver(t, f.clock)
++		rc.answer = func(_ int, w http.ResponseWriter) { <-release }
++		f.hooked(t, rc.URL, "request")
++		start := time.Now()
++		if r := f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "question", "question": "Blocked?"}); r.Status != 201 {
++			t.Fatalf("asking: status %d", r.Status)
++		}
++		if time.Since(start) > time.Second {
++			t.Fatalf("the request answered after %v", time.Since(start))
++		}
++		eventually(t, "the attempt", func() bool { return len(rc.got()) == 1 })
++		began := time.Now()
++		eventually(t, "the timeout", func() bool {
++			return f.count(t, `SELECT attempts FROM outpost_deliveries WHERE target = 'webhook'`) == 1
++		})
++		if took := time.Since(began); took < 9*time.Second || took > 12*time.Second {
++			t.Fatalf("the attempt failed after %v, want 10 s", took)
++		}
++		var lastError string
++		_ = f.DB().SqlDB.QueryRow(`SELECT last_error FROM outpost_deliveries WHERE target = 'webhook'`).Scan(&lastError)
++		if lastError != "timed out after 10s" || f.deliveryState(t) != "pending" {
++			t.Fatalf("after the timeout: %s, %q", f.deliveryState(t), lastError)
++		}
++	})
++}
++
++func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+diff --git a/internal/notify/worker.go b/internal/notify/worker.go
+new file mode 100644
+index 0000000..e4e8815
+--- /dev/null
++++ b/internal/notify/worker.go
+@@ -0,0 +1,9 @@
++package notify
++
++import "context"
++
++// Worker delivers notifications.
++type Worker struct{}
++
++// RunOnce makes the attempts that are due.
++func (w *Worker) RunOnce(ctx context.Context) error { return nil }
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 17c883a..950111c 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -25,6 +25,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/events"
+ 	"github.com/agent-fox-dev/outpost/internal/hub"
+ 	"github.com/agent-fox-dev/outpost/internal/mcp"
++	"github.com/agent-fox-dev/outpost/internal/notify"
+ 	"github.com/agent-fox-dev/outpost/internal/secrets"
+ 	"github.com/agent-fox-dev/outpost/internal/sessions"
+ 	"github.com/agent-fox-dev/outpost/internal/store"
+@@ -101,6 +102,10 @@ type Options struct {
+ 	NotifyTick time.Duration
+ 	// Logger is the server's logger; nil means slog.Default().
+ 	Logger *slog.Logger
++	// NotifyCommand is run with sh -c for each workspace turning red or
++	// held and each decision, the event as JSON on its standard input;
++	// empty for none.
++	NotifyCommand string
+ 	// PreviewWait and TerminalWait bound how long a preview request waits
+ 	// for its port and a terminal for its task's container; zero means
+ 	// 30 s and 60 s.
+@@ -131,6 +136,7 @@ type Server struct {
+ 	stopPruner  func()
+ 	sweepEvery  time.Duration
+ 	stopSweeper func()
++	notify      *notify.Worker
+ 	runner      *tasks.Runner
+ 
+ 	eventsPruneEvery time.Duration
+@@ -451,6 +457,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
+ // Echo is the server's Echo instance.
+ func (s *Server) Echo() *echo.Echo { return s.api.Echo() }
+ 
++// Notify is the server's notification worker.
++func (s *Server) Notify() *notify.Worker { return s.notify }
++
+ // DB is the database the server opened.
+ func (s *Server) DB() *apikit.DB { return s.db }
+ 
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 4562616..b9bac56 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -29,6 +29,7 @@ import (
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/engine"
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/notify"
+ 	"github.com/agent-fox-dev/outpost/internal/server"
+ 	"github.com/agent-fox-dev/outpost/internal/tasks"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil"
+@@ -327,6 +328,9 @@ func (s *Server) LocalEngine() *enginetest.Local {
+ // Tasks is the server's runner of task sessions.
+ func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+ 
++// Notify is the server's notification worker.
++func (s *Server) Notify() *notify.Worker { return s.srv.Notify() }
++
+ // AuditPruneEvery is how often the server removes old audit entries.
+ func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
+ 

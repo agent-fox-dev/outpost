@@ -1167,3 +1167,55 @@ func TestE2E_WaitForCI(t *testing.T) {
 		t.Fatalf("the wait is %q, want passed", got)
 	}
 }
+
+func TestE2E_AskAndAnswer(t *testing.T) {
+	port := freePort(t)
+	root := t.TempDir()
+	j, _ := taskServingOn(t, port, []string{"--session-url", fmt.Sprintf("http://127.0.0.1:%d", port)},
+		"OUTPOST_LOCAL_VOLUME_ROOT="+root, "OUTPOST_SLEEP_CHECK_EVERY=50ms", "OUTPOST_IDLE_SCALE=0.001")
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet",
+		"--prompt", `mcp request_human {"number":1,"kind":"confirm","question":"Ship it?"}`)
+	awaitStored(t, "the request", func() bool {
+		return storedQuery(t, j, `SELECT state FROM outpost_asks WHERE task_number = 1 AND text = 'Ship it?'`) == "open"
+	})
+	awaitStored(t, "the task asleep while nobody answers", func() bool { return storedState(t, j, 1) == "asleep" })
+
+	var inbox struct {
+		NeedsYou []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"needs_you"`
+	}
+	cliJSON(t, j, j.memberKey, "", &inbox, "inbox")
+	if len(inbox.NeedsYou) != 1 || inbox.NeedsYou[0].Type != "request" || inbox.NeedsYou[0].Text != "Ship it?" {
+		t.Fatalf("the member's inbox: %+v", inbox)
+	}
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "answer", inbox.NeedsYou[0].ID, "yes"); code != 0 || !strings.Contains(stdout, "answered "+inbox.NeedsYou[0].ID) {
+		t.Fatalf("outpost answer: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	const answer = `Answer to "Ship it?": yes`
+	awaitStored(t, "the answer's turn", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE kind = 'agent' AND data LIKE ? LIMIT 1`, "%echo: Answer to%") != "" &&
+			storedState(t, j, 1) == "idle"
+	})
+
+	events := taskTranscript(t, j, j.memberKey, 1)
+	woken, user := at(events, "notice", "woken by a message"), at(events, "user", answer)
+	if woken < 0 || user < woken {
+		t.Fatalf("the transcript holds the wake at %d and the answer at %d, want the answer after the wake: %+v", woken, user, events)
+	}
+	if a := events[user].Author; a == nil || *a != j.memberID {
+		t.Fatalf("the answer's author is %v, want the member %s", a, j.memberID)
+	}
+	if got := storedQuery(t, j, `SELECT state FROM outpost_asks WHERE task_number = 1`); got != "answered" {
+		t.Fatalf("the request is %s, want answered", got)
+	}
+	var task struct {
+		Status string `json:"status"`
+	}
+	cliJSON(t, j, j.memberKey, "", &task, "tasks", "show", "1")
+	if task.Status != "Idle" {
+		t.Fatalf("the task's status is %q, want Idle", task.Status)
+	}
+}

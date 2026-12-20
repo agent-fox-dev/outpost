@@ -1287,6 +1287,245 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/requests:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: requestHuman
+      summary: Ask a person (request_human)
+      description: |
+        The task's owner only, or its agent with the session token;
+        anyone else is answered 404 "task not found". A personal access
+        token needs `tasks:drive`. The request is stored open and answered
+        at once; the agent's turn goes on. `kind` is `question` (a free
+        answer), `choice` (one of `options`, 2 to 10, distinct) or
+        `confirm` (yes or no). `to` is a member's id or username, by
+        default the task's owner; anyone who may not answer for the task
+        (here anyone but its owner) is replaced by the owner, with the
+        notice "request addressed to <owner>: <to> cannot answer for this
+        task". The notice "asked <username>: <question>" is appended. In
+        this order, nothing stored for a refused request: 400 "kind must
+        be question, choice or confirm", "question must be 1 to 2000
+        characters", "choice needs 2 to 10 options", "options must be
+        distinct", "options apply to choice"; 409 "task is archived".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, question]
+              properties:
+                kind: { type: string, enum: [question, choice, confirm] }
+                question: { type: string, minLength: 1, maxLength: 2000 }
+                options: { type: array, items: { type: string } }
+                to: { type: string, description: "A member's id or username." }
+      responses:
+        "201":
+          description: The request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Request"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /requests/{id}/answer:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: answerRequest
+      summary: Answer a request
+      description: |
+        The request's addressee only, with a person's credential (a
+        personal access token needs `tasks:drive`). The request is marked
+        answered, recorded as `request.answer` in the audit log, and
+        "Answer to \"<question>\": <answer>" is sent to the task as a queued
+        message by the answerer, waking it when asleep. Refusals change
+        nothing: 403 "only a person can answer" (the admin token), "this
+        token is limited to task <n>" (a session token), "this request is
+        addressed to <username>"; 404 "request not found"; 409 "request
+        already answered", "request cancelled"; 400 "answer must be one
+        of: <options>", "answer must be yes or no", "answer must be 1 to
+        10000 characters".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer]
+              properties:
+                answer: { type: string }
+      responses:
+        "200":
+          description: The answered request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Request"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /decisions/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getDecision
+      summary: Show a decision
+      description: |
+        The decision's addressee and its task's owner only; anyone else is
+        answered 404 "decision not found". A personal access token needs
+        `tasks:read`.
+      responses:
+        "200":
+          description: The decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Decision"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /decisions/{id}/answer:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: answerDecision
+      summary: Answer a decision
+      description: |
+        The decision's addressee only, with a person's credential (a
+        personal access token needs `decisions:answer`). The decision is
+        marked answered once, with `decision.answer` in the audit log, and
+        after the commit the handler of its kind runs; a handler's error is
+        logged and the answer stands. No timer ever answers a decision.
+        Refusals change nothing and run no handler: 403 "only a person can
+        answer" (the admin token), "this token is limited to task <n>" (a
+        session token), "insufficient permissions", "this decision is
+        addressed to <username>"; 404 "decision not found"; 400 "option
+        must be one of: <options>", "comment must be at most 2000
+        characters"; 409 "decision already answered: <option> by
+        <username>", "decision cancelled" (its task was archived).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [option]
+              properties:
+                option: { type: string }
+                comment: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: The answered decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Decision"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /me/notifications:
+    get:
+      operationId: getNotificationSettings
+      summary: The caller's notification settings
+      description: |
+        Members with a person's credential; a personal access token needs
+        `me:manage`. Every type is shown in the browser unless turned off;
+        no webhook is set at first. The webhook's secret is never shown
+        again after the PATCH that set its url.
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettings"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateNotificationSettings
+      summary: Change the caller's notification settings
+      description: |
+        `browser` sets whether each type is shown in the browser (the
+        `browser` field of its notification event). `webhook` sets the
+        webhook, or removes it with null. Checked in this order: 400
+        "unknown notification type <type>" for a browser type, then for a
+        webhook type; then the url, 400 "webhook url is required" when none
+        is given or stored and "webhook url must be http or https". A
+        webhook set without types takes every type; a stored one keeps its
+        types. A new url gets a new signing secret, 64 hex characters,
+        answered in this response only: each delivery is POSTed as JSON
+        {id, type, title, body, link, created_at} with the header
+        `X-Outpost-Signature: sha256=<hex HMAC-SHA256 of the body keyed with
+        the secret string>`, a 2xx within 10 s counting as delivered, else
+        retried 1, 3 and 6 minutes after the attempt before, then failed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browser:
+                  type: object
+                  additionalProperties: { type: boolean }
+                webhook:
+                  oneOf:
+                    - type: "null"
+                    - type: object
+                      properties:
+                        url: { type: string, format: uri }
+                        types: { type: array, items: { $ref: "#/components/schemas/NotificationType" } }
+      responses:
+        "200":
+          description: The settings, with webhook.secret when the url is new
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettings"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/inbox:
+    get:
+      operationId: getInbox
+      summary: What waits for the caller, and what the caller waits for
+      description: |
+        Members with a person's credential (the admin token is refused); a
+        personal access token needs `tasks:read`. `needs_you` is the open
+        requests and decisions addressed to the caller and `waiting_on` the
+        open ones of the caller's tasks addressed to others, both oldest
+        first (then by id). Packages may add sections of their own, each
+        under its name; a section that fails answers 500.
+      responses:
+        "200":
+          description: The inbox
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [needs_you, waiting_on]
+                properties:
+                  needs_you: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
+                  waiting_on: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
+                additionalProperties: true
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/services:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2736,6 +2975,14 @@ components:
           type: integer
           enum: [5, 10, 15, 30]
           description: Minutes after its last turn the idle task may sleep; 5 for a new task.
+        status:
+          type: string
+          description: |
+            The task's status for the caller: Finished when archived, Failed
+            when failed, Needs you when an open request or decision of the
+            task is addressed to the caller, Waiting on <username> when the
+            oldest open one is addressed to someone else, Queued when queued,
+            Working when starting or working, else Idle.
 
     Checkin:
       type: object
@@ -2751,6 +2998,86 @@ components:
         note: { type: string }
         state: { type: string, enum: [scheduled, done, cancelled] }
         created_at: { type: string, format: date-time }
+
+    Request:
+      type: object
+      required: [id, task_number, kind, question, options, to, state, created_at]
+      properties:
+        id: { type: string }
+        task_number: { type: integer }
+        kind: { type: string, enum: [question, choice, confirm] }
+        question: { type: string }
+        options: { type: array, items: { type: string }, description: "[yes, no] for confirm, [] for a question." }
+        to: { $ref: "#/components/schemas/Person" }
+        state: { type: string, enum: [open, answered, cancelled] }
+        created_at: { type: string, format: date-time }
+        answer: { type: string, description: "Once answered." }
+        answered_by: { $ref: "#/components/schemas/Person" }
+        answered_at: { type: string, format: date-time }
+
+    Decision:
+      type: object
+      required: [id, kind, task_number, item_ref, title, body, options, to, state, created_at]
+      properties:
+        id: { type: string }
+        kind:
+          type: string
+          enum: [plan, blocked, review_disagreement, approval, conflict, policy, main_red, origin, session_failed, session_limit]
+        task_number: { type: [integer, "null"], description: "null for an item's decision." }
+        item_ref: { type: [string, "null"], description: "null for a task's decision." }
+        title: { type: string }
+        body: { type: string }
+        options: { type: array, items: { type: string }, description: "The kind's fixed options." }
+        to: { $ref: "#/components/schemas/Person" }
+        state: { type: string, enum: [open, answered, cancelled] }
+        created_at: { type: string, format: date-time }
+        option: { type: string, description: "Once answered." }
+        comment: { type: string }
+        answered_by: { $ref: "#/components/schemas/Person" }
+        answered_at: { type: string, format: date-time }
+
+    InboxAsk:
+      type: object
+      required: [type, id, task_number, item_ref, kind, text, options, to, created_at]
+      properties:
+        type: { type: string, enum: [request, decision] }
+        id: { type: string }
+        task_number: { type: [integer, "null"] }
+        item_ref: { type: [string, "null"] }
+        kind: { type: string }
+        text: { type: string, description: "A request's question, a decision's title." }
+        options: { type: array, items: { type: string } }
+        to: { $ref: "#/components/schemas/Person" }
+        created_at: { type: string, format: date-time }
+
+    NotificationType:
+      type: string
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed]
+
+    NotificationSettings:
+      type: object
+      required: [browser, webhook]
+      properties:
+        browser:
+          type: object
+          description: Every notification type, and whether the browser shows it.
+          additionalProperties: { type: boolean }
+        webhook:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [url, types]
+              properties:
+                url: { type: string }
+                types: { type: array, items: { $ref: "#/components/schemas/NotificationType" } }
+                secret: { type: string, description: "Only in the PATCH that set a new url." }
+
+    Person:
+      type: object
+      required: [id, username]
+      properties:
+        id: { type: string }
+        username: { type: string }
 
     CIWait:
       type: object
