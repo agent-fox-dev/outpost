@@ -250,3 +250,77 @@ func (g *gitHub) Guarantee() string { return GuaranteeGitHub }
 
 // Name is the API base URL.
 func (g *gitHub) Name() string { return g.spec.HubURL }
+
+// ResolveRef reads the commit of the branch through GET
+// /repos/{o}/{r}/commits/{ref}; GitHub answers an unknown ref 422 (or
+// 404), which wraps ErrRefNotFound. source is Parley's alone.
+func (g *gitHub) ResolveRef(ctx context.Context, _ string, ref string) (string, error) {
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	_, err := g.call.json(ctx, http.MethodGet, g.url("/commits/"+refPath(ref)), nil, nil, &commit)
+	var se *StatusError
+	if errors.As(err, &se) && (se.Status == http.StatusNotFound || se.Status == http.StatusUnprocessableEntity) {
+		return "", fmt.Errorf("%w: %s", ErrRefNotFound, ref)
+	}
+	if err != nil {
+		return "", err
+	}
+	if commit.SHA == "" {
+		return "", fmt.Errorf("the hub answered no commit for %s", ref)
+	}
+	return commit.SHA, nil
+}
+
+// CIStatus reads every page of the commit's check runs through GET
+// /repos/{o}/{r}/commits/{sha}/check-runs, following the Link header's
+// rel="next": pending while there is none or one has not completed;
+// once all completed, passed when each concluded success, neutral or
+// skipped and one success, else failed.
+func (g *gitHub) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
+	next := g.url("/commits/"+url.PathEscape(ref.SHA)+"/check-runs") + "?per_page=100"
+	var res CIResult
+	completed, success, other := true, false, false
+	for next != "" {
+		var page struct {
+			CheckRuns []struct {
+				Name       string  `json:"name"`
+				Status     string  `json:"status"`
+				Conclusion *string `json:"conclusion"`
+			} `json:"check_runs"`
+		}
+		a, err := g.call.json(ctx, http.MethodGet, next, nil, nil, &page)
+		if err != nil {
+			return CIResult{}, err
+		}
+		for _, run := range page.CheckRuns {
+			conclusion := ""
+			if run.Conclusion != nil {
+				conclusion = *run.Conclusion
+			}
+			res.Checks = append(res.Checks, CICheck{Name: run.Name, Conclusion: conclusion})
+			switch {
+			case run.Status != "completed":
+				completed = false
+			case conclusion == "success":
+				success = true
+			case conclusion != "neutral" && conclusion != "skipped":
+				other = true
+			}
+		}
+		link := nextLink(a.header.Get("Link"))
+		if link != "" && !strings.HasPrefix(link, g.base+"/") {
+			return CIResult{}, fmt.Errorf("the hub's next page %s is not under %s", link, g.base)
+		}
+		next = link
+	}
+	switch {
+	case len(res.Checks) == 0 || !completed:
+		res.State = CIPending
+	case success && !other:
+		res.State = CIPassed
+	default:
+		res.State = CIFailed
+	}
+	return res, nil
+}

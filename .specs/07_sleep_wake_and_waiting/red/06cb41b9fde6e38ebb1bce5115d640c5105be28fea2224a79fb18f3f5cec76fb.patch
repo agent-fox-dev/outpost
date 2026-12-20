@@ -1,0 +1,821 @@
+diff --git a/internal/mcp/mcp_test.go b/internal/mcp/mcp_test.go
+index 912e618..1551713 100644
+--- a/internal/mcp/mcp_test.go
++++ b/internal/mcp/mcp_test.go
+@@ -166,6 +166,7 @@ var required = map[string][]string{
+ 	"read_transcript":  {"number"},
+ 	"schedule_checkin": {"number", "note"},
+ 	"send_message":     {"number", "text"},
++	"wait_for_ci":      {"number", "ref"},
+ 	"withdraw_message": {"number", "id"},
+ }
+ 
+@@ -215,7 +216,8 @@ func TestMCP_ToolsList(t *testing.T) {
+ 		}
+ 	}
+ 	want := []string{"archive_task", "cancel_checkin", "create_task", "get_task", "get_workspace", "list_checkins",
+-		"list_tasks", "list_workspaces", "read_transcript", "schedule_checkin", "send_message", "withdraw_message"}
++		"list_tasks", "list_workspaces", "read_transcript", "schedule_checkin", "send_message", "wait_for_ci",
++		"withdraw_message"}
+ 	if !slices.Equal(names, want) {
+ 		t.Fatalf("tools %v, want %v", names, want)
+ 	}
+diff --git a/internal/tasks/ciwait.go b/internal/tasks/ciwait.go
+new file mode 100644
+index 0000000..df29dd1
+--- /dev/null
++++ b/internal/tasks/ciwait.go
+@@ -0,0 +1,6 @@
++package tasks
++
++import "context"
++
++// RunCIPoll polls the hubs for the CI of the waits.
++func (r *Runner) RunCIPoll(ctx context.Context) error { return nil }
+diff --git a/internal/tasks/ciwait_test.go b/internal/tasks/ciwait_test.go
+new file mode 100644
+index 0000000..2655931
+--- /dev/null
++++ b/internal/tasks/ciwait_test.go
+@@ -0,0 +1,433 @@
++package tasks_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// githubWorkspace registers the workspace name over the repository
++// acme/<name> of the GitHub API g, whose main's protection requires
++// Outpost's checks, and returns the repository.
++func (f *fixture) githubWorkspace(t *testing.T, g *fakegithub.Hub, name string) *gitrepo.Repo {
++	t.Helper()
++	full := "acme/" + name
++	repo := g.AddRepo(t, full)
++	g.SetProtection(full, "main", &fakegithub.Protection{Contexts: []string{"outpost-gate", "outpost-review", "outpost-release"}})
++	f.register(t, map[string]any{
++		"name": name, "hub": "github", "repo": full, "hub_url": g.URL(), "credential": g.Token(),
++		"default_branch": "main", "health_command": "test -f README.md", "image": imageOf(name),
++	})
++	return repo
++}
++
++// ciWait is a CI wait as the API answers it.
++type ciWait struct {
++	ID        int64  `json:"id"`
++	Ref       string `json:"ref"`
++	SHA       string `json:"sha"`
++	State     string `json:"state"`
++	StartedAt string `json:"started_at"`
++}
++
++// waitFor posts a CI wait of task n for the ref with the member's key.
++func (f *fixture) waitFor(t *testing.T, n int64, ref string) *servertest.Response {
++	t.Helper()
++	return f.s.Do(t, http.MethodPost, taskPath(n, "ci-waits"), f.memberKey, map[string]any{"ref": ref})
++}
++
++// waiting posts the CI wait and answers it, failing the test on anything
++// but 201.
++func (f *fixture) waiting(t *testing.T, n int64, ref string) ciWait {
++	t.Helper()
++	r := f.waitFor(t, n, ref)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("waiting for CI of %s: status %d: %s", ref, r.Status, r.Body)
++	}
++	var w ciWait
++	r.JSON(t, &w)
++	return w
++}
++
++// storedWaits reads task n's CI waits from the database, by id.
++func (f *fixture) storedWaits(t *testing.T, n int64) []ciWait {
++	t.Helper()
++	rows, err := f.s.DB().SqlDB.Query(`SELECT id, ref, sha, state, started_at FROM outpost_ci_waits WHERE task_number = ? ORDER BY id`, n)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []ciWait
++	for rows.Next() {
++		var w ciWait
++		if err := rows.Scan(&w.ID, &w.Ref, &w.SHA, &w.State, &w.StartedAt); err != nil {
++			t.Fatal(err)
++		}
++		out = append(out, w)
++	}
++	return out
++}
++
++// countWaits counts the stored CI waits.
++func (f *fixture) countWaits(t *testing.T) int {
++	t.Helper()
++	var n int
++	if err := f.s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_ci_waits`).Scan(&n); err != nil {
++		t.Fatal(err)
++	}
++	return n
++}
++
++// pollCI runs the CI poll once.
++func (f *fixture) pollCI(t *testing.T) {
++	t.Helper()
++	if err := f.s.Tasks().RunCIPoll(f.runCtx()); err != nil {
++		t.Fatalf("polling CI: %v", err)
++	}
++}
++
++// ciTurns are the CI messages the fake agent received for task n.
++func (f *fixture) ciTurns(t *testing.T, n int64) []string {
++	t.Helper()
++	var out []string
++	for _, m := range texts(f.received(t, n)) {
++		if strings.HasPrefix(m, "CI for ") || strings.HasPrefix(m, "No CI result for ") {
++			out = append(out, m)
++		}
++	}
++	return out
++}
++
++func TestCIWait_Start(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++	g := fakegithub.New(t)
++	repo := f.githubWorkspace(t, g, "gh")
++	n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
++	f.waitState(t, n, "idle")
++	ref := fmt.Sprintf("outpost/%d", n)
++	sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
++
++	r := f.waitFor(t, n, ref)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("waiting: status %d: %s", r.Status, r.Body)
++	}
++	var fields map[string]any
++	r.JSON(t, &fields)
++	if got := sortedKeys(fields); !slices.Equal(got, []string{"id", "ref", "sha", "started_at", "state"}) {
++		t.Fatalf("a CI wait has the fields %v", got)
++	}
++	var w ciWait
++	r.JSON(t, &w)
++	if w.Ref != ref || w.SHA != sha || w.State != "waiting" || !at(t, w.StartedAt).Equal(clock.Now()) {
++		t.Fatalf("the wait is %+v, want %s at %s waiting since %v", w, ref, sha, clock.Now())
++	}
++	res := f.callTool(t, f.sessionToken(t, n), "wait_for_ci", map[string]any{"number": n, "ref": ref})
++	var mw ciWait
++	if res.IsError || json.Unmarshal([]byte(res.Text), &mw) != nil || mw.Ref != ref || mw.SHA != sha || mw.State != "waiting" {
++		t.Fatalf("wait_for_ci answered %+v", res)
++	}
++
++	before := f.countWaits(t)
++	for _, scripted := range []int{0, http.StatusNotFound} {
++		if scripted != 0 {
++			g.SetError(fakegithub.RouteCommit, scripted, "Not Found")
++		}
++		r := f.waitFor(t, n, "nope")
++		if r.Status != http.StatusBadRequest || r.ErrorMessage() != "ref nope not found" {
++			t.Fatalf("an unknown ref (hub answering %d): status %d %q, want 400 ref nope not found", scripted, r.Status, r.ErrorMessage())
++		}
++	}
++	g.SetError(fakegithub.RouteCommit, 0, "")
++	if f.countWaits(t) != before {
++		t.Fatal("a refused wait was stored")
++	}
++
++	// On Parley the ref is read in the task's fork.
++	p := fakeparley.New(t)
++	f.parleyWorkspace(t, p, "pw", nil)
++	m := f.create(t, f.memberKey, taskBody("pw", "hello", nil)).Number
++	f.waitState(t, m, "idle")
++	if r := f.waitFor(t, m, "nope"); r.Status != http.StatusBadRequest || r.ErrorMessage() != "ref nope not found" {
++		t.Fatalf("an unknown ref on Parley: status %d %q", r.Status, r.ErrorMessage())
++	}
++	pref := fmt.Sprintf("outpost/%d", m)
++	psha := p.Repo(fmt.Sprintf("pw--t%d", m)).Commit(t, pref, map[string]string{"work.txt": "1"}, "Work")
++	if pw := f.waiting(t, m, pref); pw.SHA != psha || pw.State != "waiting" {
++		t.Fatalf("the wait on Parley is %+v, want the fork's head %s", pw, psha)
++	}
++}
++
++// ciCase is a CI result a hub reports for a wait, and what the wait comes
++// to.
++type ciCase struct {
++	name   string
++	runs   []fakegithub.CheckRun    // GitHub's check runs
++	checks []fakeparley.CheckResult // Parley's change checks
++	state  string                   // the wait's state after the poll
++	lines  []string                 // the message's check lines
++}
++
++func TestCIWait_Result(t *testing.T) {
++	t.Parallel()
++	done := func(name, conclusion string) fakegithub.CheckRun {
++		return fakegithub.CheckRun{Name: name, Status: "completed", Conclusion: conclusion}
++	}
++	many := []fakegithub.CheckRun{}
++	for i := 1; i <= 30; i++ {
++		many = append(many, done(fmt.Sprintf("job-%02d", i), "success"))
++	}
++	many = append(many, done("job-31", "failure"))
++	manyLines := []string{}
++	for _, r := range many {
++		manyLines = append(manyLines, r.Name+": "+r.Conclusion)
++	}
++	github := []ciCase{
++		{name: "all success", runs: []fakegithub.CheckRun{done("test", "success"), done("lint", "success")},
++			state: "passed", lines: []string{"lint: success", "test: success"}},
++		{name: "one failure", runs: []fakegithub.CheckRun{done("test", "failure"), done("lint", "success")},
++			state: "failed", lines: []string{"lint: success", "test: failure"}},
++		{name: "one cancelled", runs: []fakegithub.CheckRun{done("test", "cancelled"), done("lint", "success")},
++			state: "failed", lines: []string{"lint: success", "test: cancelled"}},
++		{name: "neutral and skipped with a success", runs: []fakegithub.CheckRun{done("a", "neutral"), done("b", "skipped"), done("c", "success")},
++			state: "passed", lines: []string{"a: neutral", "b: skipped", "c: success"}},
++		{name: "neutral and skipped alone", runs: []fakegithub.CheckRun{done("a", "neutral"), done("b", "skipped")},
++			state: "failed", lines: []string{"a: neutral", "b: skipped"}},
++		{name: "31 runs over two pages", runs: many, state: "failed", lines: manyLines},
++	}
++	for _, tc := range github {
++		t.Run("github "+tc.name, func(t *testing.T) {
++			t.Parallel()
++			f, clock := newClockFixture(t)
++			g := fakegithub.New(t)
++			repo := f.githubWorkspace(t, g, "gh")
++			n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
++			f.waitState(t, n, "idle")
++			ref := fmt.Sprintf("outpost/%d", n)
++			sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
++			w := f.waiting(t, n, ref)
++			f.putToSleep(t, clock, n)
++
++			// A run still in progress keeps the wait waiting.
++			g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{{Name: "test", Status: "in_progress"}})
++			clock.Advance(time.Minute)
++			f.pollCI(t)
++			if got := f.storedWaits(t, n)[0].State; got != "waiting" {
++				t.Fatalf("with a run in progress the wait is %s, want waiting", got)
++			}
++			f.wantState(t, n, "asleep", "while CI runs")
++
++			g.SetCheckRuns("acme/gh", sha, tc.runs)
++			clock.Advance(time.Minute)
++			f.pollCI(t)
++			want := "CI for " + ref + " at " + sha[:7] + ": " + tc.state + "\n" + strings.Join(tc.lines, "\n")
++			eventually(t, "the CI result delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
++			if got := f.ciTurns(t, n); got[0] != want {
++				t.Fatalf("the agent received %q, want %q", got[0], want)
++			}
++			if got := f.storedWaits(t, n)[0]; got.ID != w.ID || got.State != tc.state {
++				t.Fatalf("the wait is %+v, want %s", got, tc.state)
++			}
++			if indexOf(f.storedEvents(t, n), "notice", "woken by a CI result") < 0 {
++				t.Fatalf("no notice %q", "woken by a CI result")
++			}
++			if u := userEvent(t, f.storedEvents(t, n), want); u.Author == nil || *u.Author != "outpost" {
++				t.Fatalf("the CI message is by %v, want outpost", u.Author)
++			}
++		})
++	}
++
++	t.Run("github on an awake task", func(t *testing.T) {
++		t.Parallel()
++		f, clock := newClockFixture(t)
++		g := fakegithub.New(t)
++		repo := f.githubWorkspace(t, g, "gh")
++		n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
++		f.waitState(t, n, "idle")
++		ref := fmt.Sprintf("outpost/%d", n)
++		sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
++		f.waiting(t, n, ref)
++		g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{done("test", "success")})
++		clock.Advance(time.Minute)
++		f.pollCI(t)
++		eventually(t, "the CI result as a turn", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
++		if indexOf(f.storedEvents(t, n), "notice", "woken by a CI result") >= 0 {
++			t.Fatal("an awake task was woken")
++		}
++	})
++
++	parley := []ciCase{
++		{name: "all passed", checks: []fakeparley.CheckResult{{Name: "test", Status: "passed"}, {Name: "lint", Status: "passed"}},
++			state: "passed", lines: []string{"lint: passed", "test: passed"}},
++		{name: "one failed", checks: []fakeparley.CheckResult{{Name: "test", Status: "failed"}, {Name: "lint", Status: "passed"}},
++			state: "failed", lines: []string{"lint: passed", "test: failed"}},
++		{name: "one pending", checks: []fakeparley.CheckResult{{Name: "test", Status: "pending"}, {Name: "lint", Status: "passed"}},
++			state: "waiting"},
++	}
++	for _, tc := range parley {
++		t.Run("parley "+tc.name, func(t *testing.T) {
++			t.Parallel()
++			f, clock := newClockFixture(t)
++			p := fakeparley.New(t)
++			f.parleyWorkspace(t, p, "pw", nil)
++			n := f.create(t, f.memberKey, taskBody("pw", "hello", nil)).Number
++			f.waitState(t, n, "idle")
++			ref, fork := fmt.Sprintf("outpost/%d", n), fmt.Sprintf("pw--t%d", n)
++			sha := p.Repo(fork).Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
++			f.waiting(t, n, ref)
++			f.putToSleep(t, clock, n)
++			// The change's first version had another head; its checks are
++			// those of the version at the waited commit.
++			p.AddChange("pw", fakeparley.Change{Number: 3, State: "open", SourceWorkspace: fork, SourceBranch: ref, Version: 2, HeadSHA: sha})
++			p.SetChangeChecks("pw", 3, 1, []fakeparley.CheckResult{{Name: "test", Status: "failed"}})
++			p.SetChangeChecks("pw", 3, 2, tc.checks)
++			clock.Advance(time.Minute)
++			f.pollCI(t)
++			if tc.state == "waiting" {
++				time.Sleep(200 * time.Millisecond)
++				if got := f.storedWaits(t, n)[0].State; got != "waiting" {
++					t.Fatalf("with a check pending the wait is %s", got)
++				}
++				f.wantState(t, n, "asleep", "while a check is pending")
++				return
++			}
++			want := "CI for " + ref + " at " + sha[:7] + ": " + tc.state + "\n" + strings.Join(tc.lines, "\n")
++			eventually(t, "the CI result delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
++			if got := f.ciTurns(t, n); got[0] != want {
++				t.Fatalf("the agent received %q, want %q", got[0], want)
++			}
++			if got := f.storedWaits(t, n)[0].State; got != tc.state {
++				t.Fatalf("the wait is %s, want %s", got, tc.state)
++			}
++		})
++	}
++}
++
++func TestCIWait_Timeout(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++	g := fakegithub.New(t)
++	repo := f.githubWorkspace(t, g, "gh")
++	n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
++	f.waitState(t, n, "idle")
++	ref := fmt.Sprintf("outpost/%d", n)
++	sha := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
++	start := clock.Now()
++	f.waiting(t, n, ref)
++
++	clock.Set(start.Add(59 * time.Minute))
++	f.pollCI(t)
++	if got := f.storedWaits(t, n)[0].State; got != "waiting" {
++		t.Fatalf("59 minutes in the wait is %s, want waiting", got)
++	}
++	clock.Set(start.Add(60 * time.Minute))
++	f.pollCI(t)
++	want := "No CI result for " + ref + " at " + sha[:7] + " after 60 minutes"
++	eventually(t, "the timeout delivered", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
++	if got := f.ciTurns(t, n); got[0] != want {
++		t.Fatalf("the agent received %q, want %q", got[0], want)
++	}
++	if got := f.storedWaits(t, n)[0].State; got != "timed_out" {
++		t.Fatalf("the wait is %s, want timed_out", got)
++	}
++	clock.Set(start.Add(61 * time.Minute))
++	f.pollCI(t)
++	time.Sleep(200 * time.Millisecond)
++	if got := f.ciTurns(t, n); len(got) != 1 {
++		t.Fatalf("the timeout was delivered %d times", len(got))
++	}
++}
++
++func TestCIWait_NewerPush(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++	g := fakegithub.New(t)
++	repo := f.githubWorkspace(t, g, "gh")
++	n := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
++	f.waitState(t, n, "idle")
++	ref := fmt.Sprintf("outpost/%d", n)
++	sha1 := repo.Commit(t, ref, map[string]string{"work.txt": "1"}, "Work")
++	start := clock.Now()
++	first := f.waiting(t, n, ref)
++
++	clock.Set(start.Add(30 * time.Minute))
++	sha2 := repo.Commit(t, ref, map[string]string{"work.txt": "2"}, "More work")
++	clock.Set(start.Add(31 * time.Minute))
++	f.pollCI(t)
++	waits := f.storedWaits(t, n)
++	if len(waits) != 2 || waits[0].ID != first.ID || waits[0].State != "replaced" ||
++		waits[1].SHA != sha2 || waits[1].State != "waiting" || !at(t, waits[1].StartedAt).Equal(start.Add(31*time.Minute)) {
++		t.Fatalf("the waits after the push are %+v, want the first replaced and one on %s since %v", waits, sha2, start.Add(31*time.Minute))
++	}
++	notice := "a newer push replaced the wait for " + sha1[:7]
++	if indexOf(f.storedEvents(t, n), "notice", notice) < 0 {
++		t.Fatalf("no notice %q: %v", notice, noticesOf(f.storedEvents(t, n)))
++	}
++
++	// The old commit's result is never delivered.
++	g.SetCheckRuns("acme/gh", sha1, []fakegithub.CheckRun{{Name: "test", Status: "completed", Conclusion: "success"}})
++	clock.Set(start.Add(90 * time.Minute))
++	f.pollCI(t)
++	time.Sleep(200 * time.Millisecond)
++	if got := f.ciTurns(t, n); len(got) != 0 {
++		t.Fatalf("the replaced commit's result was delivered: %q", got)
++	}
++	if got := f.storedWaits(t, n)[1].State; got != "waiting" {
++		t.Fatalf("59 minutes after the push the wait is %s, want waiting", got)
++	}
++	clock.Set(start.Add(91 * time.Minute))
++	f.pollCI(t)
++	eventually(t, "the timeout of the new wait", func() bool { return len(f.ciTurns(t, n)) == 1 && f.state(t, n) == "idle" })
++	if got := f.ciTurns(t, n)[0]; got != "No CI result for "+ref+" at "+sha2[:7]+" after 60 minutes" {
++		t.Fatalf("the agent received %q", got)
++	}
++}
++
++func TestCIWait_NoCI(t *testing.T) {
++	t.Parallel()
++	f, _ := newClockFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	gitTask := f.create(t, f.memberKey, taskBody("web", "hello", nil)).Number
++	p := fakeparley.New(t)
++	f.parleyWorkspace(t, p, "pw", nil)
++	parleyTask := f.create(t, f.memberKey, taskBody("pw", "hello", nil)).Number
++	g := fakegithub.New(t)
++	f.githubWorkspace(t, g, "gh")
++	githubTask := f.create(t, f.memberKey, taskBody("gh", "hello", nil)).Number
++	for _, n := range []int64{gitTask, parleyTask, githubTask} {
++		f.waitState(t, n, "idle")
++	}
++
++	refuse := func(n int64, ref string, status int, want string, prefix bool) {
++		t.Helper()
++		before := f.countWaits(t)
++		r := f.waitFor(t, n, ref)
++		msg := r.ErrorMessage()
++		ok := msg == want
++		if prefix {
++			ok = strings.HasPrefix(msg, want)
++		}
++		if r.Status != status || !ok {
++			t.Fatalf("waiting on task %d for %q: status %d %q, want %d %q", n, ref, r.Status, msg, status, want)
++		}
++		if f.countWaits(t) != before {
++			t.Fatalf("the refused wait on task %d was stored", n)
++		}
++	}
++	refuse(gitTask, "main", http.StatusConflict, "capability ci unavailable: plain Git reports no CI", false)
++	refuse(gitTask, "", http.StatusBadRequest, "ref is required", false)
++	refuse(parleyTask, "", http.StatusBadRequest, "ref is required", false)
++	p.Stop()
++	refuse(parleyTask, "main", http.StatusServiceUnavailable, "hub "+p.URL()+" unreachable: ", true)
++	g.Stop()
++	refuse(githubTask, "main", http.StatusServiceUnavailable, "hub "+g.URL()+" unreachable: ", true)
++}
+diff --git a/internal/testutil/fakegithub/fakegithub.go b/internal/testutil/fakegithub/fakegithub.go
+index 9288787..25c32c6 100644
+--- a/internal/testutil/fakegithub/fakegithub.go
++++ b/internal/testutil/fakegithub/fakegithub.go
+@@ -14,6 +14,7 @@ import (
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"regexp"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -30,6 +31,8 @@ const (
+ 	RouteBranch         = "GET /repos/{owner}/{repo}/branches/{branch}"
+ 	RouteRequiredChecks = "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks"
+ 	RouteIssues         = "GET /repos/{owner}/{repo}/issues"
++	RouteCommit         = "GET /repos/{owner}/{repo}/commits/{ref...}"
++	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
+ 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
+ 	RouteGit = "git"
+ )
+@@ -86,8 +89,20 @@ type repository struct {
+ 	git        *gitrepo.Repo
+ 	protection map[string]json.RawMessage // branch → required_status_checks body
+ 	issues     []Issue
++	checkRuns  map[string][]CheckRun // commit → its check runs
+ }
+ 
++// CheckRun is a check run of a commit; Conclusion is "" while it has none.
++type CheckRun struct {
++	Name       string
++	Status     string // queued, in_progress or completed
++	Conclusion string
++}
++
++// CheckRunPage is how many check runs a page holds: the API pages them by
++// 30 whatever per_page asks, with a Link header's rel="next".
++const CheckRunPage = 30
++
+ // Hub is a running fake GitHub API.
+ type Hub struct {
+ 	addr string
+@@ -301,6 +316,8 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RouteBranch, h.route(RouteBranch, h.getBranch))
+ 	mux.HandleFunc(RouteRequiredChecks, h.route(RouteRequiredChecks, h.getRequiredChecks))
+ 	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
++	mux.HandleFunc(RouteCommit, h.route(RouteCommit, h.getCommit))
++	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
+ 			h.route(RouteGit, h.git)(w, r)
+@@ -402,7 +419,7 @@ func answer(w http.ResponseWriter, status int, body any) {
+ func (h *Hub) repo(fullName string) *repository {
+ 	r, ok := h.repos[fullName]
+ 	if !ok {
+-		r = &repository{full: fullName, protection: map[string]json.RawMessage{}}
++		r = &repository{full: fullName, protection: map[string]json.RawMessage{}, checkRuns: map[string][]CheckRun{}}
+ 		h.repos[fullName] = r
+ 	}
+ 	return r
+@@ -539,6 +556,79 @@ func (h *Hub) listIssues(w http.ResponseWriter, r *http.Request) {
+ 	answer(w, http.StatusOK, items)
+ }
+ 
++// SetCheckRuns sets the check runs of the commit sha of the repository
++// fullName; nil leaves it with none.
++func (h *Hub) SetCheckRuns(fullName, sha string, runs []CheckRun) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	h.repo(fullName).checkRuns[sha] = append([]CheckRun(nil), runs...)
++}
++
++// fullSHA matches a commit id as the API takes it in place of a ref.
++var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
++
++// getCommit answers the commit a branch name or a full commit id names, as
++// {sha}; anything else is 422 "No commit found for SHA: <ref>", as GitHub
++// answers it.
++func (h *Hub) getCommit(w http.ResponseWriter, r *http.Request) {
++	repo, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	ref := r.PathValue("ref")
++	sha := repo.git.Head(ref)
++	if sha == "" && fullSHA.MatchString(ref) {
++		sha = ref
++	}
++	if sha == "" {
++		fail(w, http.StatusUnprocessableEntity, "No commit found for SHA: "+ref)
++		return
++	}
++	answer(w, http.StatusOK, map[string]any{
++		"sha": sha, "url": h.URL() + "/repos/" + repo.full + "/commits/" + sha,
++		"commit": map[string]any{"message": "a commit"},
++	})
++}
++
++// listCheckRuns answers a page of the commit's check runs,
++// {total_count, check_runs: [{name, status, conclusion}]}, CheckRunPage to
++// a page whatever per_page says, with a Link header's rel="next" while
++// more follow.
++func (h *Hub) listCheckRuns(w http.ResponseWriter, r *http.Request) {
++	repo, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	page := 1
++	if v := r.URL.Query().Get("page"); v != "" {
++		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
++			page = n
++		}
++	}
++	h.mu.Lock()
++	runs := append([]CheckRun(nil), repo.checkRuns[r.PathValue("sha")]...)
++	h.mu.Unlock()
++	start := min((page-1)*CheckRunPage, len(runs))
++	end := min(start+CheckRunPage, len(runs))
++	items := []map[string]any{}
++	for i, run := range runs[start:end] {
++		var conclusion any
++		if run.Conclusion != "" {
++			conclusion = run.Conclusion
++		}
++		items = append(items, map[string]any{"id": start + i + 1, "name": run.Name, "status": run.Status, "conclusion": conclusion})
++	}
++	if end < len(runs) {
++		next := *r.URL
++		next.Scheme, next.Host = "http", h.addr
++		q := next.Query()
++		q.Set("page", strconv.Itoa(page+1))
++		next.RawQuery = q.Encode()
++		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next"`, (&next).String()))
++	}
++	answer(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": items})
++}
++
+ // git serves /<owner>/<repo>.git/... with HTTP Basic: the password is the
+ // token, the user name x-access-token or anything else.
+ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
+diff --git a/internal/testutil/fakeparley/fakeparley.go b/internal/testutil/fakeparley/fakeparley.go
+index c46f805..d750958 100644
+--- a/internal/testutil/fakeparley/fakeparley.go
++++ b/internal/testutil/fakeparley/fakeparley.go
+@@ -37,6 +37,9 @@ const (
+ 	RoutePutPolicy = "PUT /api/v1/workspaces/{slug}/policy"
+ 	RouteIssues    = "GET /api/v1/workspaces/{slug}/issues"
+ 	RouteForks     = "POST /api/v1/workspaces/{slug}/forks"
++	RouteRef       = "GET /api/v1/workspaces/{slug}/scm/refs/{name...}"
++	RouteChanges   = "GET /api/v1/workspaces/{slug}/changes"
++	RouteChecks    = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
+ 	// RouteGit is every request of git over HTTP, under /git/.
+ 	RouteGit = "git"
+ )
+@@ -127,6 +130,25 @@ type workspace struct {
+ 	revision  int
+ 	updatedAt string
+ 	puts      []PolicyPut
++	changes   []Change
++	checks    map[string][]CheckResult // "<number>/<version>" → its check results
++}
++
++// Change is a change of a workspace: its number, state, source (the
++// workspace and branch it lands from) and current version with its head.
++type Change struct {
++	Number          int
++	State           string // draft, open or landed
++	SourceWorkspace string
++	SourceBranch    string
++	Version         int
++	HeadSHA         string
++}
++
++// CheckResult is a check's result on a version of a change.
++type CheckResult struct {
++	Name   string
++	Status string // pending, passed or failed
+ }
+ 
+ // Hub is a running fake Parley hub.
+@@ -378,6 +400,9 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RoutePutPolicy, h.route(RoutePutPolicy, h.putPolicy))
+ 	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
+ 	mux.HandleFunc(RouteForks, h.route(RouteForks, h.createFork))
++	mux.HandleFunc(RouteRef, h.route(RouteRef, h.getRef))
++	mux.HandleFunc(RouteChanges, h.route(RouteChanges, h.listChanges))
++	mux.HandleFunc(RouteChecks, h.route(RouteChecks, h.listChecks))
+ 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		h.record(r, "", nil, http.StatusNotFound)
+@@ -809,6 +834,157 @@ func (h *Hub) listIssues(w http.ResponseWriter, r *http.Request) {
+ 	answer(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+ }
+ 
++// Repo answers the repository of the workspace slug, a task fork's
++// included; nil when the hub holds none.
++func (h *Hub) Repo(slug string) *gitrepo.Repo {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if ws, ok := h.workspaces[slug]; ok {
++		return ws.repo
++	}
++	return nil
++}
++
++// AddChange adds a change to the workspace slug, or replaces the one of
++// the same number.
++func (h *Hub) AddChange(slug string, c Change) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	ws := h.workspace(slug)
++	for i := range ws.changes {
++		if ws.changes[i].Number == c.Number {
++			ws.changes[i] = c
++			return
++		}
++	}
++	ws.changes = append(ws.changes, c)
++}
++
++// SetChangeChecks sets the check results of the version of the change
++// number of the workspace slug.
++func (h *Hub) SetChangeChecks(slug string, number, version int, results []CheckResult) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	ws := h.workspace(slug)
++	if ws.checks == nil {
++		ws.checks = map[string][]CheckResult{}
++	}
++	ws.checks[fmt.Sprintf("%d/%d", number, version)] = append([]CheckResult(nil), results...)
++}
++
++// getRef answers the ref object of a branch, named short or in full; a
++// branch the repository lacks is 404 ref_not_found.
++func (h *Hub) getRef(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	branch := strings.TrimPrefix(r.PathValue("name"), "refs/heads/")
++	sha := ws.repo.Head(branch)
++	if sha == "" {
++		fail(w, http.StatusNotFound, "ref_not_found", "ref "+r.PathValue("name")+" not found")
++		return
++	}
++	answer(w, http.StatusOK, map[string]any{
++		"name": "refs/heads/" + branch, "kind": "branch", "sha": sha, "protected": false, "tracking": false, "change": nil,
++	})
++}
++
++// page answers the items from the cursor's offset as one page of a list
++// with the hub's page size.
++func (h *Hub) page(w http.ResponseWriter, r *http.Request, items []map[string]any) {
++	offset := 0
++	if c := r.URL.Query().Get("cursor"); c != "" {
++		n, err := strconv.Atoi(c)
++		if err != nil || n < 0 {
++			fail(w, http.StatusBadRequest, "invalid_request", "cursor is not one the hub gave")
++			return
++		}
++		offset = n
++	}
++	h.mu.Lock()
++	size := h.pageSize
++	h.mu.Unlock()
++	end := min(offset+size, len(items))
++	var next any
++	if end < len(items) {
++		next = strconv.Itoa(end)
++	}
++	out := append([]map[string]any{}, items[min(offset, len(items)):end]...)
++	answer(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next})
++}
++
++// listChanges answers the workspace's changes in the states asked (draft
++// and open by default) whose source is in source_workspace when given.
++func (h *Hub) listChanges(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	q := r.URL.Query()
++	states := q["state"]
++	if len(states) == 0 {
++		states = []string{"draft", "open"}
++	}
++	source := q.Get("source_workspace")
++	h.mu.Lock()
++	changes := append([]Change(nil), ws.changes...)
++	h.mu.Unlock()
++	items := []map[string]any{}
++	for _, c := range changes {
++		if !slices.Contains(states, c.State) || (source != "" && c.SourceWorkspace != source) {
++			continue
++		}
++		items = append(items, map[string]any{
++			"workspace_slug": ws.slug, "number": c.Number, "ref": fmt.Sprintf("%s#%d", ws.slug, c.Number),
++			"state": c.State, "target_branch": gitrepo.DefaultBranch,
++			"source":  map[string]any{"workspace_slug": c.SourceWorkspace, "branch": c.SourceBranch},
++			"version": c.Version, "head_sha": c.HeadSHA,
++		})
++	}
++	h.page(w, r, items)
++}
++
++// listChecks answers the check results of the change's version (its
++// current one by default), ordered by name.
++func (h *Hub) listChecks(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	number, err := strconv.Atoi(r.PathValue("number"))
++	if err != nil {
++		fail(w, http.StatusNotFound, "change_not_found", "change not found")
++		return
++	}
++	h.mu.Lock()
++	var change *Change
++	for i := range ws.changes {
++		if ws.changes[i].Number == number {
++			change = &ws.changes[i]
++		}
++	}
++	version := 0
++	if change != nil {
++		version = change.Version
++	}
++	if v := r.URL.Query().Get("version"); v != "" {
++		version, _ = strconv.Atoi(v)
++	}
++	results := append([]CheckResult(nil), ws.checks[fmt.Sprintf("%d/%d", number, version)]...)
++	h.mu.Unlock()
++	if change == nil {
++		fail(w, http.StatusNotFound, "change_not_found", "change not found")
++		return
++	}
++	slices.SortFunc(results, func(a, b CheckResult) int { return strings.Compare(a.Name, b.Name) })
++	items := []map[string]any{}
++	for _, c := range results {
++		items = append(items, map[string]any{"name": c.Name, "change": number, "version": version, "status": c.Status})
++	}
++	h.page(w, r, items)
++}
++
+ // git serves /git/<org>/<slug>.git/... with HTTP Basic: the password is the
+ // credential and the user name is ignored, as on Parley.
+ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {

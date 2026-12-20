@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ const (
 	RouteBranch         = "GET /repos/{owner}/{repo}/branches/{branch}"
 	RouteRequiredChecks = "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks"
 	RouteIssues         = "GET /repos/{owner}/{repo}/issues"
+	RouteCommit         = "GET /repos/{owner}/{repo}/commits/{ref...}"
+	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
 	RouteGit = "git"
 )
@@ -86,7 +89,19 @@ type repository struct {
 	git        *gitrepo.Repo
 	protection map[string]json.RawMessage // branch → required_status_checks body
 	issues     []Issue
+	checkRuns  map[string][]CheckRun // commit → its check runs
 }
+
+// CheckRun is a check run of a commit; Conclusion is "" while it has none.
+type CheckRun struct {
+	Name       string
+	Status     string // queued, in_progress or completed
+	Conclusion string
+}
+
+// CheckRunPage is how many check runs a page holds: the API pages them by
+// 30 whatever per_page asks, with a Link header's rel="next".
+const CheckRunPage = 30
 
 // Hub is a running fake GitHub API.
 type Hub struct {
@@ -301,6 +316,8 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteBranch, h.route(RouteBranch, h.getBranch))
 	mux.HandleFunc(RouteRequiredChecks, h.route(RouteRequiredChecks, h.getRequiredChecks))
 	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
+	mux.HandleFunc(RouteCommit, h.route(RouteCommit, h.getCommit))
+	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
 			h.route(RouteGit, h.git)(w, r)
@@ -402,7 +419,7 @@ func answer(w http.ResponseWriter, status int, body any) {
 func (h *Hub) repo(fullName string) *repository {
 	r, ok := h.repos[fullName]
 	if !ok {
-		r = &repository{full: fullName, protection: map[string]json.RawMessage{}}
+		r = &repository{full: fullName, protection: map[string]json.RawMessage{}, checkRuns: map[string][]CheckRun{}}
 		h.repos[fullName] = r
 	}
 	return r
@@ -537,6 +554,83 @@ func (h *Hub) listIssues(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <%s>; rel="last"`, (&next).String(), (&last).String()))
 	}
 	answer(w, http.StatusOK, items)
+}
+
+// SetCheckRuns sets the check runs of the commit sha of the repository
+// fullName; nil leaves it with none.
+func (h *Hub) SetCheckRuns(fullName, sha string, runs []CheckRun) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	repo := h.repo(fullName)
+	if repo.checkRuns == nil {
+		repo.checkRuns = map[string][]CheckRun{}
+	}
+	repo.checkRuns[sha] = append([]CheckRun(nil), runs...)
+}
+
+// fullSHA matches a commit id as the API takes it in place of a ref.
+var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// getCommit answers the commit a branch name or a full commit id names, as
+// {sha}; anything else is 422 "No commit found for SHA: <ref>", as GitHub
+// answers it.
+func (h *Hub) getCommit(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	ref := r.PathValue("ref")
+	sha := repo.git.Head(ref)
+	if sha == "" && fullSHA.MatchString(ref) {
+		sha = ref
+	}
+	if sha == "" {
+		fail(w, http.StatusUnprocessableEntity, "No commit found for SHA: "+ref)
+		return
+	}
+	answer(w, http.StatusOK, map[string]any{
+		"sha": sha, "url": h.URL() + "/repos/" + repo.full + "/commits/" + sha,
+		"commit": map[string]any{"message": "a commit"},
+	})
+}
+
+// listCheckRuns answers a page of the commit's check runs,
+// {total_count, check_runs: [{name, status, conclusion}]}, CheckRunPage to
+// a page whatever per_page says, with a Link header's rel="next" while
+// more follow.
+func (h *Hub) listCheckRuns(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	page := 1
+	if v := r.URL.Query().Get("page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			page = n
+		}
+	}
+	h.mu.Lock()
+	runs := append([]CheckRun(nil), repo.checkRuns[r.PathValue("sha")]...)
+	h.mu.Unlock()
+	start := min((page-1)*CheckRunPage, len(runs))
+	end := min(start+CheckRunPage, len(runs))
+	items := []map[string]any{}
+	for i, run := range runs[start:end] {
+		var conclusion any
+		if run.Conclusion != "" {
+			conclusion = run.Conclusion
+		}
+		items = append(items, map[string]any{"id": start + i + 1, "name": run.Name, "status": run.Status, "conclusion": conclusion})
+	}
+	if end < len(runs) {
+		next := *r.URL
+		next.Scheme, next.Host = "http", h.addr
+		q := next.Query()
+		q.Set("page", strconv.Itoa(page+1))
+		next.RawQuery = q.Encode()
+		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next"`, (&next).String()))
+	}
+	answer(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": items})
 }
 
 // git serves /<owner>/<repo>.git/... with HTTP Basic: the password is the

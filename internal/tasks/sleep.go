@@ -378,14 +378,16 @@ func (r *Runner) SendSystem(ctx context.Context, n int64, text, reason string) e
 }
 
 // StartLoops delivers the check-ins that fell due while the server was
-// down, then runs the sleep check every Options.SleepCheckEvery and the
-// check-ins every Options.CheckinTick until Shutdown.
+// down, then runs the sleep check every Options.SleepCheckEvery, the
+// check-ins every Options.CheckinTick and the CI poll every
+// Options.CIPollEvery until Shutdown.
 func (r *Runner) StartLoops() {
 	if err := r.RunCheckins(WithRunner(r.base, r)); err != nil && !errors.Is(err, errStopping) {
 		r.log.Warn("delivering the check-ins due while the server was down", "error", err)
 	}
 	r.every(r.opts.SleepCheckEvery, "the sleep check", r.RunSleepCheck)
 	r.every(r.opts.CheckinTick, "delivering the check-ins", r.RunCheckins)
+	r.every(r.opts.CIPollEvery, "polling CI", r.RunCIPoll)
 }
 
 // every runs fn every interval, with a context carrying the runner, until

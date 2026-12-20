@@ -268,6 +268,23 @@ var schema = []string{
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_checkins_task ON outpost_checkins (task_number, state)`,
 	`CREATE INDEX IF NOT EXISTS outpost_checkins_due ON outpost_checkins (state, next_at)`,
+	// outpost_ci_waits holds the waits for CI of task task_number: the
+	// commit sha the branch ref pointed at when the wait started. state is
+	// waiting until the hub reports every check completed (passed or
+	// failed), 60 minutes pass (timed_out) or the ref moves to another
+	// commit (replaced, by a new wait on it), with finished_at. Times are
+	// RFC 3339 UTC with milliseconds, on the server's clock of the task
+	// rules.
+	`CREATE TABLE IF NOT EXISTS outpost_ci_waits (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_number INTEGER NOT NULL,
+	ref TEXT NOT NULL,
+	sha TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('waiting', 'passed', 'failed', 'timed_out', 'replaced')),
+	started_at TEXT NOT NULL,
+	finished_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_ci_waits_state ON outpost_ci_waits (state, id)`,
 }
 
 // columns are the columns added to tables that released databases already

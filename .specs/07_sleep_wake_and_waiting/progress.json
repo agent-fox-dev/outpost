@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "sleep_wake_and_waiting",
   "schema_version": 3,
-  "updated_at": "2026-12-20T16:03:42Z",
+  "updated_at": "2026-12-20T16:10:37Z",
   "activation": {
     "profile": "full",
     "intent_hash": "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c",
@@ -560,7 +560,200 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_Start",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            },
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "5ad321c798be8e418237c66e7a89d0515053b3e2f516b44ac5ec84a4a254c509"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_Result",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_Timeout",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_NewerPush",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_NoCI",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "fa7c8edb7c8a59965065b035ac5231f67a4c297fae554c04d4da6afa1781d97c"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "9397673a75454fd4be3d4452f4188575e0ecda530bf6664dd0e2a6ae301492f5"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "25a4de88ef69aa1fd67d5299fb58c3fded429e8676ce3fea8de4e842cd5fb935"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "93553a0d6ea12e2d4776e0fabcb435b486a70e62c4e1a8127f38616f7974766f"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "b0b0e37db11f598ac04a8d02f6a2584fb616ab59426ffa4c8f164966272f5da1"
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "5ad321c798be8e418237c66e7a89d0515053b3e2f516b44ac5ec84a4a254c509"
+        },
+        {
+          "path": "internal/mcp/tools.go",
+          "sha256": "ac73347d446d922acca5a7fcf4be86c068b059023abd99f2509bfc8cc053898a"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "8d52335169bb85865868a672978e8c8e3dbe127f19f4659acf90eafb6066f6bd"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "6c912ec716b2913274d4b46c4b5540026b5e67e98753dd69bd48a958df56a7c1"
+        },
+        {
+          "path": "internal/tasks/ciwait.go",
+          "sha256": "9afc1900d2edfc8386d71dd01e4e872b7e9768da792687320e3163a858e334cb"
+        },
+        {
+          "path": "internal/tasks/ciwait_test.go",
+          "sha256": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "96df6e574ef55728b20b7e3a32f92a17450e33ff267c19a8a51f60028c36d966"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "deb8b80b7907e0105732459142c82791db8a5c7cd322a42c64d0b8f322bdeddc"
+        }
+      ]
     },
     {
       "id": 4,

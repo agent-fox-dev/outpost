@@ -96,4 +96,15 @@ func init() {
 		}),
 		Method: http.MethodDelete, Path: "/tasks/{number}/checkins/{id}",
 	})
+	MustRegister(Tool{
+		Name: "wait_for_ci",
+		Description: "Wait for the CI of the commit a branch points at on the workspace's hub: the task's agent is " +
+			"resumed with the result, or with a timeout notice after 60 minutes, the task woken if it is asleep. " +
+			"A newer push to the branch replaces the wait.",
+		InputSchema: Object(map[string]Property{
+			"number": number,
+			"ref":    {Type: String, Description: "The branch, such as outpost/<number>.", Required: true},
+		}),
+		Method: http.MethodPost, Path: "/tasks/{number}/ci-waits",
+	})
 }

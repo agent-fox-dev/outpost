@@ -251,6 +251,59 @@ type Hub interface {
 	// that exists, and returns its clone URL; ErrNoForks on a hub without
 	// forks.
 	CreateFork(ctx context.Context, name string) (cloneURL string, err error)
+	// ResolveRef answers the commit ref, a branch, points at in the
+	// repository, or, on Parley with source given, in the workspace source
+	// (a task fork); a ref the hub does not know wraps ErrRefNotFound. A
+	// hub without CI answers a *CapabilityError.
+	ResolveRef(ctx context.Context, source, ref string) (sha string, err error)
+	// CIStatus answers the CI result of the commit ref.SHA of the branch
+	// ref.Ref: pending until every check completed, then passed or failed,
+	// with each check's name and conclusion. A hub without CI answers a
+	// *CapabilityError.
+	CIStatus(ctx context.Context, ref CIRef) (CIResult, error)
+}
+
+// ErrRefNotFound is wrapped by ResolveRef's error for a ref the hub does
+// not know.
+var ErrRefNotFound = errors.New("ref not found")
+
+// The states of a CI result.
+const (
+	CIPending = "pending"
+	CIPassed  = "passed"
+	CIFailed  = "failed"
+)
+
+// CIRef is a commit whose CI is asked: the commit SHA of the branch Ref,
+// in the workspace SourceWorkspace on Parley (a task fork; the hub's own
+// workspace when empty).
+type CIRef struct {
+	SourceWorkspace string
+	Ref             string
+	SHA             string
+}
+
+// CIResult is the CI of a commit: its State and its checks.
+type CIResult struct {
+	State  string
+	Checks []CICheck
+}
+
+// CICheck is one check of a commit's CI and its conclusion, as the hub
+// gives it.
+type CICheck struct {
+	Name       string
+	Conclusion string
+}
+
+// refPath escapes each segment of a ref for a URL path, keeping its
+// slashes.
+func refPath(ref string) string {
+	parts := strings.Split(ref, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
 }
 
 // ErrNoForks is CreateFork's error on a hub that has no forks.

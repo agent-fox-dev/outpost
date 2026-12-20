@@ -1237,6 +1237,56 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/ci-waits:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: waitForCI
+      summary: Wait for the CI of a branch's head
+      description: |
+        The task's owner only, or its agent with the session token;
+        anyone else is answered 404 "task not found". A personal access
+        token needs `tasks:drive`. The ref's head commit is read on the
+        workspace's hub (on Parley in the task's fork) and Outpost asks the
+        hub for its CI every minute; the task may sleep meanwhile. When
+        every check of the commit completed, the wait is passed (each
+        concluded success, neutral or skipped, and one success) or failed,
+        and "CI for <ref> at <sha7>: passed|failed" with one line
+        "<check>: <conclusion>" per check, by name, is delivered to the
+        task as a message by outpost, waking it when asleep; after 60
+        minutes without a result, "No CI result for <ref> at <sha7> after
+        60 minutes". When the ref's head moves while waiting, the wait is
+        replaced by one on the new head, whose 60 minutes start again, with
+        a notice. In this order, nothing stored for a refused wait: no ref
+        answers 400 "ref is required", a hub without CI 409 "capability ci
+        unavailable: plain Git reports no CI", a hub that does not answer
+        503 "hub <name> unreachable: <reason>", a ref the hub does not know
+        400 "ref <ref> not found". An archived task answers 409 "task is
+        archived".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { type: string, description: "The branch, such as outpost/<number>." }
+      responses:
+        "201":
+          description: The wait
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CIWait"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/messages:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2575,6 +2625,16 @@ components:
         note: { type: string }
         state: { type: string, enum: [scheduled, done, cancelled] }
         created_at: { type: string, format: date-time }
+
+    CIWait:
+      type: object
+      required: [id, ref, sha, state, started_at]
+      properties:
+        id: { type: integer }
+        ref: { type: string }
+        sha: { type: string, description: "The commit whose CI is waited for." }
+        state: { type: string, enum: [waiting, passed, failed, timed_out, replaced] }
+        started_at: { type: string, format: date-time }
 
     TaskScript:
       type: object
