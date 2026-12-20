@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "event_stream_and_mcp",
   "schema_version": 3,
-  "updated_at": "2026-12-20T13:34:11Z",
+  "updated_at": "2026-12-20T13:44:21Z",
   "activation": {
     "profile": "full",
     "intent_hash": "a06458f8a512987c938fff488540e8b7613c64b636938699287d87f1699d43a7",
@@ -214,7 +214,215 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_ReplaysThenFollows",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_RejectsBadIds",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_Keepalive",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_DropsASlowClient",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_ScopesAndFilter",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_TenViewers",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "8840e68cc6ab1185a181326f01aa5e96f67ddafea2a16e2ddebfa5eb3d6713ca"
+        },
+        {
+          "path": "internal/events/eventstest/client.go",
+          "sha256": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+        },
+        {
+          "path": "internal/events/stream.go",
+          "sha256": "69a0235483e135fab378481fbc4edc5dabd513a0e2133e1f27008f3d6655cdfd"
+        },
+        {
+          "path": "internal/events/stream_test.go",
+          "sha256": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "36c48be121b3ec9136fae1fdc1262cc3aa9336db4b3bdf406f65ae48a99d33f7"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "996e09e2c79585d5be20850971807d56bcc9b718e0e475aeecdeadcf2697a5a9"
+        }
+      ]
     },
     {
       "id": 3,

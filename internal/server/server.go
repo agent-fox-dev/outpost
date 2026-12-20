@@ -64,6 +64,9 @@ type Options struct {
 	// EventsPruneEvery is how often the running server deletes events
 	// older than 7 days; zero means events.PruneEvery.
 	EventsPruneEvery time.Duration
+	// EventKeepalive is how often an idle event stream sends a comment
+	// line; zero means events.KeepaliveEvery.
+	EventKeepalive time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -93,6 +96,7 @@ type Server struct {
 
 	eventsPruneEvery time.Duration
 	stopEvents       func()
+	stream           *events.Handler
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -226,6 +230,14 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
 	ws.Register(api.APIGroup())
 
+	// The event stream sits behind membership and the scope team:read.
+	keepalive := opts.EventKeepalive
+	if keepalive <= 0 {
+		keepalive = events.KeepaliveEvery
+	}
+	stream := &events.Handler{DB: db, TeamID: teamID, Keepalive: keepalive}
+	stream.Register(api.APIGroup())
+
 	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts)
 
 	// The pruner and the sweeper start last, once nothing can fail:
@@ -244,7 +256,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	return &Server{
 		api: api, db: db, teamID: teamID, vault: v, engine: eng,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
-		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents,
+		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		runner: runner,
 	}, nil
 }
@@ -343,12 +355,15 @@ func (s *Server) Start() error {
 func (s *Server) Addr() string { return s.api.Addr() }
 
 // Shutdown stops the task runner, which writes nothing after, then the
-// volume sweeper and the audit pruner, then the server.
+// volume sweeper and the pruners, ends the open event streams, then stops
+// the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	runnerErr := s.runner.Shutdown(ctx)
 	s.stopSweeper()
 	s.stopPruner()
 	s.stopEvents()
+	// Open streams would hold the drain until its timeout.
+	s.stream.Close()
 	return errors.Join(runnerErr, s.api.Shutdown(ctx))
 }
 
@@ -378,6 +393,9 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
 // SweepEvery is how often the running server deletes the volumes of tasks
 // archived long ago.
 func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }
+
+// EventKeepalive is how often an idle event stream sends a comment line.
+func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }
 
 // EventsPruneEvery is how often the running server deletes old events.
 func (s *Server) EventsPruneEvery() time.Duration { return s.eventsPruneEvery }

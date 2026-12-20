@@ -795,6 +795,57 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /events:
+    get:
+      operationId: streamEvents
+      summary: The stream of the changes the caller may see
+      description: |
+        A member's credential; a personal access token needs `team:read`,
+        and without `tasks:read` no task event is sent. Server-sent events:
+        every event the caller may see after the id given by the
+        Last-Event-ID header, else by `after`, else the newest id issued,
+        in order, then each new one as it is committed. Each event is
+        `id: <id>`, `event: <type>` and `data: <one-line JSON>` lines and a
+        blank line, the data an Event. A task's events are its owner's, a
+        workspace's every member's. An idle stream sends the comment line
+        `: keepalive` every 15 s; a stream more than 1000 events behind is
+        closed, and the client reconnects with its last id. An id below the
+        highest pruned (events are kept 7 days) answers 410 "event <id> is
+        older than 7 days; reload", one above the newest id issued 400
+        "unknown event id <id>", one that is not a whole number 400 "after
+        must be an event id".
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The id of the last event received; wins over after.
+          schema: { type: string }
+        - name: after
+          in: query
+          required: false
+          description: The event id to stream after.
+          schema: { type: string }
+        - name: task
+          in: query
+          required: false
+          description: |
+            Only this task's events. Needs `tasks:read`; a task that is
+            not the caller's answers 404 "task not found".
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Server-sent events whose data are Event objects.
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+
   /tasks:
     post:
       operationId: createTask
@@ -1690,6 +1741,23 @@ components:
               $ref: "#/components/schemas/Token"
 
   schemas:
+    Event:
+      type: object
+      description: |
+        One recorded change. A task's event carries task_number, a
+        workspace's workspace_id. The data by type: task.created {number,
+        title, workspace {id, name}}; task.state {from, to}; task.transcript
+        {seq, kind, author, data}; task.message {id, state}; task.archived
+        {number, from}; workspace.state {workspace_id, from, to, reason}.
+      required: [id, at, type, data]
+      properties:
+        id: { type: integer }
+        at: { type: string, format: date-time }
+        type: { type: string }
+        task_number: { type: integer }
+        workspace_id: { type: string }
+        data: { type: object }
+
     Error:
       type: object
       required: [error]
