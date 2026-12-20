@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -98,6 +99,8 @@ type Runner struct {
 	scripts map[int64]int
 	// services are the services started in each task's container.
 	services map[int64]*serviceSet
+	// turns are the messages whose turn each task's agent is taking.
+	turns    map[int64]Message
 	shutdown sync.Once
 }
 
@@ -138,7 +141,7 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 		db: db, vault: v, eng: eng, openHub: openHub, opts: opts, log: slog.Default(),
 		base: ctx, cancel: cancel,
 		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
-		holds: map[int64]int{}, scripts: map[int64]int{}, services: map[int64]*serviceSet{},
+		holds: map[int64]int{}, scripts: map[int64]int{}, services: map[int64]*serviceSet{}, turns: map[int64]Message{},
 	}
 }
 
@@ -775,6 +778,7 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 		}
 		r.appendEvent(ctx, t, ev.Kind, "", eventData(ev))
 		if ev.Kind == agent.KindResult {
+			r.resultOf(ctx, t, r.setTurn(t.number, Message{}), ev)
 			r.turnEnded(ctx, t)
 			afterResult = true
 		}
@@ -792,13 +796,52 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 	}
 }
 
+// setTurn records m as the message whose turn task n's agent takes, the
+// zero Message for none, and answers the one it replaced.
+func (r *Runner) setTurn(n int64, m Message) Message {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prev := r.turns[n]
+	if m.ID == "" {
+		delete(r.turns, n)
+	} else {
+		r.turns[n] = m
+	}
+	return prev
+}
+
+// resultOf acts on the result ev of the turn of message m: a check-in's
+// turn that ended in an error notifies the task's owner.
+func (r *Runner) resultOf(ctx context.Context, t *task, m Message, ev agent.Event) {
+	if failed, _ := ev.Data["is_error"].(bool); !failed || m.Source != SourceCheckin {
+		return
+	}
+	ctx = clock.With(ctx, r.opts.Now)
+	err := r.write(func() error {
+		return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+			return notify.Notify(ctx, tx, notify.Event{
+				Type: notify.TypeCheckinFailed, Title: fmt.Sprintf("Check-in failed on task %d", t.number),
+				Body: strings.TrimPrefix(m.Text, checkinPrefix), Link: fmt.Sprintf("/tasks/%d", t.number),
+			}, []string{t.ownerID})
+		})
+	})
+	if err != nil && !errors.Is(err, errStopping) {
+		r.log.Warn("notifying a failed check-in", "task", t.number, "error", err)
+	}
+}
+
 // agentTurnStarted moves an idle task to working, under its lock, for a
 // turn the agent started by itself; a task in any other state stays.
 func (r *Runner) agentTurnStarted(ctx context.Context, t *task) {
 	unlock := r.lock(t.number)
 	defer unlock()
-	if _, err := r.moveState(ctx, t.number, StateWorking, "", StateIdle); err != nil && !errors.Is(err, errStopping) {
+	moved, err := r.moveState(ctx, t.number, StateWorking, "", StateIdle)
+	if err != nil && !errors.Is(err, errStopping) {
 		r.log.Warn("starting the agent's own turn", "task", t.number, "error", err)
+	}
+	if moved {
+		// The turn is the agent's own, not a message's.
+		r.setTurn(t.number, Message{})
 	}
 }
 
@@ -871,7 +914,10 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 		return err
 	}
 	r.appendEvent(ctx, t, agent.KindUser, m.Author, map[string]any{"text": m.Text, "mode": m.Mode})
+	// Recorded before the agent has it: the turn's result may come at once.
+	r.setTurn(t.number, m)
 	if err := give(ar.run, m.Text); err != nil {
+		r.setTurn(t.number, Message{})
 		r.notice(ctx, t, "the agent did not take the message, which is queued again: "+err.Error())
 		r.stopAgent(t.number)
 		err := r.write(func() error {

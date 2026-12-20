@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/agent-fox-dev/outpost/internal/asks"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 )
 
 // Person is a member as a decision names them.
@@ -97,7 +98,8 @@ func handlerOf(kind string) Handler {
 	return handlers.m[kind]
 }
 
-// Create stores the open decision n in tx and answers it. It returns the
+// Create stores the open decision n in tx, notifies its addressee, and
+// answers it. It returns the
 // error of the first rule n breaks, and stores nothing: a known kind;
 // exactly one of a task and an item; a task that exists; To only for an
 // approval or an item's decision; an approval's and an item decision's To
@@ -144,7 +146,23 @@ func Create(ctx context.Context, tx *sql.Tx, n New) (Decision, error) {
 	if err != nil {
 		return Decision{}, err
 	}
-	return fromAsk(a), nil
+	d := fromAsk(a)
+	return d, notify.Notify(ctx, tx, notify.Event{
+		Type: notify.TypeDecision, Title: "Decision: " + d.Title, Body: cut(d.Body, maxNotifiedBody),
+		Link: "/decisions/" + d.ID,
+	}, []string{d.To.ID})
+}
+
+// maxNotifiedBody is the most of a decision's body its notification
+// carries, in characters.
+const maxNotifiedBody = 500
+
+// cut is s cut at n characters.
+func cut(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
 }
 
 // checkAddressee checks the To of an approval or an item's decision.

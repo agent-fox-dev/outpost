@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/store"
@@ -101,6 +102,10 @@ type Options struct {
 	NotifyTick time.Duration
 	// Logger is the server's logger; nil means slog.Default().
 	Logger *slog.Logger
+	// NotifyCommand is run with sh -c for each workspace turning red or
+	// held and each decision, the event as JSON on its standard input;
+	// empty for none.
+	NotifyCommand string
 	// PreviewWait and TerminalWait bound how long a preview request waits
 	// for its port and a terminal for its task's container; zero means
 	// 30 s and 60 s.
@@ -131,6 +136,7 @@ type Server struct {
 	stopPruner  func()
 	sweepEvery  time.Duration
 	stopSweeper func()
+	notify      *notify.Worker
 	runner      *tasks.Runner
 
 	eventsPruneEvery time.Duration
@@ -265,6 +271,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	agentAccounts.Register(meGroup, teamGroup)
 	memberSecrets := &secrets.Handlers{DB: db, Vault: v, TeamID: teamID}
 	memberSecrets.Register(meGroup, teamGroup)
+	(&notify.Handlers{DB: db, Vault: v}).Register(meGroup)
 	teamGroup.GET("/audit", team.AdminOnly(db.SqlDB, audit.ReadHandler(db.SqlDB)))
 
 	eng := opts.Engine
@@ -309,12 +316,18 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		renewEvery = sessions.RenewEvery
 	}
 	stopRenewer := sessions.StartRenewer(context.Background(), db, eng, renewEvery, time.Now)
+	notifyTick := opts.NotifyTick
+	if notifyTick <= 0 {
+		notifyTick = notify.Tick
+	}
+	notifier := notify.NewWorker(db.SqlDB, v, opts.NotifyCommand, opts.logger(), opts.Now)
+	notifier.Start(notifyTick)
 	return &Server{
 		api: api, db: db, teamID: teamID, vault: v, engine: eng,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
-		runner: runner,
+		runner: runner, notify: notifier,
 	}, nil
 }
 
@@ -377,12 +390,13 @@ func requirePermission(resource, action string) echo.MiddlewareFunc {
 
 // loadVault loads the secret key from apikit's configuration directory,
 // creating it only while no sealed value is stored: no agent account or
-// team key, no secret, and no workspace with a credential.
+// team key, no secret, no workspace with a credential and no webhook.
 func loadVault(ctx context.Context, db *apikit.DB) (*vault.Vault, error) {
 	var sealed int
 	if err := db.SqlDB.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)
-		      + (SELECT COUNT(*) FROM outpost_workspaces WHERE length(credential) > 0)`,
+		      + (SELECT COUNT(*) FROM outpost_workspaces WHERE length(credential) > 0)
+		      + (SELECT COUNT(*) FROM outpost_notify_settings WHERE length(webhook_secret) > 0)`,
 	).Scan(&sealed); err != nil {
 		return nil, fmt.Errorf("counting the sealed values: %w", err)
 	}
@@ -420,6 +434,7 @@ func (s *Server) Start() error {
 	defer s.stopSweeper()
 	defer s.stopEvents()
 	defer s.stopRenewer()
+	defer s.notify.Stop()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
@@ -443,6 +458,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopPruner()
 	s.stopEvents()
 	s.stopRenewer()
+	s.notify.Stop()
 	// Open streams would hold the drain until its timeout.
 	s.stream.Close()
 	return errors.Join(runnerErr, s.api.Shutdown(ctx))
@@ -450,6 +466,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 // Echo is the server's Echo instance.
 func (s *Server) Echo() *echo.Echo { return s.api.Echo() }
+
+// Notify is the server's notification worker.
+func (s *Server) Notify() *notify.Worker { return s.notify }
 
 // DB is the database the server opened.
 func (s *Server) DB() *apikit.DB { return s.db }

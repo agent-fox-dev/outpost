@@ -63,6 +63,9 @@ type Checkin struct {
 
 const checkinColumns = `id, next_at, every_minutes, until, note, state, created_at`
 
+// checkinPrefix starts the message a check-in delivers.
+const checkinPrefix = "Check-in: "
+
 func scanCheckin(row scanner) (Checkin, error) {
 	var c Checkin
 	var every sql.NullInt64
@@ -325,7 +328,7 @@ func (r *Runner) RunCheckins(ctx context.Context) error {
 	}
 	var errs []error
 	for _, d := range due {
-		if err := r.SendSystem(ctx, d.task, "Check-in: "+d.note, "a check-in"); err != nil {
+		if err := r.SendSystem(ctx, d.task, checkinPrefix+d.note, "a check-in"); err != nil {
 			if errors.Is(err, errStopping) {
 				return err
 			}

@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
@@ -80,8 +81,8 @@ type RequestSpec struct {
 }
 
 // CreateRequest stores an open request of the spec in tx, addressed to To
-// as given (no redirect), and answers it. Confirm's options are yes and
-// no, a question's none.
+// as given (no redirect), notifies its addressee, and answers it.
+// Confirm's options are yes and no, a question's none.
 func CreateRequest(ctx context.Context, tx *sql.Tx, spec RequestSpec) (Ask, error) {
 	options := spec.Options
 	switch spec.Kind {
@@ -90,10 +91,17 @@ func CreateRequest(ctx context.Context, tx *sql.Tx, spec RequestSpec) (Ask, erro
 	case KindQuestion:
 		options = []string{}
 	}
-	return Insert(ctx, tx, Ask{
+	a, err := Insert(ctx, tx, Ask{
 		ID: uuid.NewString(), Type: TypeRequest, TaskNumber: spec.TaskNumber, Kind: spec.Kind,
 		Text: spec.Question, Options: options, ToID: spec.To, Source: spec.Source,
 	})
+	if err != nil {
+		return Ask{}, err
+	}
+	return a, notify.Notify(ctx, tx, notify.Event{
+		Type: notify.TypeRequest, Title: fmt.Sprintf("Task %d asks you", a.TaskNumber), Body: a.Text,
+		Link: fmt.Sprintf("/tasks/%d", a.TaskNumber),
+	}, []string{a.ToID})
 }
 
 // requestView is a request as the API answers it.
@@ -323,10 +331,13 @@ func (h *Handlers) answer(c echo.Context) error {
 			}
 			return refuseClosed(state)
 		}
-		return audit.Record(ctx, tx, audit.Entry{
+		if err := audit.Record(ctx, tx, audit.Entry{
 			At: now, Actor: audit.ActorFrom(c), Action: ActionRequestAnswer, SubjectKind: SubjectRequest, SubjectID: a.ID,
 			Details: map[string]any{"task_number": a.TaskNumber, "kind": a.Kind},
-		})
+		}); err != nil {
+			return err
+		}
+		return notifyAnswer(ctx, tx, a, me, answer)
 	})
 	if err != nil {
 		return err
@@ -339,6 +350,21 @@ func (h *Handlers) answer(c echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusOK, viewOfRequest(a))
+}
+
+// notifyAnswer tells the task's owner of an answer by someone else.
+func notifyAnswer(ctx context.Context, tx *sql.Tx, a Ask, by, answer string) error {
+	var owner string
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM outpost_tasks WHERE number = ?`, a.TaskNumber).Scan(&owner); err != nil {
+		return err
+	}
+	if owner == by {
+		return nil
+	}
+	return notify.Notify(ctx, tx, notify.Event{
+		Type: notify.TypeAnswer, Title: fmt.Sprintf("%s answered on task %d", usernameOf(ctx, tx, by), a.TaskNumber),
+		Body: answer, Link: fmt.Sprintf("/tasks/%d", a.TaskNumber),
+	}, []string{owner})
 }
 
 // refuseClosed refuses an answer to a request in the state, nil for an

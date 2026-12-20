@@ -207,6 +207,49 @@ var schema = []string{
 	created_at TEXT NOT NULL,
 	delivered_at TEXT
 )`,
+	// outpost_notify_events is what happened that people are told of: a
+	// request or a decision addressed to them, an answer, a workspace
+	// turning red or held, a check-in that failed. link is a path relative
+	// to the server's URL.
+	`CREATE TABLE IF NOT EXISTS outpost_notify_events (
+	id TEXT NOT NULL PRIMARY KEY,
+	type TEXT NOT NULL,
+	title TEXT NOT NULL,
+	body TEXT NOT NULL,
+	link TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	// outpost_notifications is an event told to one member.
+	`CREATE TABLE IF NOT EXISTS outpost_notifications (
+	id TEXT NOT NULL PRIMARY KEY,
+	event_id TEXT NOT NULL REFERENCES outpost_notify_events(id),
+	user_id TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	// outpost_deliveries is a notification for a member's webhook, or an
+	// event for the server's notify command, until it is delivered or has
+	// failed four times.
+	`CREATE TABLE IF NOT EXISTS outpost_deliveries (
+	id TEXT NOT NULL PRIMARY KEY,
+	notification_id TEXT,
+	event_id TEXT,
+	target TEXT NOT NULL CHECK (target IN ('webhook', 'command')),
+	state TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'failed')),
+	attempts INTEGER NOT NULL DEFAULT 0,
+	next_at TEXT NOT NULL,
+	last_error TEXT NOT NULL DEFAULT ''
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_deliveries_due ON outpost_deliveries (state, next_at)`,
+	// outpost_notify_settings is a member's notification settings: browser
+	// is a JSON object of type to bool (a type absent is on), webhook_types
+	// a JSON array, webhook_secret sealed with the vault.
+	`CREATE TABLE IF NOT EXISTS outpost_notify_settings (
+	user_id TEXT NOT NULL PRIMARY KEY,
+	browser TEXT NOT NULL DEFAULT '{}',
+	webhook_url TEXT,
+	webhook_types TEXT NOT NULL DEFAULT '[]',
+	webhook_secret BLOB
+)`,
 	// outpost_asks holds what agents and the item engine ask people:
 	// requests (type request, kind question, choice or confirm) and
 	// decisions (type decision, kind of package decisions). text is a

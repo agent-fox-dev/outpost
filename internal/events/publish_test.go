@@ -129,11 +129,13 @@ func TestPublish_OneEventPerChange(t *testing.T) {
 		t.Errorf("task.archived: %v", got[1].Data)
 	}
 
-	// A recheck turning the workspace red.
+	// A recheck turning the workspace red: workspace.state, then a
+	// notification for each of the three members.
 	n4 := newest(t, s.Server)
 	s.TurnWorkspaceRed(t)
 	got = after(t, s.Server, n4)
-	checkTypes(t, "a recheck turning the workspace red", got, events.WorkspaceState)
+	checkTypes(t, "a recheck turning the workspace red", got, events.WorkspaceState,
+		"notification.workspace_red", "notification.workspace_red", "notification.workspace_red")
 	w := got[0]
 	if w.WorkspaceID.String != wsID || w.Data["workspace_id"] != wsID || w.Data["from"] != "green" ||
 		w.Data["to"] != "red" || w.Data["reason"] == "" || w.Data["reason"] == nil {

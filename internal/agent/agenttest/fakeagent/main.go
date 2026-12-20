@@ -220,6 +220,8 @@ type directive struct {
 }
 
 func parse(text string) directive {
+	// A check-in's message is read as its note.
+	text = strings.TrimPrefix(strings.TrimSpace(text), "Check-in: ")
 	verb, arg, _ := strings.Cut(strings.TrimSpace(text), " ")
 	switch verb {
 	case "sleep", "late", "say", "exit":

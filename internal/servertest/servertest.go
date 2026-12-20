@@ -29,6 +29,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
@@ -326,6 +327,9 @@ func (s *Server) LocalEngine() *enginetest.Local {
 
 // Tasks is the server's runner of task sessions.
 func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+
+// Notify is the server's notification worker.
+func (s *Server) Notify() *notify.Worker { return s.srv.Notify() }
 
 // AuditPruneEvery is how often the server removes old audit entries.
 func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }

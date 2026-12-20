@@ -834,3 +834,33 @@ func TestServe_SessionURL(t *testing.T) {
 		}
 	}
 }
+
+func TestServe_NotifyCommand(t *testing.T) {
+	for _, viaFlag := range []bool{true, false} {
+		out := filepath.Join(t.TempDir(), "out")
+		var args, env []string
+		if viaFlag {
+			args = []string{"--notify-command", "cat >> " + out}
+		} else {
+			env = []string{"OUTPOST_NOTIFY_COMMAND=cat >> " + out}
+		}
+		j, _ := taskServingWith(t, args, env...)
+		_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+		cliJSON(t, j, adminKey, "", nil, "workspaces", "set", "web", "--health", "true")
+		cliJSON(t, j, adminKey, "", nil, "workspaces", "recheck", "web")
+		cliJSON(t, j, adminKey, "", nil, "workspaces", "set", "web", "--health", "false")
+		cliJSON(t, j, adminKey, "", nil, "workspaces", "recheck", "web")
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			raw, _ := os.ReadFile(out)
+			var e map[string]any
+			if json.Unmarshal(raw, &e) == nil && e["type"] == "workspace_red" && e["title"] == "Workspace web is red" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("via the flag %v: the notify command wrote %q", viaFlag, raw)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}

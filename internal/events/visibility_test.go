@@ -3,6 +3,7 @@ package events_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/txsvc/apikit"
@@ -57,7 +58,9 @@ func TestVisibility_OwnerAndTeam(t *testing.T) {
 		for _, m := range team {
 			var want []int64
 			for _, e := range all {
-				if e.Type == events.WorkspaceState || (e.TaskNumber.Valid && owners[e.TaskNumber.Int64] == m.ID) {
+				// A notification is its member's alone.
+				if e.Type == events.WorkspaceState || (e.TaskNumber.Valid && owners[e.TaskNumber.Int64] == m.ID) ||
+					(strings.HasPrefix(e.Type, "notification.") && e.OwnerID == m.ID) {
 					want = append(want, e.ID)
 				}
 			}
@@ -78,7 +81,14 @@ func TestVisibility_OwnerAndTeam(t *testing.T) {
 		if err != nil {
 			rt.Fatal(err)
 		}
-		if ids, want := idsOf(got), idsOfStored(all); !slices.Equal(ids, want) {
+		// Other members' notifications stay theirs.
+		var shown []stored
+		for _, e := range all {
+			if !strings.HasPrefix(e.Type, "notification.") || e.OwnerID == team[0].ID {
+				shown = append(shown, e)
+			}
+		}
+		if ids, want := idsOf(got), idsOfStored(shown); !slices.Equal(ids, want) {
 			rt.Fatalf("with every task shown: %v, want %v", ids, want)
 		}
 	})

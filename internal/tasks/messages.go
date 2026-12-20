@@ -85,11 +85,11 @@ func sourceOf(reason string) string {
 	return SourceMessage
 }
 
-const messageColumns = `id, text, mode, state, author_id, created_at`
+const messageColumns = `id, text, mode, state, author_id, created_at, source`
 
 func scanMessage(row scanner) (Message, error) {
 	var m Message
-	err := row.Scan(&m.ID, &m.Text, &m.Mode, &m.State, &m.Author, &m.CreatedAt)
+	err := row.Scan(&m.ID, &m.Text, &m.Mode, &m.State, &m.Author, &m.CreatedAt, &m.Source)
 	return m, err
 }
 
