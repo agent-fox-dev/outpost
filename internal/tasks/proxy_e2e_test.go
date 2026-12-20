@@ -651,3 +651,90 @@ func basicUser(header string) string {
 	}
 	return "basic " + string(b)
 }
+
+// bashTool is the fake agent's prompt that runs the command through its
+// Bash tool.
+func bashTool(command string) string {
+	b, _ := json.Marshal(map[string]string{"command": command})
+	return "tool Bash " + string(b)
+}
+
+// toolOutput is every tool output of task n's transcript, joined.
+func (p *egressed) toolOutput(t *testing.T, n int64) string {
+	t.Helper()
+	var out []string
+	for _, e := range ofKind(p.transcript(t, p.memberKey, n), "tool") {
+		out = append(out, fmt.Sprint(e.Data["output"]))
+	}
+	return strings.Join(out, "\n")
+}
+
+func TestProxy_AgentReachesAnthropic(t *testing.T) {
+	t.Parallel()
+	p := newEgressed(t, nil)
+	key := servertest.AccountCredential("mine")
+	n := p.create(t, p.memberKey, taskBody("web",
+		bashTool(`env && curl -s https://api.anthropic.com/v1/ping -H "x-api-key: $ANTHROPIC_API_KEY"`), map[string]any{"mode": "full"})).Number
+	p.waitState(t, n, "idle")
+	got := p.u.Requests("api.anthropic.com")
+	if len(got) != 1 || got[0].Header.Get("X-Api-Key") != key {
+		t.Fatalf("api.anthropic.com received %d requests, want one with the member's key", len(got))
+	}
+	out := p.toolOutput(t, n)
+	if !strings.Contains(out, "upstream api.anthropic.com") {
+		t.Fatalf("the tool's output holds no answer of the provider:\n%s", out)
+	}
+	if !strings.Contains(out, "ANTHROPIC_API_KEY=outpost:credential:ANTHROPIC_API_KEY") || strings.Contains(out, key) {
+		t.Fatal("the tool's printed environment does not hold the placeholder alone")
+	}
+}
+
+func TestProxy_GitHubSecretRefusedElsewhere(t *testing.T) {
+	t.Parallel()
+	p := newEgressed(t, nil)
+	p.s.SetSecret(t, p.memberKey, "/api/v1/me/secrets", "GH_TOKEN", "real-gh-token")
+	n := p.create(t, p.memberKey, taskBody("web",
+		bashTool(`curl -s https://api.github.com/user -H "Authorization: token $GH_TOKEN"`)+" ; "+
+			bashTool(`curl -s https://api.anthropic.com/v1/ping -H "x-api-key: $GH_TOKEN"`), map[string]any{"mode": "full"})).Number
+	p.waitState(t, n, "idle")
+	if got := p.u.Requests("api.github.com"); len(got) != 1 || got[0].Header.Get("Authorization") != "token real-gh-token" {
+		t.Fatalf("api.github.com received %d requests, want one with the real token", len(got))
+	}
+	if got := p.u.Requests("api.anthropic.com"); len(got) != 0 {
+		t.Fatalf("api.anthropic.com received %d requests, want none", len(got))
+	}
+	if out := p.toolOutput(t, n); !strings.Contains(out, "credential GH_TOKEN is not for api.anthropic.com") {
+		t.Fatalf("the tool's output holds no refusal:\n%s", out)
+	}
+}
+
+func TestProxy_CodexLoginRefreshedAndUsed(t *testing.T) {
+	t.Parallel()
+	clock := servertest.NewClock()
+	p := newEgressed(t, nil, servertest.WithClock(clock))
+	tokenEndpoint(p.u, clock.Now, http.StatusOK, 0)
+	// The fake codex agent runs a tool's command as given.
+	n, old := p.codexTask(t, servertest.CodexAuthJSON(t, clock.Now().Add(time.Minute)), map[string]any{"mode": "full",
+		"prompt": `tool curl -s https://chatgpt.com/backend-api/ping -H "Authorization: Bearer $(sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p' $HOME/.codex/auth.json)"`})
+	p.waitState(t, n, "idle")
+	if got := p.u.Requests("auth.openai.com"); len(got) != 1 {
+		t.Fatalf("auth.openai.com received %d refreshes, want one", len(got))
+	}
+	refreshed, err := accounts.ParseAuthJSON([]byte(p.storedLogin(t)))
+	if err != nil || refreshed.AccessToken == old.AccessToken {
+		t.Fatalf("the stored login was not refreshed (%v)", err)
+	}
+	got := p.u.Requests("chatgpt.com")
+	if len(got) != 1 || got[0].Header.Get("Authorization") != "Bearer "+refreshed.AccessToken {
+		t.Fatalf("chatgpt.com received %d requests, want one with the refreshed access token", len(got))
+	}
+	auth, err := os.ReadFile(filepath.Join(p.eng.VolumeDir(containerName(n)), "home", ".codex", "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{old.AccessToken, old.RefreshToken, old.IDToken, refreshed.AccessToken, refreshed.RefreshToken, refreshed.IDToken} {
+		if strings.Contains(string(auth), token) {
+			t.Fatal("the container's auth.json holds a real token")
+		}
+	}
+}

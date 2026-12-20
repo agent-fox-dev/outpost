@@ -3,7 +3,7 @@
   "spec_id": "20",
   "spec_name": "credential_proxy",
   "schema_version": 3,
-  "updated_at": "2026-12-20T23:06:55Z",
+  "updated_at": "2026-12-20T23:11:57Z",
   "activation": {
     "profile": "full",
     "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
@@ -1204,7 +1204,66 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the integration task's smoke check runs over the interception, the session environment and the placeholders tasks 1 to 5 delivered",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_AgentReachesAnthropic",
+              "passed": {
+                "at": "2026-12-20T23:11:56Z",
+                "tree": "40e6fead6f89f777be593faeebc2d23190ef234f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "67b49da565cf6d524be10d1b899f839329abf52ed4dd7935aeae615f7ad93bc1"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the integration task's smoke check runs over the bindings and the provider placeholders tasks 1, 2 and 6 delivered",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_GitHubSecretRefusedElsewhere",
+              "passed": {
+                "at": "2026-12-20T23:11:56Z",
+                "tree": "40e6fead6f89f777be593faeebc2d23190ef234f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "67b49da565cf6d524be10d1b899f839329abf52ed4dd7935aeae615f7ad93bc1"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "the integration task's smoke check runs over the Codex login refresh and its container auth.json task 4 delivered",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_CodexLoginRefreshedAndUsed",
+              "passed": {
+                "at": "2026-12-20T23:11:56Z",
+                "tree": "40e6fead6f89f777be593faeebc2d23190ef234f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "67b49da565cf6d524be10d1b899f839329abf52ed4dd7935aeae615f7ad93bc1"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
