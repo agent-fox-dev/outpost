@@ -261,7 +261,7 @@ func queued(ctx context.Context, db *sql.DB, taskID string) ([]Message, error) {
 
 // sendMessage serves POST /tasks/:n/messages {text, mode}.
 func (h *Handlers) sendMessage(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}
@@ -301,7 +301,7 @@ func (h *Handlers) sendMessage(c echo.Context) error {
 // messages serves GET /tasks/:n/messages: the queued messages, oldest
 // first.
 func (h *Handlers) messages(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}
@@ -312,9 +312,10 @@ func (h *Handlers) messages(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string][]Message{"messages": list})
 }
 
-// withdraw serves DELETE /tasks/:n/messages/:id.
+// withdraw serves DELETE /tasks/:n/messages/:id: a Driver withdraws their
+// own queued message, the owner anyone's.
 func (h *Handlers) withdraw(c echo.Context) error {
-	t, err := h.owned(c)
+	t, role, err := h.taskAt(c, RoleDriver)
 	if err != nil {
 		return err
 	}
@@ -322,7 +323,15 @@ func (h *Handlers) withdraw(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	err = h.Runner.Withdraw(c.Request().Context(), t.number, c.Param("id"), me)
+	ctx := c.Request().Context()
+	sender := me
+	if m, err := readMessage(ctx, h.DB.SqlDB, t.id, c.Param("id")); err == nil && m.Author != me {
+		if role < RoleOwner {
+			return echo.NewHTTPError(http.StatusForbidden, MsgOnlyOwner)
+		}
+		sender = m.Author
+	}
+	err = h.Runner.Withdraw(ctx, t.number, c.Param("id"), sender)
 	switch {
 	case errors.Is(err, errNoMessage), errors.Is(err, errNoTask):
 		return echo.NewHTTPError(http.StatusNotFound, err.Error())

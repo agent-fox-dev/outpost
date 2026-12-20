@@ -34,10 +34,45 @@ type Sessions struct {
 	// Admin is the team's first Admin, who holds no account.
 	Admin Member
 	A, B  Member
+	// C and D are members of a NewShared server only: C holds a
+	// claude-code API key account, D none.
+	C, D Member
 }
 
 // NewSessions starts a Sessions server with the options.
 func NewSessions(t testing.TB, opts ...Option) *Sessions {
+	t.Helper()
+	s := newSessions(t, opts)
+	s.A.ID, s.A.Key = s.MakeMember(t, "ada")
+	s.B.ID, s.B.Key = s.MakeMember(t, "bob")
+	s.A.Account = s.ConnectAccount(t, s.A.Key, "claude-code", "api_key", "ada-key")
+	s.B.Account = s.ConnectAccount(t, s.B.Key, "claude-code", "api_key", "bob-key")
+	s.serveWorkspace(t)
+	return s
+}
+
+// NewShared starts a Sessions server for tasks shared among members: A
+// (login a), B (b) and C (c), each holding a claude-code API key account,
+// and D (d), who holds none.
+func NewShared(t testing.TB, opts ...Option) *Sessions {
+	t.Helper()
+	s := newSessions(t, opts)
+	for _, m := range []struct {
+		member *Member
+		login  string
+	}{{&s.A, "a"}, {&s.B, "b"}, {&s.C, "c"}, {&s.D, "d"}} {
+		m.member.ID, m.member.Key = s.MakeMember(t, m.login)
+		if m.login != "d" {
+			m.member.Account = s.ConnectAccount(t, m.member.Key, "claude-code", "api_key", m.login+"-key")
+		}
+	}
+	s.serveWorkspace(t)
+	return s
+}
+
+// newSessions starts the server on the local engine with the fake agent,
+// and reads its Admin.
+func newSessions(t testing.TB, opts []Option) *Sessions {
 	t.Helper()
 	local := enginetest.New()
 	t.Cleanup(func() { _ = local.Close() })
@@ -45,10 +80,13 @@ func NewSessions(t testing.TB, opts ...Option) *Sessions {
 	s := &Sessions{Local: local, Workspace: "app"}
 	s.Server = New(t, append([]Option{WithEngine(local)}, opts...)...)
 	s.Admin.ID, s.Admin.Key = s.Server.AdminKey(t)
-	s.A.ID, s.A.Key = s.MakeMember(t, "ada")
-	s.B.ID, s.B.Key = s.MakeMember(t, "bob")
-	s.A.Account = s.ConnectAccount(t, s.A.Key, "claude-code", "api_key", "ada-key")
-	s.B.Account = s.ConnectAccount(t, s.B.Key, "claude-code", "api_key", "bob-key")
+	return s
+}
+
+// serveWorkspace registers the Git workspace over a new repository served
+// by plain Git.
+func (s *Sessions) serveWorkspace(t testing.TB) {
+	t.Helper()
 	s.Repo = gitrepo.New(t)
 	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", s.Repo)
 	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", s.Admin.Key, map[string]any{
@@ -58,7 +96,6 @@ func NewSessions(t testing.TB, opts ...Option) *Sessions {
 	if r.Status != http.StatusCreated {
 		t.Fatalf("registering the workspace: status %d: %s", r.Status, r.Body)
 	}
-	return s
 }
 
 // WorkspaceID is the id of the Git workspace.

@@ -176,7 +176,7 @@ func format(t time.Time) string { return t.UTC().Format(audit.TimeLayout) }
 // agent, schedules a check-in, which delivers "Check-in: <note>" to the
 // task when it falls due.
 func (h *Handlers) scheduleCheckin(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func (h *Handlers) scheduleCheckin(c echo.Context) error {
 // listCheckins serves GET /tasks/:n/checkins: the task's scheduled
 // check-ins, or with ?all=true all of them, by next time, then id.
 func (h *Handlers) listCheckins(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (h *Handlers) listCheckins(c echo.Context) error {
 // check-in of the task is cancelled and never delivered. An id that names
 // no check-in of the task answers 404 MsgCheckinNotFound.
 func (h *Handlers) cancelCheckin(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}

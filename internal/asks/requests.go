@@ -184,11 +184,22 @@ func (h *Handlers) ownedTask(c echo.Context) (taskRow, error) {
 			Scan(&t.id, &t.number, &t.ownerID, &archived)
 		t.archived = archived.Valid
 	}
-	if err != nil || t.ownerID != me {
-		if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, strconv.ErrSyntax) || errors.Is(err, strconv.ErrRange) {
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, strconv.ErrSyntax) || errors.Is(err, strconv.ErrRange) {
 			return taskRow{}, echo.NewHTTPError(http.StatusNotFound, tasks.MsgTaskNotFound)
 		}
 		return taskRow{}, err
+	}
+	// Only the owner asks on the task's behalf; a member it is shared with
+	// is refused, anyone else does not see it.
+	role, err := tasks.Role(c.Request().Context(), h.DB.SqlDB, t.number, me)
+	switch {
+	case err != nil:
+		return taskRow{}, err
+	case role == tasks.RoleNone:
+		return taskRow{}, echo.NewHTTPError(http.StatusNotFound, tasks.MsgTaskNotFound)
+	case role < tasks.RoleOwner:
+		return taskRow{}, echo.NewHTTPError(http.StatusForbidden, tasks.MsgOnlyOwner)
 	}
 	return t, nil
 }

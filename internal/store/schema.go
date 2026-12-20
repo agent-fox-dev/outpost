@@ -260,6 +260,21 @@ var schema = []string{
 	// strings. A request's or decision's state is open until its addressee
 	// answers it or its task is archived (cancelled).
 	// The hosts a verdict allowed a task to reach, beyond its workspace's.
+	// outpost_task_access holds a task's general access: private (the
+	// default, also for a task with no row), team_watch or team_drive.
+	`CREATE TABLE IF NOT EXISTS outpost_task_access (
+	task_number INTEGER PRIMARY KEY,
+	general TEXT NOT NULL CHECK (general IN ('private', 'team_watch', 'team_drive'))
+)`,
+	// outpost_task_grants holds the members' grants on tasks: watcher or
+	// driver.
+	`CREATE TABLE IF NOT EXISTS outpost_task_grants (
+	task_number INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	role TEXT NOT NULL CHECK (role IN ('watcher', 'driver')),
+	PRIMARY KEY (task_number, user_id)
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_task_grants_user ON outpost_task_grants (user_id)`,
 	`CREATE TABLE IF NOT EXISTS outpost_task_hosts (
 		task_number INTEGER NOT NULL,
 		host        TEXT NOT NULL,

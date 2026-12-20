@@ -248,7 +248,7 @@ func (r *Runner) servicesOf(t *task) []ServiceView {
 // listServices serves GET /tasks/:n/services for the task's owner:
 // {services: [{name, port, running}]}.
 func (h *Handlers) listServices(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}

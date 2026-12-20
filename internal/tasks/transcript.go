@@ -151,7 +151,7 @@ func readPage(ctx context.Context, db *sql.DB, taskID string, after int64, limit
 
 // transcript serves GET /tasks/:n/transcript?after=&limit=.
 func (h *Handlers) transcript(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}

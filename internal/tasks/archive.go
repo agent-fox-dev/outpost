@@ -147,7 +147,7 @@ func queuedIn(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) 
 
 // archive serves POST /tasks/:n/archive: 200 with the task archived.
 func (h *Handlers) archive(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleOwner)
 	if err != nil {
 		return err
 	}

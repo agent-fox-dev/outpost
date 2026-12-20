@@ -161,7 +161,7 @@ func (h *Handler) serve(c echo.Context) error {
 		}
 		var owner string
 		err = h.DB.SqlDB.QueryRowContext(ctx, `SELECT owner_id FROM outpost_tasks WHERE number = ?`, n).Scan(&owner)
-		if err == sql.ErrNoRows || (err == nil && owner != userID) {
+		if err == sql.ErrNoRows || (err == nil && owner != userID && !mayAccessTask(ctx, userID, n)) {
 			return echo.NewHTTPError(http.StatusNotFound, MsgTaskNotFound)
 		}
 		if err != nil {

@@ -961,7 +961,13 @@ paths:
       description: |
         A member's own credential; a personal access token needs
         `tasks:read`. Only the caller's own tasks, ordered by number,
-        newest first.
+        newest first. With `shared=true`, instead the tasks the caller has
+        a role on but does not own, newest first, each with `role`.
+      parameters:
+        - name: shared
+          in: query
+          required: false
+          schema: { type: string, enum: ["true"] }
       responses:
         "200":
           description: The caller's tasks
@@ -1600,6 +1606,108 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/access:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTaskAccess
+      summary: Who may watch or drive the task
+      description: |
+        Every member with a role on the task. A member's role is owner for
+        the task's owner, else the higher of their grant and the general
+        access (`team_watch` makes every member a watcher, `team_drive` a
+        driver), else none; with none every route of the task answers 404
+        "task not found". A watcher reads the task, its transcript,
+        messages, diff, thread, services, check-ins, previews and its
+        events; a driver also sends and withdraws their own messages,
+        sends notes and comments, stops, opens the terminal, reruns setup,
+        schedules check-ins and CI waits, and takes over; only the owner
+        changes access, grants, mode and idle timeout, archives, retries,
+        withdraws another member's message and asks requests. A watcher on
+        a driver's route gets 403 "only a driver can do this", a watcher
+        or driver on the owner's 403 "only the owner can change this".
+      responses:
+        "200":
+          description: The access
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskAccess" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setTaskAccess
+      summary: Set the task's general access
+      description: |
+        The owner only; a session token gets 403 "a session cannot do
+        this". `general` is `private` (the default), `team_watch` or
+        `team_drive`, else 400 "general must be private, team_watch or
+        team_drive".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [general]
+              properties:
+                general: { type: string, enum: [private, team_watch, team_drive] }
+      responses:
+        "200":
+          description: The access
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/grants/{user}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - name: user
+        in: path
+        required: true
+        description: The member's id or username.
+        schema: { type: string }
+    put:
+      operationId: grantTaskRole
+      summary: Grant a member watch or drive access
+      description: |
+        The owner only; a session token gets 403 "a session cannot do
+        this". `role` is `watcher` or `driver`, else 400 "role must be
+        watcher or driver"; a user who is not a member gets 404 "member
+        not found".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [watcher, driver] }
+      responses:
+        "200":
+          description: The access
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: ungrantTaskRole
+      summary: Remove a member's grant
+      description: The owner only; a session token gets 403 "a session cannot do this".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /tasks/{n}/services:
     parameters:
@@ -3076,6 +3184,29 @@ components:
             task is addressed to the caller, Waiting on <username> when the
             oldest open one is addressed to someone else, Queued when queued,
             Working when starting or working, else Idle.
+        role:
+          type: string
+          enum: [watcher, driver]
+          description: The caller's role on the task, in the list of the tasks shared with them only.
+
+    TaskAccess:
+      type: object
+      required: [general, grants]
+      properties:
+        general: { type: string, enum: [private, team_watch, team_drive] }
+        grants:
+          type: array
+          items:
+            type: object
+            required: [user, role]
+            properties:
+              user:
+                type: object
+                required: [id, username]
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+              role: { type: string, enum: [watcher, driver] }
 
     Checkin:
       type: object

@@ -150,7 +150,7 @@ func (r *Runner) Retry(ctx context.Context, n int64) error {
 // retry serves POST /tasks/:n/retry: a failed task's session starts again
 // on its volume, 202.
 func (h *Handlers) retry(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleOwner)
 	if err != nil {
 		return err
 	}

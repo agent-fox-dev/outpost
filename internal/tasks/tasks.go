@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -176,8 +175,9 @@ type Handlers struct {
 
 // Register mounts the task endpoints under /tasks of the API group, behind
 // the team's membership check. Reads need tasks:read of a personal access
-// token, writes tasks:drive. Every route of a task answers anyone but its
-// owner 404 MsgTaskNotFound.
+// token, writes tasks:drive. Every route of a task admits a role on it, at
+// least a watcher, a driver or its owner (taskAt); a member with none gets
+// 404 MsgTaskNotFound.
 func (h *Handlers) Register(api *echo.Group) {
 	g := api.Group("/tasks", team.RequireMember(h.DB.SqlDB, h.TeamID), h.clientAction)
 	g.POST("", h.drive(h.create))
@@ -198,6 +198,10 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.GET("/:n/services", h.read(h.listServices))
 	g.POST("/:n/previews", h.drive(h.openPreview))
 	g.POST("/:n/terminal", h.drive(h.openTerminal))
+	g.GET("/:n/access", h.read(h.getAccess))
+	g.PUT("/:n/access", h.drive(noSession(h.putAccess)))
+	g.PUT("/:n/grants/:user", h.drive(noSession(h.putGrant)))
+	g.DELETE("/:n/grants/:user", h.drive(noSession(h.deleteGrant)))
 }
 
 // read wraps a reading handler with the scope check tasks:read.
@@ -265,6 +269,9 @@ type View struct {
 	// Status is the task's status for the caller, when a status hook is
 	// registered (SetStatus).
 	Status string `json:"status,omitempty"`
+	// Role is the caller's role on the task, in the list of the tasks
+	// shared with them (GET /tasks?shared=true).
+	Role string `json:"role,omitempty"`
 }
 
 // task is a stored task.
@@ -367,21 +374,10 @@ func (t *task) view() View {
 	return v
 }
 
-// owned reads the task :n names when the caller owns it; any other task,
-// or none, answers 404 MsgTaskNotFound.
-func (h *Handlers) owned(c echo.Context) (*task, error) {
-	me, err := team.CallerID(c)
-	if err != nil {
-		return nil, err
-	}
-	n, err := strconv.ParseInt(c.Param("n"), 10, 64)
-	if err != nil {
-		return nil, echo.NewHTTPError(http.StatusNotFound, MsgTaskNotFound)
-	}
-	t, err := loadTask(c.Request().Context(), h.DB.SqlDB, n)
-	if errors.Is(err, errNoTask) || (err == nil && t.ownerID != me) {
-		return nil, echo.NewHTTPError(http.StatusNotFound, MsgTaskNotFound)
-	}
+// at reads the task :n names for a caller whose role on it is at least
+// level (taskAt).
+func (h *Handlers) at(c echo.Context, level MemberRole) (*task, error) {
+	t, _, err := h.taskAt(c, level)
 	return t, err
 }
 
@@ -603,6 +599,19 @@ func (h *Handlers) list(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if c.QueryParam("shared") == "true" {
+		all, roles, err := sharedTasks(ctx, h.DB.SqlDB, me)
+		if err != nil {
+			return err
+		}
+		out := []View{}
+		for i, t := range all {
+			v := h.viewFor(c, t)
+			v.Role = roles[i].String()
+			out = append(out, v)
+		}
+		return c.JSON(http.StatusOK, map[string][]View{"tasks": out})
+	}
 	rows, err := h.DB.SqlDB.QueryContext(ctx,
 		`SELECT `+taskColumns+taskFrom+` WHERE t.owner_id = ? ORDER BY t.number DESC`, me)
 	if err != nil {
@@ -632,7 +641,7 @@ func (h *Handlers) list(c echo.Context) error {
 
 // get serves GET /tasks/:n.
 func (h *Handlers) get(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}
@@ -642,7 +651,7 @@ func (h *Handlers) get(c echo.Context) error {
 // setup serves POST /tasks/:n/setup: .agents/setup runs again in the
 // task's running container, beside whatever runs there.
 func (h *Handlers) setup(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}

@@ -41,7 +41,7 @@ func (h *Handlers) openTerminal(c echo.Context) error {
 	if _, session := sessions.TaskOf(c); session {
 		return echo.NewHTTPError(http.StatusForbidden, MsgSessionTicket)
 	}
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}
