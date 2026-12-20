@@ -1,0 +1,207 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "20",
+  "spec_name": "credential_proxy",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "go test ./... -count=1",
+    "linter": "go vet ./...",
+    "spec_tests": "go test ./internal/intercept/... ./internal/guard/... ./internal/tasks/... ./internal/agent/... ./internal/accounts/... ./cmd/outpost/... -count=1"
+  },
+  "dependencies": [
+    {
+      "spec": "03",
+      "reason": "the agent accounts and secrets whose values the proxy holds, their sealing by the vault and their audit entries"
+    },
+    {
+      "spec": "05",
+      "reason": "the task sessions, their execs, scripts and agent drivers, whose credential environment this package replaces"
+    },
+    {
+      "spec": "06",
+      "reason": "the session URL whose host the proxy variables name"
+    },
+    {
+      "spec": "07",
+      "reason": "the services and terminal execs, which get the proxy and CA variables, and servertest.Clock"
+    },
+    {
+      "spec": "09",
+      "reason": "the egress proxy, its per-task proxy secret and its proxy variables, which this package extends to intercept bound hosts"
+    },
+    {
+      "spec": "10",
+      "reason": "the account each turn runs on and SetCredential, from which the proxy answers the agent's placeholders"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Build the CA and the interception of bound hosts",
+      "criteria": [
+        "REQ-1.1",
+        "REQ-1.4",
+        "REQ-1.6",
+        "REQ-1.7",
+        "REQ-2.1",
+        "REQ-2.2",
+        "REQ-2.3",
+        "REQ-2.5"
+      ],
+      "steps": [
+        "Add the task's behaviours to internal/intercept/ca_test.go, internal/intercept/intercept_test.go and internal/intercept/substitute_test.go and confirm they fail",
+        "Create package internal/intercept. ca.go: the table outpost_proxy_ca (id fixed to 1, cert, sealed_key) in internal/store/schema.go; LoadCA(ctx, db *sql.DB, v *vault.Vault) (*CA, error) creates an ECDSA P-256 CA valid 10 years on the first start, its key stored in PKCS #8 DER (x509.MarshalPKCS8PrivateKey) sealed by the vault, and loads it after; (*CA).CertPEM() []byte; (*CA).Leaf(host string) (*tls.Certificate, error), cached per host",
+        "Count a stored CA key among the sealed values of server.go's loadVault, so a lost secret key refuses the start; build the CA in server.New and expose it as server.Server.ProxyCA() []byte, and as servertest.Server.ProxyCA() []byte delegating to it",
+        "bindings.go: the binding table of the PRD as data, REVIEWER_ANTHROPIC_API_KEY and REVIEWER_CLAUDE_CODE_OAUTH_TOKEN bound like ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN; NewBindings(gitlabHosts []string) Bindings; (Bindings) Bound(host string, port int) bool, true only on port 443; (Bindings) Places(name string) and the provider hosts of each variable; a CONNECT to a bound host on another port is tunnelled untouched",
+        "substitute.go: Substitute(h http.Header, host string, b Bindings, lookup func(name string) (string, bool)) error replaces a placeholder outpost:credential:<NAME> only where it is the whole credential of Authorization's Bearer or token scheme, the whole password of its Basic scheme (re-encoded), or the whole value of another header bound at the host (the CONNECT's host, the host argument); it returns *RefusedError{Name, Host}, whose Error() is \"credential <NAME> is not for <host>\", for a placeholder of another provider or one lookup does not give; a placeholder elsewhere is left as it is",
+        "intercept.go: the interface Source { Credential(ctx context.Context, task int64, name string) (string, bool) }; the type Interceptor {CA *CA; Bindings Bindings; Source Source; Dial func(ctx context.Context, network, addr string) (net.Conn, error); Roots *x509.CertPool; Log *slog.Logger}; (*Interceptor) ServeConnect(ctx context.Context, task int64, hostport string, client net.Conn) dials and verifies the host first (502 \"upstream <host>: <reason>\" on failure), answers 200, terminates TLS with Leaf(host), and for each request runs Substitute with the task's Source, answering 403 with the RefusedError's text and forwarding nothing on a refusal, else forwards it over TLS verified with Roots (nil meaning the system's) and relays the answer, until either side closes",
+        "Log no credential value, placeholder, proxy secret or header value",
+        "Create package internal/intercept/intercepttest: NewUpstream(t testing.TB, hosts ...string) *Upstream: one TLS listener presenting, by the TLS server name, a certificate for each of those hosts from its own test CA, and one plain-HTTP listener; it records each request with the server name it arrived on and its body; (*Upstream) Addr() string, PlainAddr() string, Roots() *x509.CertPool, Requests(host string) []Recorded, Connections(host string) int, and Handle(host string, h http.Handler)",
+        "Add server.Options.Log *slog.Logger (nil: slog.Default()), used by the egress proxy and the Interceptor"
+      ],
+      "touches": [
+        "internal/intercept/intercepttest/intercepttest.go",
+        "internal/intercept/ca.go",
+        "internal/intercept/bindings.go",
+        "internal/intercept/substitute.go",
+        "internal/intercept/intercept.go",
+        "internal/intercept/ca_test.go",
+        "internal/intercept/intercept_test.go",
+        "internal/intercept/substitute_test.go",
+        "internal/store/schema.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "cmd/outpost/serve_test.go"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Intercept bound hosts in the egress proxy",
+      "criteria": [
+        "REQ-1.2",
+        "REQ-1.3",
+        "REQ-1.5",
+        "REQ-2.4",
+        "REQ-2.7",
+        "REQ-2.6"
+      ],
+      "steps": [
+        "Add the task's behaviours to internal/guard/proxy_test.go, cmd/outpost/serve_test.go and internal/tasks/proxy_e2e_test.go and confirm they fail",
+        "Give 09's egress proxy the field Intercept *intercept.Interceptor: after its own check lets a CONNECT through, hand a bound host's connection to Intercept.ServeConnect with the task's number instead of tunnelling it; leave unbound hosts, refused CONNECTs and plain-HTTP requests as 09 handles them",
+        "Add to server.Options ProxyGitLabHosts []string and UpstreamRoots *x509.CertPool (nil: the system's), and build the Interceptor in server.New with the CA, NewBindings(ProxyGitLabHosts), 09's EgressDial and UpstreamRoots",
+        "Add --proxy-gitlab-host (repeatable) to outpost serve, and build serve's server.Options in serveOptions(cmd *cobra.Command, getenv func(string) string) (server.Options, error), whose ProxyGitLabHosts takes the flag's hosts, else OUTPOST_PROXY_GITLAB_HOSTS split at commas with spaces dropped",
+        "Make the runner the Interceptor's Source: (*Runner) Credential(ctx, task, name) answers from the task's session from the moment its start begins, resume included, and answers nothing, for any name, REVIEWER_ names included, for a task that is archived or failed",
+        "Add the servertest option WithUpstream(u *intercepttest.Upstream), which makes EgressDial send port 443 of every host u serves to u.Addr() and port 80 to u.PlainAddr(), and sets UpstreamRoots to u.Roots(); other options (ProxyGitLabHosts, Log) are set through servertest.WithOptions"
+      ],
+      "touches": [
+        "internal/guard/proxy.go",
+        "internal/guard/proxy_test.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "cmd/outpost/serve.go",
+        "cmd/outpost/serve_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/proxy_e2e_test.go",
+        "internal/intercept/intercept.go"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Give resume and the agent the proxy and the CA",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the task's behaviours to internal/tasks/scripts_test.go, internal/tasks/start_test.go and internal/tasks/podman_test.go and confirm they fail",
+        "Add server.Options.CABundlePaths []string (nil: /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/cert.pem) and the servertest option WithCABundlePaths",
+        "Before the first script of every start, find the first bundle path that exists in the container with one exec (sh -c reading the paths in order), and write /outpost/home/.outpost/ca.pem and ca-bundle.pem, mode 0644, the bundle being the first existing bundle path followed by the CA, or the CA alone with the notice \"the image has no CA bundle; only Outpost's CA is trusted\"",
+        "Give resume, 07's services and terminal exec, and the agent of either driver 09's six proxy variables and the five CA variables, and give the clone and setup none of them",
+        "Reserve the eleven names in reservedName, so a secret of such a name is left out with 05's notice",
+        "Add curl to the Podman test image, use a codex API-key task in the Podman check, and serve the egress proxy and the session URL on reachableAddress(t) in the Podman test"
+      ],
+      "touches": [
+        "internal/tasks/runner.go",
+        "internal/tasks/scripts.go",
+        "internal/server/server.go",
+        "internal/servertest/servertest.go",
+        "internal/agent/agent.go",
+        "internal/tasks/scripts_test.go",
+        "internal/tasks/start_test.go",
+        "internal/tasks/podman_test.go",
+        "internal/tasks/services.go",
+        "internal/tasks/terminal.go"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Refresh a Codex ChatGPT login on the server",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Add the task's behaviours to internal/accounts/codexlogin_test.go, internal/tasks/start_test.go and internal/tasks/proxy_e2e_test.go and confirm they fail",
+        "Add (*servertest.Server) ConnectAccountCredential(t testing.TB, memberKey, agent, kind, name, credential string) Account, which connects an account with the given credential as ConnectAccount does with its fixed one, and servertest.CodexAuthJSON(t testing.TB, expires time.Time) string, an auth.json whose access token is a JWT with exp the Unix second of expires and whose id token is a JWT with an email and an https://api.openai.com/auth claim",
+        "internal/accounts/codexlogin.go: type Tokens {AccessToken, RefreshToken, IDToken, AccountID string}; ParseAuthJSON([]byte) (Tokens, error), failing with \"codex login: auth.json lacks <field>\"; ContainerAuthJSON(t Tokens, now time.Time) []byte with the synthesized id token",
+        "type CodexLogins {DB *sql.DB; Vault *vault.Vault; TokenURL string (empty: https://auth.openai.com/oauth/token); Client *http.Client; Now func() time.Time; Timeout time.Duration}; (*CodexLogins) Current(ctx, accountID string) (Tokens, error) refreshes when the access token's exp is less than 5 minutes after Now or unreadable, under a lock per account, and returns *RefreshError on a non-200 answer or after Timeout (zero meaning 10 s); a refresh rewrites the account's stored auth.json with the answer's access, refresh and id tokens and last_refresh, keeping tokens.account_id and every other field, and seals it in place of the old one",
+        "Add server.Options.CodexTimeout and the servertest option WithCodexRefreshTimeout(d time.Duration); the server builds CodexLogins with the default token URL, 07's Options.Now, and a Client whose transport dials through 09's EgressDial and trusts UpstreamRoots (nil: the system's), so a test's WithUpstream serves auth.openai.com; tests move time with 07's servertest.Clock and WithClock",
+        "At a Codex subscription's start the runner calls Current, fails the start on a parse error with its message, goes on with the stored tokens on a RefreshError, posting the notice through the same once-an-hour limit per task as the Source, and gives the driver ContainerAuthJSON(tokens, Options.Now()) as the session's credential, which the driver writes as today; change the codex subscription case of TestStartSession_AgentCredential to connect with ConnectAccountCredential and CodexAuthJSON and assert the written auth.json holds none of the real tokens",
+        "The runner's Source answers CODEX_ACCESS_TOKEN with Current's access token; on a RefreshError it answers the old token and posts the notice \"the ChatGPT login of account <id> could not be refreshed: <reason>; reconnect the account\" at most once an hour per task"
+      ],
+      "touches": [
+        "internal/accounts/codexlogin.go",
+        "internal/accounts/codexlogin_test.go",
+        "internal/servertest/fixtures.go",
+        "internal/servertest/servertest.go",
+        "internal/server/server.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/start_test.go",
+        "internal/tasks/proxy_e2e_test.go"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Give the agent its credential as a placeholder",
+      "criteria": [
+        "REQ-5"
+      ],
+      "steps": [
+        "Change TestStartSession_AgentCredential and add the task's other behaviours to internal/tasks/start_test.go and internal/tasks/proxy_e2e_test.go, and confirm they fail",
+        "Give Claude Code outpost:credential:ANTHROPIC_API_KEY or outpost:credential:CLAUDE_CODE_OAUTH_TOKEN, and a Codex API key outpost:credential:OPENAI_API_KEY and outpost:credential:CODEX_API_KEY, in place of the account's credential, in claudeCredential and the Codex driver",
+        "Answer the runner's Source with the account's opened credential for those variables",
+        "The runner's Source answers the agent's credential variables from the account of the current turn, as 10 resolves it; 10's SetCredential receives the placeholder, or ContainerAuthJSON for a Codex subscription, never the opened credential",
+        "Make sure the credential is in no exec's environment or command line and in no file of the volume",
+        "Give 09's reviewer exec the REVIEWER_ placeholder of the owner's personal claude-code credential and the eleven variables in place of the credential, and answer the two REVIEWER_ names in the Source with the owner's personal credential"
+      ],
+      "touches": [
+        "internal/guard/review.go",
+        "internal/guard/review_test.go",
+        "internal/agent/claude.go",
+        "internal/agent/codex.go",
+        "internal/agent/claude_test.go",
+        "internal/agent/codex_test.go",
+        "internal/tasks/runner.go",
+        "internal/tasks/start_test.go",
+        "internal/tasks/proxy_e2e_test.go",
+        "internal/agent/agent.go"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Give provider secrets to the session as placeholders",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the task's behaviours to internal/tasks/start_test.go and internal/tasks/proxy_e2e_test.go and confirm they fail",
+        "In secretsFor give a secret named GEMINI_API_KEY, GOOGLE_API_KEY, OPENROUTER_API_KEY, GH_TOKEN, GITHUB_TOKEN or GITLAB_TOKEN to resume and the agent as its placeholder, and every other secret as its value, as before",
+        "Answer the runner's Source with those secrets' values for the task",
+        "Keep the secret.use audit entry of every secret given"
+      ],
+      "touches": [
+        "internal/tasks/runner.go",
+        "internal/tasks/start_test.go",
+        "internal/tasks/proxy_e2e_test.go"
+      ]
+    }
+  ]
+}
