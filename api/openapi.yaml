@@ -990,7 +990,7 @@ paths:
       operationId: getTask
       summary: A task
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`.
       responses:
         "200":
@@ -1006,9 +1006,10 @@ paths:
       operationId: updateTask
       summary: Set the task's idle timeout and mode
       description: |
-        The task's owner only; anyone else is answered 404 "task not
-        found", and the task's own session 403 "a session cannot change
-        its task's settings". A personal access token needs `tasks:drive`.
+        The owner only for mode and idle_timeout_m (a watcher or driver
+        gets 403 "only the owner can change this"); a member with no role
+        is answered 404 "task not found", and the task's own session 403
+        "a session cannot change its task's settings". A personal access token needs `tasks:drive`.
         An idle task sleeps once its last turn ended idle_timeout_m
         minutes ago and no client acted on it for 15 minutes. A value
         other than 5, 10, 15 and 30 answers 400 "idle_timeout_m must be 5,
@@ -1044,7 +1045,7 @@ paths:
       operationId: readTranscript
       summary: A page of the task's transcript
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`. The events
         after the sequence number `after`, in order, at most `limit` of
         them; next_after is the sequence number to continue after, null
@@ -1080,7 +1081,8 @@ paths:
       operationId: rerunSetup
       summary: Run the repository's .agents/setup again in the task's container
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. For a task
         idle or working, .agents/setup runs again in its running container,
         beside a turn that runs, and its outcome is appended to the
@@ -1101,7 +1103,8 @@ paths:
       operationId: retryTask
       summary: Start a failed task's session again
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        The owner only (a watcher or driver gets 403 "only the owner can
+        change this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The failure is
         cleared and the task queued for the awake limit; once a place is
         free its session starts again on its volume, any container of the
@@ -1123,7 +1126,8 @@ paths:
       operationId: archiveTask
       summary: Archive a task
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        The owner only (a watcher or driver gets 403 "only the owner can
+        change this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The start
         running for the task is cancelled, its agent stopped and its
         container removed; its queued messages are cancelled. The task's
@@ -1151,7 +1155,8 @@ paths:
       operationId: scheduleCheckin
       summary: Schedule a check-in
       description: |
-        The task's owner only, or its agent with the session token;
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this") or its agent with the session token;
         anyone else is answered 404 "task not found". A personal access
         token needs `tasks:drive`. When the check-in falls due, the message
         "Check-in: <note>", authored by outpost, is delivered to the task
@@ -1201,7 +1206,7 @@ paths:
       operationId: listCheckins
       summary: The task's check-ins
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`. The scheduled
         check-ins, or with all=true every one, by next_at, then id.
       parameters:
@@ -1238,7 +1243,8 @@ paths:
       operationId: cancelCheckin
       summary: Cancel a check-in
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. A scheduled
         check-in is cancelled and never delivered. An id that names no
         check-in of the task answers 404 "check-in not found".
@@ -1255,7 +1261,8 @@ paths:
       operationId: waitForCI
       summary: Wait for the CI of a branch's head
       description: |
-        The task's owner only, or its agent with the session token;
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this") or its agent with the session token;
         anyone else is answered 404 "task not found". A personal access
         token needs `tasks:drive`. The ref's head commit is read on the
         workspace's hub (on Parley in the task's fork) and Outpost asks the
@@ -1305,7 +1312,8 @@ paths:
       operationId: requestHuman
       summary: Ask a person (request_human)
       description: |
-        The task's owner only, or its agent with the session token;
+        The owner only (a watcher or driver gets 403 "only the owner can
+        change this") or its agent with the session token;
         anyone else is answered 404 "task not found". A personal access
         token needs `tasks:drive`. The request is stored open and answered
         at once; the agent's turn goes on. `kind` is `question` (a free
@@ -1421,7 +1429,8 @@ paths:
       operationId: answerRequest
       summary: Answer a request
       description: |
-        The request's addressee only, with a person's credential (a
+        The request's addressee, or a driver of its task when it is
+        addressed to the task's owner, with a person's credential (a
         personal access token needs `tasks:drive`). The request is marked
         answered, recorded as `request.answer` in the audit log, and
         "Answer to \"<question>\": <answer>" is sent to the task as a queued
@@ -1461,7 +1470,8 @@ paths:
       operationId: getDecision
       summary: Show a decision
       description: |
-        The decision's addressee and its task's owner only; anyone else is
+        The decision's addressee, its task's owner, and a driver of the
+        task when the decision is addressed to the owner; anyone else is
         answered 404 "decision not found". A personal access token needs
         `tasks:read`.
       responses:
@@ -1482,8 +1492,10 @@ paths:
       operationId: answerDecision
       summary: Answer a decision
       description: |
-        The decision's addressee only, with a person's credential (a
-        personal access token needs `decisions:answer`). The decision is
+        The decision's addressee, or a driver of its task when it is
+        addressed to the task's owner (an approval only by its addressee:
+        403 "only the addressee can answer an approval"), with a person's
+        credential (a personal access token needs `decisions:answer`). The decision is
         marked answered once, with `decision.answer` in the audit log, and
         after the commit the handler of its kind runs; a handler's error is
         logged and the answer stands. No timer ever answers a decision.
@@ -1983,7 +1995,7 @@ paths:
       operationId: listTaskServices
       summary: List the task's services
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". The services `.agents/services.yaml` declared at the
         task's last start, in the file's order: each started after
         `.agents/resume` on every start and wake, in the background as uid
@@ -2023,7 +2035,7 @@ paths:
       operationId: openPreview
       summary: Open a preview of a service's port
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. Answers a URL
         `/p/<ticket>/`, valid 8 hours and bound to the caller, the task and
         the port, under which every request is proxied to that port in the
@@ -2070,7 +2082,8 @@ paths:
       operationId: openTerminal
       summary: Open a terminal in the task's container
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. Answers a URL
         `/t/<ticket>`, usable once within 5 minutes (up to and including
         `expires_at`), bound to the caller and the task; an asleep task is
@@ -2109,7 +2122,8 @@ paths:
       operationId: sendTaskMessage
       summary: Send a message to the task's agent
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The text is 1
         to 100000 bytes (400 "text must be 1 to 100000 bytes"); the mode
         is queue, the default, or steer (400 "mode must be queue or
@@ -2151,7 +2165,7 @@ paths:
       operationId: listQueuedMessages
       summary: The task's queued messages, oldest first
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`. The messages
         waiting for a turn, in the order they will be delivered.
       responses:
@@ -2182,7 +2196,9 @@ paths:
       operationId: withdrawTaskMessage
       summary: Withdraw a queued message
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver withdraws their own message, the owner anyone's (a
+        watcher gets 403 "only a driver can do this", a driver on
+        another member's 403 "only the owner can change this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The sender's
         queued message is withdrawn and never delivered. A delivered
         message answers 409 "message already delivered"; a message of
