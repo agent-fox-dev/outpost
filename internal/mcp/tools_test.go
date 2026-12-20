@@ -25,15 +25,18 @@ type call struct {
 	body   map[string]any
 }
 
-// uuids and times differ between two servers doing the same things.
+// uuids, times and measured durations differ between two servers doing
+// the same things.
 var (
 	uuidRE = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	timeRE = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
 	// portRE: each server's git repository listens on a port of its own.
 	portRE = regexp.MustCompile(`127\.0\.0\.1:\d+`)
+	// durationRE: a turn's duration is measured, to the millisecond.
+	durationRE = regexp.MustCompile(`"duration_ms":\d+`)
 )
 
-// normal is the JSON with its ids and times replaced.
+// normal is the JSON with its ids, times, ports and durations replaced.
 func normal(t testing.TB, b []byte) string {
 	t.Helper()
 	var v any
@@ -43,6 +46,7 @@ func normal(t testing.TB, b []byte) string {
 	out, _ := json.Marshal(v)
 	norm := uuidRE.ReplaceAllString(string(out), "<id>")
 	norm = timeRE.ReplaceAllString(norm, "<time>")
+	norm = durationRE.ReplaceAllString(norm, `"duration_ms":"<duration>"`)
 	return portRE.ReplaceAllString(norm, "127.0.0.1:<port>")
 }
 

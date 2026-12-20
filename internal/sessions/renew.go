@@ -82,7 +82,15 @@ func renew(ctx context.Context, db *sql.DB, eng engine.Engine, n int64, now time
 	if err != nil {
 		return err
 	}
-	return WriteToken(ctx, eng, container, tok)
+	if err := WriteToken(ctx, eng, container, tok); err != nil {
+		// A token the agent never got must not stop the next pass from
+		// renewing.
+		if rerr := revokeToken(ctx, db, tok, now); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		return err
+	}
+	return nil
 }
 
 // StartRenewer runs Renew every interval until the returned stop is called.

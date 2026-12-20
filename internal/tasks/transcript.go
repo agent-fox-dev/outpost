@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -86,26 +85,6 @@ func AppendEvent(ctx context.Context, db *sql.DB, taskID, kind, author string, d
 		_, err := events.Publish(ctx, tx, events.Task(events.TaskTranscript, n, owner, map[string]any{
 			"seq": seq, "kind": kind, "author": by, "data": json.RawMessage(raw),
 		}))
-		return err
-	})
-	return seq, err
-}
-
-// AppendTranscript appends the driver's event ev to task n's transcript
-// with its event task.transcript, both in one transaction, through the
-// runner's write, and returns its sequence number.
-func (r *Runner) AppendTranscript(ctx context.Context, n int64, ev agent.Event) (int64, error) {
-	var seq int64
-	err := r.write(func() error {
-		var id string
-		if err := r.db.QueryRowContext(ctx, `SELECT id FROM outpost_tasks WHERE number = ?`, n).Scan(&id); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return errNoTask
-			}
-			return err
-		}
-		var err error
-		seq, err = AppendEvent(ctx, r.db, id, ev.Kind, "", eventData(ev))
 		return err
 	})
 	return seq, err

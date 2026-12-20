@@ -61,19 +61,21 @@ const readPage = 500
 // Visible answers the events after the id the user may see, in id order,
 // at most limit of them.
 func Visible(ctx context.Context, db *apikit.DB, userID string, after int64, limit int) ([]Event, error) {
-	return visibleWhere(ctx, db, userID, after, limit, func(Event) bool { return true })
+	evs, _, err := visibleWhere(ctx, db, userID, after, limit, func(Event) bool { return true })
+	return evs, err
 }
 
 // visibleWhere answers the events after the id the user may see and keep
 // accepts, in id order, at most limit of them.
-func visibleWhere(ctx context.Context, db *apikit.DB, userID string, after int64, limit int, keep func(Event) bool) ([]Event, error) {
+func visibleWhere(ctx context.Context, db *apikit.DB, userID string, after int64, limit int, keep func(Event) bool) ([]Event, int64, error) {
 	var out []Event
 	for len(out) < limit {
 		evs, err := page(ctx, db.SqlDB, after, readPage)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, e := range evs {
+			after = e.ID
 			if keep(e) && visibleTo(ctx, db, userID, e) {
 				out = append(out, e)
 				if len(out) == limit {
@@ -84,7 +86,6 @@ func visibleWhere(ctx context.Context, db *apikit.DB, userID string, after int64
 		if len(evs) < readPage {
 			break
 		}
-		after = evs[len(evs)-1].ID
 	}
-	return out, nil
+	return out, after, nil
 }

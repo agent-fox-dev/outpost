@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -972,5 +974,36 @@ func TestE2E_AgentUsesMCP(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("the session token answers %d after the archive, want 401", resp.StatusCode)
+	}
+}
+
+func TestE2E_ServeEndsOpenStreamsWhenItStops(t *testing.T) {
+	j := startAndJoin(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, j.s.url+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+j.memberKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("opening the stream: status %d", resp.StatusCode)
+	}
+	go func() { _, _ = io.Copy(io.Discard, resp.Body) }()
+
+	// An open stream must not hold the shutdown for the whole drain.
+	start := time.Now()
+	if err := j.s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-j.s.exited:
+	case <-time.After(20 * time.Second):
+		t.Fatal("outpost serve did not exit within 20 s of SIGTERM")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("outpost serve took %v to stop with a stream open, want under 5 s", took)
 	}
 }

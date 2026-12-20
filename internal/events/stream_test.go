@@ -248,15 +248,23 @@ func TestStream_Keepalive(t *testing.T) {
 	s := servertest.New(t, servertest.WithOptions(func(o *server.Options) { o.EventKeepalive = 50 * time.Millisecond }))
 	_, key := s.MakeMember(t, "ada")
 	c := open(t, s, key, eventstest.Options{})
-	time.Sleep(180 * time.Millisecond)
-	n := 0
-	for _, line := range c.Comments() {
-		if line == ": keepalive" {
-			n++
+	keepalives := func() int {
+		n := 0
+		for _, line := range c.Comments() {
+			if line == ": keepalive" {
+				n++
+			}
 		}
+		return n
 	}
-	if n < 3 {
-		t.Fatalf("%d keepalive lines in 180 ms (%q), want at least 3", n, c.Comments())
+	// Three at 50 ms come in 150 ms; the bound leaves a loaded machine
+	// room, and a stream that sent one alone never gets there.
+	deadline := time.Now().Add(2 * time.Second)
+	for keepalives() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := keepalives(); n < 3 {
+		t.Fatalf("%d keepalive lines in 2 s (%q), want at least 3", n, c.Comments())
 	}
 	if ev, ok := c.Next(10 * time.Millisecond); ok {
 		t.Fatalf("event %d on a quiet stream", ev.ID)
@@ -505,4 +513,21 @@ func TestStream_TenViewers(t *testing.T) {
 			within(t, ev)
 		}
 	}
+}
+
+func TestStream_CursorPassesEventsItDoesNotSend(t *testing.T) {
+	s := servertest.NewSessions(t)
+	n := s.CreateTask(t, s.A.Key, "say 1")
+	s.WaitState(t, n, "idle")
+	open(t, s.Server, s.A.Key, eventstest.Options{Query: fmt.Sprintf("task=%d", n)})
+	var last int64
+	for i := 0; i < 5; i++ {
+		last = publishRaw(t, s.Server, events.Task(events.TaskState, n+100, s.B.ID, map[string]string{"from": "idle", "to": "working"}))
+	}
+	// The stream read past them, so it reads none of them again at the
+	// next commit, and the watcher does not count them as owed.
+	eventually(t, "the stream's cursor passed the events it does not send", func() bool {
+		cs := events.CursorsOf(s.A.ID)
+		return len(cs) == 1 && cs[0] == last
+	})
 }

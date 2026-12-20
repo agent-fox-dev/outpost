@@ -151,6 +151,24 @@ func RevokeSession(ctx context.Context, db *sql.DB, n int64, now time.Time) erro
 	return tx.Commit()
 }
 
+// revokeToken revokes the one session token tok.
+func revokeToken(ctx context.Context, db *sql.DB, tok string, now time.Time) error {
+	id := strings.SplitN(strings.TrimPrefix(tok, "ak_pat_"), "_", 2)[0]
+	at := now.UTC().Format(TimeLayout)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE pats SET revoked_at = ? WHERE token_id = ? AND revoked_at IS NULL`, at, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_session_tokens SET revoked_at = ? WHERE token_id = ? AND revoked_at IS NULL`, at, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // writeFile is the exec that writes its standard input to the file of the
 // agent's home atomically, with mode 0600 (umask 077) or, with chmod set,
 // that mode after.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -51,7 +52,7 @@ func (f Filter) keeps(e Event) bool {
 // CountVisible counts the events after the id the user may see and the
 // filter keeps, at most limit.
 func CountVisible(ctx context.Context, db *apikit.DB, userID string, after int64, f Filter, limit int) (int, error) {
-	evs, err := visibleWhere(ctx, db, userID, after, limit, f.keeps)
+	evs, _, err := visibleWhere(ctx, db, userID, after, limit, f.keeps)
 	return len(evs), err
 }
 
@@ -197,20 +198,34 @@ func (h *Handler) serve(c echo.Context) error {
 	timer := time.NewTimer(every)
 	defer timer.Stop()
 	last := after
-	for {
+	for first := true; ; first = false {
 		// Taken before the read, so a commit after it is not missed.
 		changed := Changed()
-		evs, err := visibleWhere(ctx, h.DB, userID, last, readPage, f.keeps)
+		evs, read, err := visibleWhere(ctx, h.DB, userID, last, readPage, f.keeps)
 		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("reading the events of a stream", "user", userID, "error", err)
+			}
 			return nil
+		}
+		if first {
+			// A prune between startAt and this read may have deleted
+			// events the client is owed: end the stream before it sends
+			// anything, and its reconnection is answered 410.
+			if pruned, err := PrunedThrough(ctx, h.DB); err != nil || after < pruned {
+				return nil
+			}
 		}
 		for _, e := range evs {
 			if err := writeEvent(w, e); err != nil || ctx.Err() != nil {
 				return nil
 			}
-			last = e.ID
-			s.last.Store(last)
+			s.last.Store(e.ID)
 		}
+		// The cursor passes the events read and not sent too, so they are
+		// neither read again nor counted as owed.
+		last = read
+		s.last.Store(last)
 		if len(evs) > 0 {
 			timer.Reset(every)
 		}

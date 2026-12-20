@@ -1,12 +1,15 @@
 package sessions_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
@@ -78,4 +81,34 @@ func TestSessionToken_Renewed(t *testing.T) {
 	old := tokenOf(t, quick, n)
 	expireAt(t, quick.Server, old, time.Now().Add(time.Hour))
 	waitFor(t, "the running server renewed the token", time.Second, func() bool { return tokenOf(t, quick, n) != old })
+}
+
+// failingExec is an engine whose every exec fails.
+type failingExec struct{ engine.Engine }
+
+func (failingExec) Exec(context.Context, string, engine.ExecSpec) (engine.Proc, error) {
+	return nil, errors.New("exec refused")
+}
+
+func TestSessionToken_RenewedAgainAfterAFailedWrite(t *testing.T) {
+	s := servertest.NewSessions(t)
+	n := s.CreateTask(t, s.A.Key, "say 1")
+	s.WaitState(t, n, "idle")
+	old := tokenOf(t, s, n)
+	now := time.Now()
+	expireAt(t, s.Server, old, now.Add(time.Hour))
+
+	if err := sessions.Renew(ctx, s.DB(), failingExec{s.Local}, now); err == nil {
+		t.Fatal("a renewal whose token could not be written: no error")
+	}
+	if tokenOf(t, s, n) != old {
+		t.Fatal("the token file changed although the write failed")
+	}
+	// The next pass renews again: the token never written does not count.
+	if err := sessions.Renew(ctx, s.DB(), s.Local, now); err != nil {
+		t.Fatal(err)
+	}
+	if tokenOf(t, s, n) == old {
+		t.Fatal("the pass after a failed write did not renew the token")
+	}
 }

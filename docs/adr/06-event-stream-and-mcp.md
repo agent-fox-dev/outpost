@@ -10,10 +10,10 @@ the specification said something else or nothing, with where it lives.
   open streams after the commit. Every writer of a task or workspace change
   that publishes goes through it or calls `events.Publish` and
   `events.Commit` itself. (`internal/events/events.go`)
-- A transcript entry written outside the runner (a script's output, the
-  agent's lines) is appended through `Runner.AppendTranscript`, which
-  publishes `task.transcript` in the entry's transaction, so no entry is
-  stored without its event. (`internal/tasks/transcript.go`)
+- Every transcript entry (a script's output, the agent's lines, a notice)
+  is appended through `tasks.AppendEvent`, which publishes
+  `task.transcript` in the entry's own transaction, so no entry is stored
+  without its event. (`internal/tasks/transcript.go`)
 - `task.state` is published only when the state really changes:
   `setState` compares the stored state first, and a move to the state the
   task is already in publishes nothing. Its data is `{from, to}`.
@@ -53,10 +53,23 @@ the specification said something else or nothing, with where it lives.
   send is ended; the client reconnects with its `Last-Event-ID`. The
   watcher looks every 100 ms. This is the declared deviation
   `slow-stream-measured-after-replay`. (`stream.go`, `watch`)
+- A stream's cursor passes every event it has read, sent or not: a
+  `?task` stream or a member who may see few events reads each row once,
+  and the slow-client watcher counts only the events the stream owes.
+  (`stream.go`; `visibility.go`, `visibleWhere`)
+- A prune between reading the start id and the first read could delete
+  events the client is owed; the stream checks `pruned_through` again
+  after its first read and, when it passed the start id, ends before
+  sending anything, so the reconnection is answered 410. A read that fails
+  ends the stream and is logged. (`stream.go`)
 - `Server.Shutdown` closes its own handler's open streams;
   `events.CloseStreams()` closes every handler's, which the tests use to
-  end a stream from the server's side. (`stream.go`;
-  `internal/server/server.go`)
+  end a stream from the server's side. `outpost serve` stops through
+  apikit's own SIGTERM handler instead, which stops the listener; `Start`
+  returns at once and the process exits, ending open streams with it, so
+  no stream holds the shutdown. (`stream.go`;
+  `internal/server/server.go`; `cmd/outpost/e2e_test.go`,
+  `TestE2E_ServeEndsOpenStreamsWhenItStops`)
 
 ## MCP
 
@@ -77,8 +90,9 @@ the specification said something else or nothing, with where it lives.
   the API's message. (`mcp.go`)
 - The nine tools: `list_workspaces`, `get_workspace`, `create_task`,
   `list_tasks`, `get_task`, `read_transcript`, `send_message`,
-  `withdraw_message`, `archive_task`. `get_workspace`'s `id` is a string
-  (an id or a name). The registry refuses a tool whose path has a
+  `withdraw_message`, `archive_task`. `get_workspace` takes `ref`, a
+  workspace's id or name; `withdraw_message`'s `id` is a string, the
+  message's id. The registry refuses a tool whose path has a
   `decisions` segment (`decisions are answered by people, not through
   MCP`) and a second tool of a name. (`internal/mcp/tools.go`,
   `registry.go`)
@@ -118,7 +132,11 @@ the specification said something else or nothing, with where it lives.
 - The renewer runs every 10 minutes (`sessions.RenewEvery`) and, for every
   running session whose newest unrevoked token has less than 2 h left
   (`sessions.RenewBefore`), issues a new token and writes it over the
-  file. Archive, a start that fails and retry revoke the session's tokens.
+  file. A token whose write fails is revoked again, so the next pass
+  renews. Archive, a start that fails and retry revoke the session's
+  tokens; archive revokes once more after the task's start has ended,
+  since a start that was issuing its token when the archive revoked would
+  otherwise leave that token valid.
   (`internal/sessions/renew.go`; `internal/tasks/archive.go`,
   `limits.go`)
 - The session URL is `--session-url`, else `OUTPOST_SESSION_URL`, else

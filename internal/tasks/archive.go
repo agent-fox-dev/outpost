@@ -93,6 +93,9 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 			r.log.Warn("the start of an archived task did not end", "task", n)
 		}
 		wait.Stop()
+		// A start that issued its token after the revocation above has
+		// ended now: its token goes too.
+		r.revoke(ctx, n)
 	}
 	r.stopAgent(n)
 	// The session, and the secrets it was given with it, go too.

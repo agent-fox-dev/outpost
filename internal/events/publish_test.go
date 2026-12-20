@@ -13,6 +13,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
+	"github.com/agent-fox-dev/outpost/internal/tasks"
 )
 
 // checkTypes fails the test unless the events have exactly the types.
@@ -187,24 +188,26 @@ func TestPublish_OneEventPerChange(t *testing.T) {
 	if err := db.QueryRow(`SELECT state FROM outpost_workspaces WHERE id = ?`, wsID).Scan(&wsState); err != nil || wsState != "green" {
 		t.Errorf("a recheck without the events table left the workspace %q (%v), want green", wsState, err)
 	}
-	tasks := count(`SELECT COUNT(*) FROM outpost_tasks`)
+	taskRows := count(`SELECT COUNT(*) FROM outpost_tasks`)
 	r := s.Do(t, http.MethodPost, "/api/v1/tasks", s.A.Key, map[string]any{
 		"workspace": s.Workspace, "agent": "claude-code", "model": "sonnet", "prompt": "say 1",
 	})
 	if r.Status != http.StatusInternalServerError {
 		t.Errorf("a create without the events table: status %d: %s", r.Status, r.Body)
 	}
-	if got := count(`SELECT COUNT(*) FROM outpost_tasks`); got != tasks {
-		t.Errorf("a create without the events table: %d tasks stored, want %d", got, tasks)
+	if got := count(`SELECT COUNT(*) FROM outpost_tasks`); got != taskRows {
+		t.Errorf("a create without the events table: %d tasks stored, want %d", got, taskRows)
 	}
 	rows := count(`SELECT COUNT(*) FROM outpost_transcript`)
-	if _, err := s.Tasks().AppendTranscript(context.Background(), n, agent.Event{
-		Kind: agent.KindNotice, Data: map[string]any{"text": "hello"},
-	}); err == nil {
-		t.Error("AppendTranscript without the events table: no error")
+	var taskID string
+	if err := s.DB().SqlDB.QueryRow(`SELECT id FROM outpost_tasks WHERE number = ?`, n).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.AppendEvent(context.Background(), s.DB().SqlDB, taskID, agent.KindNotice, "", map[string]any{"text": "hello"}); err == nil {
+		t.Error("a transcript append without the events table: no error")
 	}
 	if got := count(`SELECT COUNT(*) FROM outpost_transcript`); got != rows {
-		t.Errorf("AppendTranscript without the events table: %d transcript rows, want %d", got, rows)
+		t.Errorf("a transcript append without the events table: %d transcript rows, want %d", got, rows)
 	}
 	restore()
 }
