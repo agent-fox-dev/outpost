@@ -32,6 +32,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--session-url` | `OUTPOST_SESSION_URL` | The URL task sessions reach the server at, for MCP (default `http://host.containers.internal:<port>`). |
 | `--task-network` | `OUTPOST_TASK_NETWORK` | The container network every task's container joins, created when missing; the server reaches the tasks' services on it (default `outpost`). |
 | `--notify-command` | `OUTPOST_NOTIFY_COMMAND` | A command run with `sh -c` for each workspace turning red or held and each decision, the event as one JSON line on its standard input (default none). |
+| `--egress-addr` | `OUTPOST_EGRESS_ADDR` | The address of the egress proxy the tasks' programs reach the network through (default `:3128`). An address that cannot be bound is logged as `egress proxy: <error>; auto sessions get no network` and the server starts without it. |
 
 An empty flag or variable counts as unset.
 
@@ -315,9 +316,9 @@ a task is its owner's alone, and anyone else is answered 404 `task not
 found`.
 
 - **Create.** `POST /api/v1/tasks` with `{workspace, agent, model, prompt}`
-  and optionally `base_branch` (default the workspace's default branch) and
+  and optionally `base_branch` (default the workspace's default branch),
   `title` (default the prompt's first non-blank line, cut to 200
-  characters). `workspace` is an id or a name; `agent` is `claude-code` or
+  characters) and `mode` (see [Permission modes](#permission-modes)). `workspace` is an id or a name; `agent` is `claude-code` or
   `codex`; `model` is 1 to 128 characters, `prompt` 1 to 100000 bytes and
   `title` 1 to 200 characters. A field that breaks its rule answers 400
   naming it, an unknown workspace 404, a base branch the hub lacks 400
@@ -326,7 +327,7 @@ found`.
   `connect an account for <agent>`; none of them creates anything. The
   answer is 201 with the task `{number, title, workspace: {id, name},
   base_branch, branch, agent, model, owner, state, failure, scripts,
-  created_at, archived_at, files_deleted_at, idle_timeout_m, status}`. Task numbers are one
+  created_at, archived_at, files_deleted_at, idle_timeout_m, mode, status}`. Task numbers are one
   sequence per install, and the branch is `outpost/<number>`.
   `GET /api/v1/tasks` answers the caller's tasks `{tasks: [...]}`, newest
   first, and `GET /api/v1/tasks/{n}` one.
@@ -348,8 +349,9 @@ found`.
   `scripts` (`{name, exit_code, output_tail}`, its last 200 lines) and the
   transcript, and the task goes on. `POST /api/v1/tasks/{n}/setup` runs
   `.agents/setup` again in the running container (202). Claude Code runs as
-  `claude -p --input-format stream-json --output-format stream-json
-  --verbose --permission-mode bypassPermissions --model <model>` with
+  `claude --settings <the guard's hook> --setting-sources user -p
+  --input-format stream-json --output-format stream-json --verbose
+  --permission-mode bypassPermissions --model <model>` with
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`; Codex as `codex exec
   --json --dangerously-bypass-approvals-and-sandbox --model <model>` with
   `OPENAI_API_KEY` (and `CODEX_API_KEY`) or `$HOME/.codex/auth.json`.
@@ -381,7 +383,8 @@ found`.
   `{text, mode}`, `agent` `{text}`, `tool` (`{name, input}` for a call,
   `{tool_use_id, output}` for its result, output cut to 65536 bytes),
   `result` `{is_error, subtype, duration_ms}`, `script` `{name, exit_code,
-  output_tail}` or `notice` `{text}`. The session goes on, and its
+  output_tail}`, `notice` `{text}` or `guard` (a risky action, see
+  [Permission modes](#permission-modes)). The session goes on, and its
   transcript grows, with no client connected.
 - **Sleep and wake.** An idle task sleeps once its last turn ended
   `idle_timeout_m` minutes ago (5, 10, 15 or 30; default 5), no client
@@ -397,7 +400,7 @@ found`.
   result`) before what woke it is delivered. Setup on an asleep task
   answers 409 `task is asleep; send it a message to wake it`.
   `PATCH /api/v1/tasks/{n}` `{idle_timeout_m}` changes the timeout (400
-  `idle_timeout_m must be 5, 10, 15 or 30`).
+  `idle_timeout_m must be 5, 10, 15 or 30`); the same route takes `mode`.
 - **Check-ins.** `POST /api/v1/tasks/{n}/checkins` `{at | in_minutes,
   every_minutes, until, note}` schedules a message `Check-in: <note>` from
   `outpost` to the task's agent, once or every `every_minutes` (at least 5)
@@ -451,6 +454,83 @@ found`.
   hours the server deletes the volumes of tasks archived more than 30 days
   ago and sets their `files_deleted_at`; the task and its transcript stay
   readable.
+
+## Permission modes
+
+Every agent runs without asking permission inside its container. What a
+task's mode decides is whether its **risky actions** wait for a check.
+
+- **The modes.** `auto`, the default for `claude-code`, checks every risky
+  action; `full`, the only mode of `codex` (400 `auto mode needs
+  claude-code; codex runs in full mode`), checks none. `POST
+  /api/v1/tasks` and `PATCH /api/v1/tasks/{n}` take `mode` (400 `mode must
+  be auto or full`); a session's own token cannot change it (403 `a
+  session cannot change its task's settings`). A change applies from the
+  task's next turn.
+- **Risky actions.** A tool call is a `push` (a `git push`, a `git config`
+  write or `git -c`), a `network` action (a request to a host the task may
+  not reach) or a `write` (a file written outside `/outpost/repo`, its
+  `.git` and `.claude` counting as outside). A host the task may reach is
+  `api.anthropic.com`, `api.openai.com`, the host of the workspace's clone
+  URL, for Parley and GitHub the host of its hub URL (so a GitHub workspace
+  allows `github.com` and `api.github.com`), the host of the session URL,
+  the workspace's `allowed_hosts`, and each host allowed for the task
+  since.
+- **The guard.** Each Claude Code tool call first runs `outpost guard`,
+  copied into the task's volume, through Claude Code's `PreToolUse` hook.
+  It posts the call to `POST /api/v1/tasks/{n}/guard` with the session
+  token, which answers 201 `{id, kind, state, by, reason}`: `allowed` by
+  `mode` (in `full`) or by `rules` (no risky action), or `held`. A held
+  action is polled with `GET /api/v1/tasks/{n}/guard/{id}?wait=<s>` (at
+  most 60) until it is `allowed` or `refused`; the hook then lets the call
+  run, or denies it with the reason. The guard retries a server it cannot
+  reach for 60 seconds, every 5, then denies. Git's `core.hooksPath` is
+  Outpost's own, so each push also runs `outpost guard pre-push`: a ref
+  that is not the task's branch pushed to `origin` (or a deleted ref)
+  makes the push a risky action, refused with `outpost: push to <branch>
+  refused` on stderr and exit code 1; an allowed push runs the
+  repository's previous `pre-push` hook, with git's arguments and refs.
+  The pre-push check of a `git push` allowed in the same turn passes at
+  once.
+- **The reviewer, then the owner.** A held action is reviewed by the
+  workspace's `models.reviewer` (an Anthropic model), run as `claude -p
+  --output-format json --setting-sources user` in the task's container,
+  in an empty directory, with the owner's own `claude-code` account. It
+  has 60 seconds. When it allows, the action is `allowed` by `reviewer`.
+  Otherwise the owner gets a `confirm` request `Allow <kind>: <summary>?`
+  in the inbox, with the reason the reviewer refused, `the reviewer gave
+  no verdict`, `the reviewer did not answer within 1m0s`, or `reviewer
+  unavailable: <why>` (`the workspace sets no reviewer model`, `the
+  reviewer model <m> is not a claude model`, `the owner has no claude-code
+  account`). `yes` allows the action, `no` refuses it (`refused by the
+  reviewer: <reason>; refused by <username>`, or `refused by
+  <username>`), by the owner's username; the agent is sent no message.
+  An allowed network action allows its host to the task from then on.
+  When the task is archived or fails, its undecided actions are refused
+  with `the task ended`; when it sleeps or the server restarts, with `the
+  session ended`; their requests are cancelled.
+- **The egress proxy.** Every Claude Code session gets `HTTP_PROXY`,
+  `HTTPS_PROXY` (and their lower-case forms) set to
+  `http://t<n>:<secret>@<session host>:<egress port>` and `NO_PROXY`
+  `localhost,127.0.0.1`. The proxy takes `CONNECT` and absolute-URI
+  requests. It answers 407 with `Proxy-Authenticate: Basic
+  realm="outpost"`, and passes nothing, for missing or wrong credentials
+  or those of an archived task. In `full` every host passes. In `auto` a
+  host the task may reach passes; any other is a network action, held
+  for the reviewer for at most its 60 seconds, and passes when it allows.
+  Otherwise the proxy answers 403 `outpost: <host> is not allowed for task
+  <n>; request <id> asks <username>`, and the program can try again once
+  the owner answers yes. Requests to one host share its undecided action.
+  A program that ignores the proxy variables reaches the network
+  unchecked: the container is the boundary.
+- **The transcript.** Each risky action appends `guard` events: `{id,
+  kind, summary, state: "held"}`, then `{id, state: "asked", request_id,
+  reason}` when the owner is asked, then `{id, state: "allowed" or
+  "refused", by, reason}`.
+- **Allowed hosts.** `PATCH /api/v1/workspaces/{ref}` takes
+  `allowed_hosts`, up to 100 host names or `*.domain` entries (400
+  `allowed host <h> must be a host name or *.domain`, `at most 100 allowed
+  hosts`), and the workspace view answers them.
 
 ## Requests, decisions and notifications
 
@@ -610,12 +690,12 @@ outpost workspaces register <name> --hub parley|github|git --repo <repo> --defau
     [--accept-weak-policy] [--protect GLOB=APPROVER]... [--protect-block GLOB]... [--credential-file <file>]
 outpost workspaces list
 outpost workspaces show <workspace>
-outpost workspaces set <workspace> [--model ROLE=MODEL[@PROVIDER]]... [--health <command>] [--health-timeout S] [--image <image>] [--paused|--resumed]
+outpost workspaces set <workspace> [--model ROLE=MODEL[@PROVIDER]]... [--health <command>] [--health-timeout S] [--image <image>] [--allowed-hosts <host,...>] [--paused|--resumed]
 outpost workspaces recheck <workspace> [--health-timeout S]
 outpost workspaces protect <workspace> <glob> --approver <member id> | --block
 outpost workspaces unprotect <workspace> <glob>
 outpost workspaces issues <workspace>
-outpost tasks create --workspace <workspace> --agent claude-code|codex --model <model> [--base <branch>] [--title <title>] [--prompt <prompt>]
+outpost tasks create --workspace <workspace> --agent claude-code|codex --model <model> [--base <branch>] [--title <title>] [--prompt <prompt>] [--mode auto|full]
 outpost tasks list
 outpost tasks show <n>
 outpost tasks send <n> <text> [--steer]
@@ -624,7 +704,7 @@ outpost tasks retry <n>
 outpost tasks setup <n>
 outpost tasks archive <n>
 outpost tasks transcript <n> [--after <seq>] [--limit N]
-outpost tasks set <n> --idle-timeout 5|10|15|30
+outpost tasks set <n> [--idle-timeout 5|10|15|30] [--mode auto|full]
 outpost tasks checkins <n>
 outpost tasks checkin <n> (--in <minutes> | --at <time>) [--every <minutes>] [--until <time>] --note <note>
 outpost tasks uncheckin <n> <id>
