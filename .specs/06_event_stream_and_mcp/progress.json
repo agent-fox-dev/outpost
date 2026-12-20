@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "event_stream_and_mcp",
   "schema_version": 3,
-  "updated_at": "2026-12-20T14:04:05Z",
+  "updated_at": "2026-12-20T14:06:36Z",
   "activation": {
     "profile": "full",
     "intent_hash": "a06458f8a512987c938fff488540e8b7613c64b636938699287d87f1699d43a7",
@@ -1168,7 +1168,45 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_FollowAndCatchUp",
+              "passed": {
+                "at": "2026-12-20T14:06:31Z",
+                "tree": "b5d85e9dd317ef56d49a6ece5243cd95fd3c76db"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "cdb15adf5d784cbb439955fe3476a3220c33863e0c493f9b5dae2dcc2732bbed"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_AgentUsesMCP",
+              "passed": {
+                "at": "2026-12-20T14:06:31Z",
+                "tree": "b5d85e9dd317ef56d49a6ece5243cd95fd3c76db"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "cdb15adf5d784cbb439955fe3476a3220c33863e0c493f9b5dae2dcc2732bbed"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

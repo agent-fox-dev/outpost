@@ -124,9 +124,16 @@ func startAndJoinWith(t *testing.T, extraEnv ...string) *joinedTeam {
 // `outpost serve`.
 func startAndJoinServing(t *testing.T, args []string, extraEnv ...string) *joinedTeam {
 	t.Helper()
+	return startAndJoinOn(t, 0, args, extraEnv...)
+}
+
+// startAndJoinOn is startAndJoinServing listening on the port, 0 for any
+// free one.
+func startAndJoinOn(t *testing.T, port int, args []string, extraEnv ...string) *joinedTeam {
+	t.Helper()
 	j := &joinedTeam{d: newInstallDirs(t), oauth: testutil.NewFakeOAuth(t)}
 	writeConfig(t, j.d, fmt.Sprintf(`[server]
-port = 0
+port = %d
 bind = "127.0.0.1"
 external_url = "http://outpost.test"
 
@@ -137,7 +144,7 @@ client_secret = "outpost-e2e-secret"
 authorize_url = %q
 token_url = %q
 userinfo_url = %q
-`, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
+`, port, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
 	j.s = startServe(t, j.d, append([]string{"--admin-email", e2eAdminEmail}, args...), extraEnv...)
 	tokens := adminTokenPattern.FindAllString(j.s.stdout.String(), -1)
 	if len(tokens) != 1 {
@@ -563,9 +570,16 @@ func taskServing(t *testing.T, extraEnv ...string) (*joinedTeam, string) {
 // taskServingWith is taskServing with extra arguments to `outpost serve`.
 func taskServingWith(t *testing.T, args []string, extraEnv ...string) (*joinedTeam, string) {
 	t.Helper()
+	return taskServingOn(t, 0, args, extraEnv...)
+}
+
+// taskServingOn is taskServingWith listening on the port, 0 for any free
+// one.
+func taskServingOn(t *testing.T, port int, args []string, extraEnv ...string) (*joinedTeam, string) {
+	t.Helper()
 	volumes := t.TempDir()
 	env := append([]string{localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH=" + agenttest.Install(t), "TMPDIR=" + volumes}, extraEnv...)
-	j := startAndJoinServing(t, args, env...)
+	j := startAndJoinOn(t, port, args, env...)
 	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
 
 	repo := gitrepo.New(t)
@@ -813,5 +827,150 @@ func TestE2E_EventsCommandInterrupted(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if code := p.Stop(t); code != 0 {
 		t.Fatalf("outpost events sent SIGINT exited %d, want 0", code)
+	}
+}
+
+// streamed is one line `outpost events` printed.
+type streamed struct {
+	ID         int64          `json:"id"`
+	Type       string         `json:"type"`
+	TaskNumber int            `json:"task_number"`
+	Data       map[string]any `json:"data"`
+}
+
+// readUntil reads the CLI's lines until one satisfies done, failing after
+// 30 s, and answers every line read, that one included.
+func readUntil(t *testing.T, p *cliProcess, done func(streamed) bool) []streamed {
+	t.Helper()
+	var got []streamed
+	timeout := time.After(30 * time.Second)
+	for {
+		select {
+		case line, ok := <-p.Lines():
+			if !ok {
+				t.Fatalf("outpost events ended after %+v", got)
+			}
+			var e streamed
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				t.Fatalf("outpost events printed a line that is not one JSON object: %q", line)
+			}
+			got = append(got, e)
+			if done(e) {
+				return got
+			}
+		case <-timeout:
+			t.Fatalf("outpost events printed %+v in 30 s, and not the line awaited", got)
+		}
+	}
+}
+
+func TestE2E_FollowAndCatchUp(t *testing.T) {
+	j, _ := taskServing(t)
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web",
+		"--agent", "claude-code", "--model", "sonnet", "--prompt", "sleep 2")
+
+	first := startCLI(t, j, j.memberKey, "events", "--task", "1", "--after", "0")
+	run1 := readUntil(t, first, func(e streamed) bool { return e.Type == "task.state" })
+	if code := first.Stop(t); code != 0 {
+		t.Fatalf("the first outpost events exited %d on SIGINT, want 0", code)
+	}
+	waitTask(t, j, j.memberKey, 1, "idle")
+
+	last := run1[len(run1)-1].ID
+	second := startCLI(t, j, j.memberKey, "events", "--task", "1", "--after", strconv.FormatInt(last, 10))
+	run2 := readUntil(t, second, func(e streamed) bool { return e.Type == "task.state" && e.Data["to"] == "idle" })
+	if code := second.Stop(t); code != 0 {
+		t.Fatalf("the second outpost events exited %d on SIGINT, want 0", code)
+	}
+	end := run2[len(run2)-1].ID
+	whole := startCLI(t, j, j.memberKey, "events", "--task", "1", "--after", "0")
+	all := readUntil(t, whole, func(e streamed) bool { return e.ID == end })
+	whole.Stop(t)
+
+	ids := func(es []streamed) []int64 {
+		var out []int64
+		for _, e := range es {
+			if e.TaskNumber != 1 {
+				t.Fatalf("outpost events --task 1 printed an event of task %d: %+v", e.TaskNumber, e)
+			}
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	joined := append(ids(run1), ids(run2)...)
+	if !slices.Equal(joined, ids(all)) {
+		t.Fatalf("the two runs printed\n  %v\nthen\n  %v\nwant together, once each and in order, every event stored\n  %v", ids(run1), ids(run2), ids(all))
+	}
+	if run2[0].ID <= last {
+		t.Fatalf("the second run began at event %d, not after %d", run2[0].ID, last)
+	}
+}
+
+func TestE2E_AgentUsesMCP(t *testing.T) {
+	port := freePort(t)
+	root := t.TempDir()
+	j, _ := taskServingOn(t, port, []string{"--session-url", fmt.Sprintf("http://127.0.0.1:%d", port)},
+		"OUTPOST_LOCAL_VOLUME_ROOT="+root)
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet",
+		"--prompt", `mcp get_task {"number":1} ; mcp send_message {"number":1,"text":"hello"} ; mcp get_task {"number":2}`)
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet",
+		"--prompt", "say 1")
+
+	home := filepath.Join(root, "outpost-task-1", "home")
+	var calls []agenttest.MCPCall
+	deadline := time.Now().Add(30 * time.Second)
+	for len(calls) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent made %d MCP calls in 30 s, want 3: %+v", len(calls), calls)
+		}
+		time.Sleep(100 * time.Millisecond)
+		rec, err := agenttest.ReadRecord(home)
+		if err != nil {
+			continue
+		}
+		calls = nil
+		for _, r := range rec.Runs {
+			calls = append(calls, r.MCP...)
+		}
+	}
+	if c := calls[0]; c.Tool != "get_task" || c.Status != http.StatusOK || !strings.Contains(c.Answer, `\"number\":1`) || strings.Contains(c.Answer, `"isError":true`) {
+		t.Fatalf("get_task of task 1 answered %+v, want task 1", c)
+	}
+	if c := calls[1]; c.Tool != "send_message" || c.Status != http.StatusOK || strings.Contains(c.Answer, `"isError":true`) {
+		t.Fatalf("send_message to task 1 answered %+v, want the message sent", c)
+	}
+	if c := calls[2]; c.Tool != "get_task" || !strings.Contains(c.Answer, `"isError":true`) || !strings.Contains(c.Answer, "this token is limited to task 1") {
+		t.Fatalf("get_task of task 2 answered %+v, want it refused: this token is limited to task 1", c)
+	}
+
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		found := false
+		for _, e := range taskTranscript(t, j, j.memberKey, 1) {
+			found = found || (e.Kind == "user" && fmt.Sprint(e.Data["text"]) == "hello" && e.Author != nil && *e.Author == j.memberID)
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("task 1's transcript holds no message hello authored by its owner after 30 s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	token, err := os.ReadFile(filepath.Join(home, ".outpost", "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "archive", "1")
+	req, _ := http.NewRequest(http.MethodGet, j.s.url+"/api/v1/tasks/1", nil)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the session token answers %d after the archive, want 401", resp.StatusCode)
 	}
 }
