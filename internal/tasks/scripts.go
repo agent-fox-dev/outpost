@@ -203,7 +203,7 @@ const (
 )
 
 // noProxy is what the sessions' programs reach without the egress proxy,
-// as 09's guard gives it.
+// as the guard gives it.
 const noProxy = "localhost,127.0.0.1"
 
 // MsgNoCABundle is the notice of a start whose image has no CA bundle.
@@ -257,7 +257,7 @@ func (r *Runner) installCA(ctx context.Context, t *task, id string) error {
 }
 
 // withOutpostEnv answers the environment given with the proxy and CA
-// variables of task t's session: 09's proxy URL with the task's own
+// variables of task t's session: the egress proxy's URL with the task's own
 // credentials, on the session URL's host and the egress proxy's port, and
 // the CA files.
 func (r *Runner) withOutpostEnv(ctx context.Context, t *task, given map[string]string) (map[string]string, error) {

@@ -131,6 +131,14 @@ func (i *Interceptor) serve(ctx context.Context, task int64, host string, client
 			return
 		}
 		resp, err := http.ReadResponse(back, req)
+		// A 1xx answer other than 101 is relayed and the final answer
+		// follows it.
+		for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
+			if err = resp.Write(client); err != nil {
+				return
+			}
+			resp, err = http.ReadResponse(back, req)
+		}
 		if err != nil {
 			writeAnswer(client, http.StatusBadGateway, "upstream "+host+": "+err.Error(), true)
 			return

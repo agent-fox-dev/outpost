@@ -440,3 +440,35 @@ func TestInterceptor_Refuses(t *testing.T) {
 		})
 	}
 }
+
+func TestInterceptor_InformationalAnswers(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, everyValue())
+	h.u.Handle("api.anthropic.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</style.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		fmt.Fprint(w, "final "+r.URL.Path)
+	}))
+	c := h.connect(t, "api.anthropic.com:443")
+	for _, path := range []string{"/one", "/two"} {
+		req := request(t, http.MethodGet, "api.anthropic.com", path, "", "X-Api-Key", p("ANTHROPIC_API_KEY"))
+		if err := req.Write(c.tls); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.tls.SetReadDeadline(time.Now().Add(5 * time.Second))
+		// A 1xx answer is relayed, and the final answer follows it.
+		early, err := http.ReadResponse(c.br, req)
+		if err != nil || early.StatusCode != http.StatusEarlyHints || early.Header.Get("Link") == "" {
+			t.Fatalf("the first answer to %s: %v %v", path, early, err)
+		}
+		final, err := http.ReadResponse(c.br, req)
+		if err != nil {
+			t.Fatalf("the final answer to %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(final.Body)
+		if final.StatusCode != http.StatusOK || string(body) != "final "+path {
+			t.Fatalf("the final answer to %s: %d %q", path, final.StatusCode, body)
+		}
+	}
+}

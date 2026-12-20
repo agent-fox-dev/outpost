@@ -385,7 +385,6 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 	return w
 }
 
-// logger is the server's logger, slog.Default() when none is set.
 // codexLogins refreshes the Codex ChatGPT logins at the default token
 // endpoint, reached as the egress proxy reaches the hosts it intercepts
 // for: through its dialer, trusting UpstreamRoots.
@@ -454,6 +453,7 @@ const DefaultEgressAddr = ":3128"
 // zero.
 func (o Options) reviewTimeout() time.Duration { return cmp.Or(o.ReviewTimeout, 60*time.Second) }
 
+// logger is the server's logger, slog.Default() when none is set.
 func (o Options) logger() *slog.Logger {
 	if o.Logger != nil {
 		return o.Logger
