@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "sharing_driving_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-12-20T21:25:45Z",
+  "updated_at": "2026-12-20T21:34:36Z",
   "activation": {
     "profile": "full",
     "intent_hash": "454124597ed597822140fbfeb196e056a878df4e7c534b0bb600bcc082599ac7",
@@ -695,7 +695,87 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/mentions:TestMentions",
+              "failed": {
+                "at": "2026-12-20T21:28:41Z",
+                "tree": "09f2119c862a87ee654d9341461d83bbed8af3fe",
+                "commit": "a4c45e65eea017ca8745a730564fc59563e13a70",
+                "patch": "ecdcf791d1dd7ff1dac9322121804b43d862b5f31307e3eec3cc0d98004d52e2"
+              },
+              "passed": {
+                "at": "2026-12-20T21:34:34Z",
+                "tree": "daaee407278b35d42291013b812659faf2dc994a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mentions/mentions_test.go",
+              "red": "ef444ea7715e00bea4fa1a49a83c279baa3460ed79cae0eecd4d4777afe83b59"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/mentions:TestMentions_NeedsAccess",
+              "failed": {
+                "at": "2026-12-20T21:28:41Z",
+                "tree": "09f2119c862a87ee654d9341461d83bbed8af3fe",
+                "commit": "a4c45e65eea017ca8745a730564fc59563e13a70",
+                "patch": "ecdcf791d1dd7ff1dac9322121804b43d862b5f31307e3eec3cc0d98004d52e2"
+              },
+              "passed": {
+                "at": "2026-12-20T21:34:34Z",
+                "tree": "daaee407278b35d42291013b812659faf2dc994a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mentions/mentions_test.go",
+              "red": "ef444ea7715e00bea4fa1a49a83c279baa3460ed79cae0eecd4d4777afe83b59"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "52ea2a337df03409c4877e7ed51d43faa5d535a48c47eddc5038f207dd14f24a"
+        },
+        {
+          "path": "internal/mentions/mentions.go",
+          "sha256": "060dd48cc87419f6785efe095218518ab267edd15381c36a2e005dedfb5bd56d"
+        },
+        {
+          "path": "internal/mentions/mentions_test.go",
+          "sha256": "ef444ea7715e00bea4fa1a49a83c279baa3460ed79cae0eecd4d4777afe83b59"
+        },
+        {
+          "path": "internal/notify/notify.go",
+          "sha256": "406f5778efa31402f1070e3ce054c84c33795b1ad6152cd42983b5ae0521aa73"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "ba614a263de0ec1f8729a00c6e3410c5da1d87022b8ad85a256ace3eb0f4e51a"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "e913c2b25c363b20e5b50bfd8e69ae270cf140392a027a0fb411f61f57e259ac"
+        },
+        {
+          "path": "internal/tasks/hooks.go",
+          "sha256": "55a358dda753151c9d2261ce976a57d832ba4f7212a9884ea30a3c65bc669e1e"
+        }
+      ]
     },
     {
       "id": 6,

@@ -1589,8 +1589,12 @@ paths:
         personal access token needs `tasks:read`. `needs_you` is the open
         requests and decisions addressed to the caller and `waiting_on` the
         open ones of the caller's tasks addressed to others, both oldest
-        first (then by id). Packages may add sections of their own, each
-        under its name; a section that fails answers 500.
+        first (then by id). `mentions` is the caller's mentions, oldest
+        first: a message, note or comment of a task that named
+        @<username> of the caller while the caller had a role on it, or
+        after its owner granted the caller watch access. Packages may add
+        sections of their own, each under its name; a section that fails
+        answers 500.
       responses:
         "200":
           description: The inbox
@@ -1602,10 +1606,31 @@ paths:
                 properties:
                   needs_you: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
                   waiting_on: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
+                  mentions: { type: array, items: { $ref: "#/components/schemas/Mention" } }
                 additionalProperties: true
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
+
+  /me/mentions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: removeMention
+      summary: Remove a mention from the caller's inbox
+      description: |
+        Members with a person's credential; a personal access token needs
+        `tasks:read`. Only the inbox entry goes: the task's thread keeps
+        the mention. Another member's entry answers 404 "mention not
+        found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /tasks/{n}/access:
     parameters:
@@ -3438,6 +3463,26 @@ components:
           type: [string, "null"]
           description: The user id of the member who took the held task over; null unless held.
 
+    Mention:
+      type: object
+      required: [id, task_number, by, kind, excerpt, created_at]
+      description: |
+        Found by the pattern (^|[^A-Za-z0-9_.@])@([a-z0-9][a-z0-9_-]*)
+        naming a member, once for each member and text; a member with no
+        role on the task gets it only once its owner answers yes to
+        "Grant <username> watch access to task <n>?". The member is
+        notified with type mention, "<username> mentioned you on task
+        <n>", the excerpt and the link /tasks/<n>.
+      properties:
+        id: { type: string, description: The inbox entry's id. }
+        task_number: { type: integer }
+        by: { $ref: "#/components/schemas/UserRef" }
+        kind: { type: string, enum: [message, note, comment] }
+        excerpt:
+          type: string
+          description: The text from 100 characters before the '@' to 100 after the mention, with '…' where it was cut.
+        created_at: { type: string, format: date-time }
+
     UserRef:
       type: object
       required: [id, username]
@@ -3610,7 +3655,7 @@ components:
 
     NotificationType:
       type: string
-      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed]
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention]
 
     NotificationSettings:
       type: object

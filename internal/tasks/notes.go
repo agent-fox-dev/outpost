@@ -86,7 +86,10 @@ func (r *Runner) addNote(ctx context.Context, t *task, author, text string) (not
 			if n, err = notes.Add(ctx, tx, notes.Task(t.number), author, text, r.now()); err != nil {
 				return err
 			}
-			return addThread(ctx, tx, t.number, ThreadNote, n.ID, n.CreatedAt)
+			if err := addThread(ctx, tx, t.number, ThreadNote, n.ID, n.CreatedAt); err != nil {
+				return err
+			}
+			return textWritten(ctx, tx, t.number, author, TextNote, text)
 		})
 	})
 	return n, err

@@ -309,6 +309,29 @@ var schema = []string{
 	created_at TEXT NOT NULL
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_task_thread_task ON outpost_task_thread (task_number, id)`,
+	// outpost_task_mentions is each task's history of mentions: the member
+	// mentioned, by whom, in what kind of text (message, note or comment),
+	// its excerpt, and its state, delivered, pending_grant (the owner is
+	// asked to grant the member watch access) or refused.
+	`CREATE TABLE IF NOT EXISTS outpost_task_mentions (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	by_id TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('message', 'note', 'comment')),
+	excerpt TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('delivered', 'pending_grant', 'refused')),
+	created_at TEXT NOT NULL
+)`,
+	// outpost_mentions is the members' inbox of mentions: one entry for each
+	// delivered mention, until its member removes it.
+	`CREATE TABLE IF NOT EXISTS outpost_mentions (
+	id TEXT NOT NULL PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	task_mention_id TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_mentions_user ON outpost_mentions (user_id, created_at)`,
 	// outpost_task_diffs holds each task's diff as it was when its last
 	// session stopped: the JSON of the diff, taken at snapshot_at.
 	`CREATE TABLE IF NOT EXISTS outpost_task_diffs (

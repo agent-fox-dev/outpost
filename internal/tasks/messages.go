@@ -136,7 +136,8 @@ func (r *Runner) Message(ctx context.Context, n int64, author, text, mode string
 		return Message{}, errFailed
 	}
 	m := Message{ID: uuid.NewString(), Text: text, Mode: mode, State: MessageQueued, Author: author, CreatedAt: now()}
-	store := func() error { return r.storeMessage(ctx, t, m) }
+	// A person's message, whose text the text hooks see.
+	store := func() error { return r.storeMessageWith(ctx, t, m, TextMessage) }
 
 	if t.state == StateWorking && mode == ModeSteer {
 		if t.agent == accounts.AgentCodex {
@@ -185,6 +186,12 @@ func (r *Runner) Message(ctx context.Context, n int64, author, text, mode string
 // storeMessage stores the task's message m in its state, with the event
 // task.message, through the runner's write.
 func (r *Runner) storeMessage(ctx context.Context, t *task, m Message) error {
+	return r.storeMessageWith(ctx, t, m, "")
+}
+
+// storeMessageWith is storeMessage running the text hooks for the text of
+// kind (none for "") in the same transaction.
+func (r *Runner) storeMessageWith(ctx context.Context, t *task, m Message, kind string) error {
 	var delivered any
 	if m.State == MessageDelivered {
 		delivered = m.CreatedAt
@@ -197,7 +204,13 @@ func (r *Runner) storeMessage(ctx context.Context, t *task, m Message) error {
 				m.ID, t.id, m.Author, m.Text, m.Mode, m.State, m.CreatedAt, delivered, cmp.Or(m.Source, SourceMessage)); err != nil {
 				return err
 			}
-			return publishMessage(ctx, tx, t.number, t.ownerID, m.ID, m.State)
+			if err := publishMessage(ctx, tx, t.number, t.ownerID, m.ID, m.State); err != nil {
+				return err
+			}
+			if kind == "" {
+				return nil
+			}
+			return textWritten(ctx, tx, t.number, m.Author, kind, m.Text)
 		})
 	})
 }

@@ -295,6 +295,14 @@ func (h *Handlers) changeAccess(c echo.Context, t *task, change func(context.Con
 	return c.JSON(status, v)
 }
 
+// GrantWatch grants the member watcher on task n in tx, unless they
+// already hold a grant there.
+func GrantWatch(ctx context.Context, tx *sql.Tx, n int64, userID string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_grants (task_number, user_id, role) VALUES (?, ?, ?)
+		ON CONFLICT (task_number, user_id) DO NOTHING`, n, userID, RoleWatcher.String())
+	return err
+}
+
 // member resolves ref, a member's id or username, to the member; anyone
 // else answers 404 team.MsgMemberNotFound.
 func (h *Handlers) member(c echo.Context, ref string) (UserRef, error) {

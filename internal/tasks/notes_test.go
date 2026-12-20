@@ -342,6 +342,8 @@ func TestThread(t *testing.T) {
 	note := s.note(t, s.A.Key, s.n, "a note")
 	c2 := s.comment(t, s.A.Key, s.n, "b.go", 2, "second")
 	s.waitEcho(t, s.n, "Review comment on b.go:2: second")
+	s.SendMessage(t, s.A.Key, s.n, "look @c", "")
+	s.waitEcho(t, s.n, "look @c")
 
 	entries := s.thread(t, s.C.Key, s.n)
 	var types []string
@@ -351,10 +353,10 @@ func TestThread(t *testing.T) {
 			t.Fatalf("an entry without its id or time: %+v", e)
 		}
 	}
-	if !slices.Equal(types, []string{"comment", "note", "comment"}) {
-		t.Fatalf("the thread's types are %v, want comment, note, comment", types)
+	if !slices.Equal(types, []string{"comment", "note", "comment", "mention"}) {
+		t.Fatalf("the thread's types are %v, want comment, note, comment, mention", types)
 	}
-	first, n, second := entries[0], entries[1], entries[2]
+	first, n, second, m := entries[0], entries[1], entries[2], entries[3]
 	switch {
 	case first.ID != c1.ID || first.Author != (userRef{s.B.ID, "b"}) || first.Text != "first" ||
 		first.Path == nil || *first.Path != "a.go" || first.Line == nil || *first.Line != 1 || first.State != nil:
@@ -363,6 +365,26 @@ func TestThread(t *testing.T) {
 		t.Fatalf("the note: %+v", n)
 	case second.ID != c2.ID || second.Author != (userRef{s.A.ID, "a"}) || *second.Path != "b.go" || *second.Line != 2:
 		t.Fatalf("the second comment: %+v", second)
+	case m.Author != (userRef{s.A.ID, "a"}) || m.Text != "look @c" || m.Mentioned == nil || *m.Mentioned != (userRef{s.C.ID, "c"}) || m.Path != nil:
+		t.Fatalf("the mention: %+v", m)
+	}
+
+	// The mentioned member's dismissal leaves the thread as it was.
+	r := s.Do(t, http.MethodGet, "/api/v1/me/inbox", s.C.Key, nil)
+	var inbox struct {
+		Mentions []struct {
+			ID string `json:"id"`
+		} `json:"mentions"`
+	}
+	r.JSON(t, &inbox)
+	if len(inbox.Mentions) != 1 {
+		t.Fatalf("c's inbox: %s", r.Body)
+	}
+	if r := s.Do(t, http.MethodDelete, "/api/v1/me/mentions/"+inbox.Mentions[0].ID, s.C.Key, nil); r.Status != http.StatusNoContent {
+		t.Fatalf("c dismissing the mention: status %d: %s", r.Status, r.Body)
+	}
+	if again := s.thread(t, s.C.Key, s.n); len(again) != 4 || again[3].Type != "mention" {
+		t.Fatalf("the thread after the dismissal: %+v", again)
 	}
 	if r := s.Do(t, http.MethodGet, taskPath(s.n, "thread"), s.D.Key, nil); r.Status != http.StatusNotFound {
 		t.Fatalf("the thread with no role: status %d: %s", r.Status, r.Body)

@@ -97,7 +97,10 @@ func (h *Handlers) postComment(c echo.Context) error {
 				cm.ID, t.number, me, path, line, body, cm.CreatedAt); err != nil {
 				return err
 			}
-			return addThread(ctx, tx, t.number, ThreadComment, cm.ID, cm.CreatedAt)
+			if err := addThread(ctx, tx, t.number, ThreadComment, cm.ID, cm.CreatedAt); err != nil {
+				return err
+			}
+			return textWritten(ctx, tx, t.number, me, TextComment, body)
 		})
 	})
 	if err != nil {
@@ -124,13 +127,15 @@ type ThreadEntry struct {
 // threadOf reads task n's thread, oldest first.
 func threadOf(ctx context.Context, q Querier, n int64) ([]ThreadEntry, error) {
 	rows, err := q.QueryContext(ctx, `SELECT th.type, th.ref_id, th.created_at,
-		COALESCE(n.author_id, c.author_id, ''), COALESCE(u.username, ''), COALESCE(n.text, c.text, ''),
-		n.state, c.path, c.line
+		COALESCE(n.author_id, c.author_id, m.by_id, ''), COALESCE(u.username, ''), COALESCE(n.text, c.text, m.excerpt, ''),
+		n.state, c.path, c.line, m.user_id, mu.username
 		FROM outpost_task_thread th
 		LEFT JOIN outpost_notes n ON th.type = 'note' AND n.id = th.ref_id
 		LEFT JOIN outpost_task_comments c ON th.type = 'comment' AND c.id = th.ref_id
-		LEFT JOIN users u ON u.id = COALESCE(n.author_id, c.author_id)
-		WHERE th.task_number = ? AND th.type IN ('note', 'comment') ORDER BY th.id`, n)
+		LEFT JOIN outpost_task_mentions m ON th.type = 'mention' AND m.id = th.ref_id
+		LEFT JOIN users u ON u.id = COALESCE(n.author_id, c.author_id, m.by_id)
+		LEFT JOIN users mu ON mu.id = m.user_id
+		WHERE th.task_number = ? ORDER BY th.id`, n)
 	if err != nil {
 		return nil, err
 	}
@@ -138,15 +143,19 @@ func threadOf(ctx context.Context, q Querier, n int64) ([]ThreadEntry, error) {
 	out := []ThreadEntry{}
 	for rows.Next() {
 		var e ThreadEntry
-		var state, path sql.NullString
+		var state, path, mentionedID, mentioned sql.NullString
 		var line sql.NullInt64
-		if err := rows.Scan(&e.Type, &e.ID, &e.CreatedAt, &e.Author.ID, &e.Author.Username, &e.Text, &state, &path, &line); err != nil {
+		if err := rows.Scan(&e.Type, &e.ID, &e.CreatedAt, &e.Author.ID, &e.Author.Username, &e.Text, &state, &path, &line,
+			&mentionedID, &mentioned); err != nil {
 			return nil, err
 		}
-		if e.Type == ThreadNote {
+		switch e.Type {
+		case ThreadNote:
 			e.State = &state.String
-		} else {
+		case ThreadComment:
 			e.Path, e.Line = &path.String, &line.Int64
+		case ThreadMention:
+			e.Mentioned = &UserRef{ID: mentionedID.String, Username: mentioned.String}
 		}
 		out = append(out, e)
 	}
