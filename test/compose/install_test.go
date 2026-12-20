@@ -41,6 +41,7 @@ type composeService struct {
 	Restart     string            `yaml:"restart"`
 	User        string            `yaml:"user"`
 	SecurityOpt []string          `yaml:"security_opt"`
+	Networks    []string          `yaml:"networks"`
 }
 
 // engineSocketMount is where compose mounts the host's Podman socket: the
@@ -205,9 +206,21 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
 	var file struct {
 		Services map[string]composeService `yaml:"services"`
 		Volumes  map[string]any            `yaml:"volumes"`
+		Networks map[string]struct {
+			Name string `yaml:"name"`
+		} `yaml:"networks"`
 	}
 	if err := yaml.Unmarshal(raw, &file); err != nil {
 		t.Fatalf("compose.yaml: %v", err)
+	}
+	// Task containers join the network outpost, on which the server
+	// reaches their services: compose declares it by that name and joins
+	// the outpost service to it.
+	if net, ok := file.Networks["outpost"]; !ok || net.Name != "outpost" {
+		t.Errorf("compose.yaml declares the networks %+v, want outpost named outpost", file.Networks)
+	}
+	if svc := file.Services["outpost"]; !slices.Contains(svc.Networks, "outpost") {
+		t.Errorf("the outpost service joins the networks %v, want outpost", svc.Networks)
 	}
 	svc, ok := file.Services["outpost"]
 	if !ok {

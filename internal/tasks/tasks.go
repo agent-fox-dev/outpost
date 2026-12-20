@@ -73,7 +73,13 @@ type Options struct {
 	SleepCheckEvery time.Duration
 	CheckinTick     time.Duration
 	CIPollEvery     time.Duration
+	// TaskNetwork is the network every task's container joins, on which
+	// the server reaches its services.
+	TaskNetwork string
 }
+
+// DefaultTaskNetwork is the network task containers join by default.
+const DefaultTaskNetwork = "outpost"
 
 // WithDefaults fills the zero fields with their defaults.
 func (o Options) WithDefaults() Options {
@@ -88,6 +94,9 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.SweepEvery <= 0 {
 		o.SweepEvery = SweepEvery
+	}
+	if o.TaskNetwork == "" {
+		o.TaskNetwork = DefaultTaskNetwork
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -171,6 +180,8 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.GET("/:n/checkins", h.read(h.listCheckins))
 	g.DELETE("/:n/checkins/:id", h.drive(h.cancelCheckin))
 	g.POST("/:n/ci-waits", h.drive(h.startCIWait))
+	g.GET("/:n/services", h.read(h.listServices))
+	g.POST("/:n/previews", h.drive(h.openPreview))
 }
 
 // read wraps a reading handler with the scope check tasks:read.
@@ -263,6 +274,7 @@ type task struct {
 	createdAt      string
 	idleTimeoutM   int
 	wokenBy        string
+	services       string
 }
 
 // taskColumns are the columns a task is read from, in the order scanTask
@@ -271,7 +283,7 @@ type task struct {
 const taskColumns = `t.id, t.number, t.title, t.workspace_id, w.name, t.base_branch, t.branch, t.agent, t.model,
 	t.prompt, t.session_id, t.agent_session_id, t.owner_id, t.account_id, t.state, t.failure, t.scripts,
 	t.container_id, t.fork_url, t.setup_done, t.prompt_sent, t.archived_at, t.files_deleted_at, t.created_at,
-	t.idle_timeout_m, t.woken_by`
+	t.idle_timeout_m, t.woken_by, t.services`
 
 const taskFrom = ` FROM outpost_tasks t JOIN outpost_workspaces w ON w.id = t.workspace_id`
 
@@ -282,7 +294,7 @@ func scanTask(row scanner) (*task, error) {
 	err := row.Scan(&t.id, &t.number, &t.title, &t.workspaceID, &t.workspaceName, &t.baseBranch, &t.branch,
 		&t.agent, &t.model, &t.prompt, &t.sessionID, &t.agentSessionID, &t.ownerID, &t.accountID, &t.state,
 		&t.failure, &t.scripts, &t.containerID, &t.forkURL, &t.setupDone, &t.promptSent, &t.archivedAt,
-		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy)
+		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services)
 	if err != nil {
 		return nil, err
 	}

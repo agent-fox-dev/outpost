@@ -285,6 +285,22 @@ var schema = []string{
 	finished_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_ci_waits_state ON outpost_ci_waits (state, id)`,
+	// outpost_tickets holds the tickets of previews and terminals, each
+	// stored as the hex SHA-256 of the ticket, never the ticket: kind,
+	// task_number, the user it was minted for, the port of a preview (NULL
+	// for a terminal), expires_at and, for a terminal, used_at once used.
+	// Times are RFC 3339 UTC with milliseconds, on the clock of the task
+	// rules.
+	`CREATE TABLE IF NOT EXISTS outpost_tickets (
+	ticket_hash TEXT PRIMARY KEY,
+	kind TEXT NOT NULL CHECK (kind IN ('preview', 'terminal')),
+	task_number INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	port INTEGER,
+	expires_at TEXT NOT NULL,
+	used_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_tickets_expiry ON outpost_tickets (expires_at)`,
 }
 
 // columns are the columns added to tables that released databases already
@@ -305,6 +321,10 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_tasks", "last_turn_end_at", `TEXT`},
 	{"outpost_tasks", "last_client_at", `TEXT`},
 	{"outpost_tasks", "woken_by", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_tasks.services is the JSON array of the services
+	// .agents/services.yaml declared at the task's last start,
+	// [{name, command, port}], port 0 for none.
+	{"outpost_tasks", "services", `TEXT NOT NULL DEFAULT '[]'`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

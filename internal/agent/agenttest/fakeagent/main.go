@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 )
@@ -31,8 +33,10 @@ func main() {
 		os.Exit(claude(os.Args[1:]))
 	case "codex":
 		os.Exit(codex(os.Args[1:]))
+	case "fakeweb":
+		os.Exit(fakeweb(os.Args[1:]))
 	default:
-		fmt.Fprintf(os.Stderr, "fakeagent: called as %s, want claude or codex\n", name)
+		fmt.Fprintf(os.Stderr, "fakeagent: called as %s, want claude, codex or fakeweb\n", name)
 		os.Exit(2)
 	}
 }
@@ -121,12 +125,79 @@ func (r *recorder) mcp(call agenttest.MCPCall) {
 }
 
 func (r *recorder) message(text string, resultWritten bool) {
+	ports := servicePorts()
 	r.update(func(rec *agenttest.Record) {
 		if r.index < len(rec.Runs) {
 			run := &rec.Runs[r.index]
-			run.Messages = append(run.Messages, agenttest.Message{Text: text, At: time.Now().UTC(), ResultWritten: resultWritten})
+			run.Messages = append(run.Messages, agenttest.Message{Text: text, At: time.Now().UTC(), ResultWritten: resultWritten, Ports: ports})
 		}
 	})
+}
+
+// servicePorts answers the ports .agents/services.yaml declares, each with
+// whether it accepts a connection on the loopback interface; nil without
+// the file or a port.
+func servicePorts() map[int]bool {
+	data, err := os.ReadFile(filepath.Join(".agents", "services.yaml"))
+	if err != nil {
+		return nil
+	}
+	var file struct {
+		Services []struct {
+			Port int `yaml:"port"`
+		} `yaml:"services"`
+	}
+	if yaml.Unmarshal(data, &file) != nil {
+		return nil
+	}
+	var ports map[int]bool
+	for _, s := range file.Services {
+		if s.Port == 0 {
+			continue
+		}
+		if ports == nil {
+			ports = map[int]bool{}
+		}
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port)), time.Second)
+		if err == nil {
+			conn.Close()
+		}
+		ports[s.Port] = err == nil
+	}
+	return ports
+}
+
+// fakeweb serves HTTP on the port of its argument, as the package
+// documents.
+func fakeweb(args []string) int {
+	if len(args) != 1 {
+		return usage("fakeweb takes a port")
+	}
+	port := args[0]
+	fmt.Println("fakeweb listening on", port)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status := http.StatusOK
+		if v, ok := strings.CutPrefix(r.URL.Path, "/status/"); ok {
+			if n, err := strconv.Atoi(v); err == nil {
+				status = n
+			}
+		}
+		if v, ok := strings.CutPrefix(r.URL.Path, "/sleep/"); ok {
+			if n, err := strconv.ParseFloat(v, 64); err == nil {
+				time.Sleep(time.Duration(n * float64(time.Second)))
+			}
+		}
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("X-Fake-Web", port)
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(status)
+		fmt.Fprintf(w, "%s %s\n%s", r.Method, r.URL.RequestURI(), body)
+	})
+	if err := http.ListenAndServe(":"+port, handler); err != nil {
+		fmt.Fprintln(os.Stderr, "fakeweb:", err)
+		return 1
+	}
+	return 0
 }
 
 // output writes JSON lines to standard output, one writer at a time.

@@ -9,6 +9,10 @@
 # socket is root on that engine whatever the uid, so the service runs as
 # uid 0, which rootless Podman maps to the invoking user, without SELinux
 # labels, which would keep it from the socket.
+#
+# Task containers join the network outpost, which the service joins too:
+# the server reaches a task's services, its previews, by the container's
+# address on it.
 services:
   outpost:
     build:
@@ -25,7 +29,13 @@ services:
     volumes:
       - outpost-data:/data
       - ${OUTPOST_PODMAN_SOCKET:-/run/podman/podman.sock}:/run/podman/podman.sock
+    networks:
+      - outpost
     restart: unless-stopped
 
 volumes:
   outpost-data:
+
+networks:
+  outpost:
+    name: outpost

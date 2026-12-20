@@ -453,6 +453,13 @@ func (p *Podman) Start(ctx context.Context, spec ContainerSpec) (string, error) 
 		"userns":     map[string]any{"nsmode": "auto"},
 		"privileged": false,
 	}
+	if spec.Network != "" {
+		if err := p.ensureNetwork(ctx, spec.Network); err != nil {
+			return "", err
+		}
+		body["netns"] = map[string]any{"nsmode": "bridge"}
+		body["Networks"] = map[string]any{spec.Network: map[string]any{}}
+	}
 	if len(spec.Volumes) > 0 {
 		vols := make([]namedVolume, 0, len(spec.Volumes))
 		for _, name := range slices.Sorted(maps.Keys(spec.Volumes)) {
@@ -838,4 +845,58 @@ func (c *connStdin) Close() error {
 		return cw.CloseWrite()
 	}
 	return nil
+}
+
+// ensureNetwork creates the network name unless it exists.
+func (p *Podman) ensureNetwork(ctx context.Context, name string) error {
+	err := p.call(ctx, http.MethodGet, "/networks/"+url.PathEscape(name)+"/exists", nil, nil)
+	var ae *apiError
+	if err == nil {
+		return nil
+	}
+	if !errors.As(err, &ae) || ae.status != http.StatusNotFound {
+		return fmt.Errorf("finding the network %s: %w", name, err)
+	}
+	err = p.call(ctx, http.MethodPost, "/networks/create", nil, map[string]any{"name": name})
+	if errors.As(err, &ae) && ae.status == http.StatusConflict {
+		// Created meanwhile by another start.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("creating the network %s: %w", name, err)
+	}
+	return nil
+}
+
+// Address answers the container's address on its network, with the port:
+// the address of its one network with an address, the first by name when
+// it has several.
+func (p *Podman) Address(ctx context.Context, id string, port int) (string, error) {
+	resp, err := p.do(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil, nil)
+	if err != nil {
+		return "", fmt.Errorf("inspecting the container: %w", err)
+	}
+	defer resp.Body.Close()
+	var inspect struct {
+		State struct {
+			Running bool `json:"Running"`
+		} `json:"State"`
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&inspect); err != nil {
+		return "", fmt.Errorf("inspecting the container: %w", err)
+	}
+	if !inspect.State.Running {
+		return "", fmt.Errorf("container %s is not running", id)
+	}
+	for _, name := range slices.Sorted(maps.Keys(inspect.NetworkSettings.Networks)) {
+		if ip := inspect.NetworkSettings.Networks[name].IPAddress; ip != "" {
+			return net.JoinHostPort(ip, strconv.Itoa(port)), nil
+		}
+	}
+	return "", fmt.Errorf("container %s has no address on a network", id)
 }

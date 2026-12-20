@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,6 +66,9 @@ type ContainerRecord struct {
 	Volumes  map[string]string
 	CPUs     float64
 	MemoryMB int
+	// Network is the network the container was to join; the local engine
+	// joins none.
+	Network string
 	// Running is true until the container is stopped or removed.
 	Running bool
 	// Removed is true once the container was removed.
@@ -514,7 +519,7 @@ func (l *Local) Start(_ context.Context, spec engine.ContainerSpec) (string, err
 	c := &container{
 		rec: ContainerRecord{
 			ID: fmt.Sprintf("local-%d", l.nextID), Name: spec.Name, Image: spec.Image,
-			Volumes: maps.Clone(spec.Volumes), CPUs: spec.CPUs, MemoryMB: spec.MemoryMB, Running: true,
+			Volumes: maps.Clone(spec.Volumes), CPUs: spec.CPUs, MemoryMB: spec.MemoryMB, Network: spec.Network, Running: true,
 		},
 		mounts:  mounts,
 		scratch: scratch,
@@ -780,4 +785,19 @@ func (c *closeAtEOF) Read(b []byte) (int, error) {
 		c.f.Close()
 	}
 	return n, err
+}
+
+// Address answers 127.0.0.1:<port>: an exec of a container is a host
+// process, listening on the host's interfaces. A container that is not
+// running answers an error.
+func (l *Local) Address(_ context.Context, id string, port int) (string, error) {
+	if err := l.check(); err != nil {
+		return "", err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c := l.find(id); c == nil || !c.rec.Running {
+		return "", fmt.Errorf("container %s is not running", id)
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
 }

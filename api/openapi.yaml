@@ -1287,6 +1287,92 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/services:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: listTaskServices
+      summary: List the task's services
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". The services `.agents/services.yaml` declared at the
+        task's last start, in the file's order: each started after
+        `.agents/resume` on every start and wake, in the background as uid
+        1000 in `/outpost/repo` with resume's environment, its output in
+        `/outpost/home/.outpost/services/<name>.log`. `running` is true
+        while the task is awake and the service's process lives; an asleep
+        task lists its services not running. A file that cannot be read
+        or breaks a rule (a name not `^[a-z0-9-]{1,32}$`, a port outside
+        1–65535, a name declared twice, no command) starts none, with a
+        notice "services.yaml: <problem>", and lists none.
+      responses:
+        "200":
+          description: The services
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [services]
+                properties:
+                  services:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, port, running]
+                      properties:
+                        name: { type: string }
+                        port: { type: [integer, "null"] }
+                        running: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/previews:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: openPreview
+      summary: Open a preview of a service's port
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. Answers a URL
+        `/p/<ticket>/`, valid 8 hours and bound to the caller, the task and
+        the port, under which every request is proxied to that port in the
+        task's container without a credential, waking the task when asleep
+        and holding it awake while in flight. The port must be one a
+        service of the task's last start declares: else 400 "port <p> is
+        not a service of this task". An asleep task is not woken by the
+        call. A ticket that is unknown, expired, of an archived task or of
+        a user who may no longer open the task answers 404 "preview not
+        found" under /p/; a port that does not answer within 30 s answers
+        502 "preview unreachable: <reason>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [port]
+              properties:
+                port: { type: integer }
+      responses:
+        "201":
+          description: The preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, port, expires_at]
+                properties:
+                  url: { type: string, description: "/p/<ticket>/" }
+                  port: { type: integer }
+                  expires_at: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/messages:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"

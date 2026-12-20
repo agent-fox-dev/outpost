@@ -91,6 +91,9 @@ type Options struct {
 	SleepCheckEvery time.Duration
 	CheckinTick     time.Duration
 	CIPollEvery     time.Duration
+	// TaskNetwork is the container network every task joins, on which the
+	// server reaches the tasks' services; empty means outpost.
+	TaskNetwork string
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -316,6 +319,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
 		Now: opts.Now, IdleScale: opts.IdleScale,
 		SleepCheckEvery: opts.SleepCheckEvery, CheckinTick: opts.CheckinTick, CIPollEvery: opts.CIPollEvery,
+		TaskNetwork: opts.TaskNetwork,
 	}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
 	runner.SetSessionURL(sessionURL)
@@ -324,6 +328,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	api.Echo().Use(runner.Middleware)
 	taskHandlers := &tasks.Handlers{DB: db, Vault: v, OpenHub: hub.Open, Runner: runner, TeamID: teamID}
 	taskHandlers.Register(api.APIGroup())
+	taskHandlers.RegisterPreviews(api.Echo())
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}

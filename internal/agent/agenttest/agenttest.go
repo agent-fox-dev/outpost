@@ -40,8 +40,15 @@
 //	           "mcp: " and the answers' bodies
 //
 // Every process appends a run to the record $HOME/fakeagent.json (Record),
-// and each message it reads to that run, with the time and whether the
-// agent was idle (every turn so far had written its result) when it came.
+// and each message it reads to that run, with the time, whether the agent
+// was idle (every turn so far had written its result) when it came, and
+// which ports of .agents/services.yaml accepted a connection.
+//
+// Called as fakeweb PORT it is a web service for a task's services: it
+// listens on PORT of every interface and answers a request with status
+// 200 (or N for a path /status/N, after N seconds for a path /sleep/N),
+// the header X-Fake-Web: PORT and the body "<method> <path and query>\n"
+// followed by the request's body.
 package agenttest
 
 import (
@@ -103,6 +110,10 @@ type Message struct {
 	// ResultWritten is true when no turn was running as the message came,
 	// false for a message steered into a running turn.
 	ResultWritten bool `json:"result_written"`
+	// Ports are the ports .agents/services.yaml, in the agent's working
+	// directory, declares when the message came, each with whether it
+	// accepted a TCP connection on the loopback interface.
+	Ports map[int]bool `json:"ports,omitempty"`
 }
 
 // ReadRecord reads the record in the fake agent's home directory; a home
@@ -126,7 +137,8 @@ var (
 	installErr  error
 )
 
-// Install returns a directory holding the fake agent as claude and codex.
+// Install returns a directory holding the fake agent as claude and codex,
+// and as fakeweb.
 // It is built once per test process, into a directory of the system's
 // temporary directory named after its source, which later processes reuse
 // until the source changes.
@@ -170,8 +182,10 @@ func build() (string, error) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
-	if err := copyFile(claude, filepath.Join(tmp, "codex")); err != nil {
-		return "", err
+	for _, name := range []string{"codex", "fakeweb"} {
+		if err := copyFile(claude, filepath.Join(tmp, name)); err != nil {
+			return "", err
+		}
 	}
 	// Another process may have built it meanwhile; either copy will do.
 	if err := os.Rename(tmp, dir); err != nil && !installed(dir) {
@@ -181,7 +195,7 @@ func build() (string, error) {
 }
 
 func installed(dir string) bool {
-	for _, name := range []string{"claude", "codex"} {
+	for _, name := range []string{"claude", "codex", "fakeweb"} {
 		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode()&0o111 == 0 {
 			return false
 		}

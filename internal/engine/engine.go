@@ -62,6 +62,9 @@ type Engine interface {
 	// Remove removes the container id with force, stopping it first; a
 	// container that does not exist is no error. Its volumes remain.
 	Remove(ctx context.Context, id string) error
+	// Address answers the host:port at which the server reaches port of
+	// the running container id.
+	Address(ctx context.Context, id string, port int) (string, error)
 }
 
 // ContainerSpec is a long-lived container to start.
@@ -76,6 +79,9 @@ type ContainerSpec struct {
 	CPUs float64
 	// MemoryMB limits the container's memory in MiB; zero means no limit.
 	MemoryMB int
+	// Network is the network the container joins; empty is the engine's
+	// default.
+	Network string
 }
 
 // ExecSpec is one command to run in a running container.
@@ -198,3 +204,4 @@ func (unavailable) Start(context.Context, ContainerSpec) (string, error) { retur
 func (unavailable) Exec(context.Context, string, ExecSpec) (Proc, error) { return nil, errNone() }
 func (unavailable) Stop(context.Context, string) error                   { return errNone() }
 func (unavailable) Remove(context.Context, string) error                 { return errNone() }
+func (unavailable) Address(context.Context, string, int) (string, error) { return "", errNone() }

@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "sleep_wake_and_waiting",
   "schema_version": 3,
-  "updated_at": "2026-12-20T16:10:37Z",
+  "updated_at": "2026-12-20T16:24:40Z",
   "activation": {
     "profile": "full",
     "intent_hash": "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c",
@@ -757,7 +757,216 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestServices_StartOnEveryStart",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/services_test.go",
+              "red": "142a42f7053f39472143efb77f532766b832f0599e89c5ece498de657e2737ac"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestServices_InvalidFile",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/services_test.go",
+              "red": "142a42f7053f39472143efb77f532766b832f0599e89c5ece498de657e2737ac"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPreview_Open",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/preview_test.go",
+              "red": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPreview_Proxy",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            },
+            {
+              "test": "./test/compose:TestComposeFile_DeclaresTheInstall",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/preview_test.go",
+              "red": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+            },
+            {
+              "path": "test/compose/install_test.go",
+              "red": "d0bf2eb19507db3cc8c03b806fccf93e6ab5130e6edf43097e92c56647b03cfa"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPreview_BadTickets",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/preview_test.go",
+              "red": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "fbea5c8aec6839e258ea02694f066baa107cde55fd730f8055991e9a99bb3a9e"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "bb05a901b81198a89b20f6b40c9e485c637387548bf045d0c5e27854068d696e"
+        },
+        {
+          "path": "compose.yaml",
+          "sha256": "36bc370ecfc53d395f0e42aa3adb4d91d5a9d101e2bcb70c7770d76fa9c713ab"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "195c7bdcaa5c90cb919ecff87fa22e3a3b10f4ad6a35bd4b44853cc58adfa3d0"
+        },
+        {
+          "path": "internal/engine/engine.go",
+          "sha256": "a1d628d6b5595061b7121342adbe9240679e4634912662afaa5a154f52661115"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "53af8ad0f73be4ce1ff44a1b301eace67c304eed3543114fbfbe0eabaf576101"
+        },
+        {
+          "path": "internal/engine/podman.go",
+          "sha256": "03abeed3aa87f4b98099a7f4f524dde89cffb3cb13ac468ba66ec9de4e216b22"
+        },
+        {
+          "path": "internal/engine/podman_integration_test.go",
+          "sha256": "9e9b9726b27dacfda480a7acff50ab2fdb95100f3ea35e4a4c5dd46efeb20d82"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "8d52335169bb85865868a672978e8c8e3dbe127f19f4659acf90eafb6066f6bd"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "c3972170a021753b404386a3b8f7ab8a5e5b6011bbd5acd3560a18d0c899e1f2"
+        },
+        {
+          "path": "internal/tasks/preview.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/preview_test.go",
+          "sha256": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "64383c3b9f7cae5b23337168452a52b5dc1936745992dde73e7e01ed743ecaf7"
+        },
+        {
+          "path": "internal/tasks/services.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/services_test.go",
+          "sha256": "142a42f7053f39472143efb77f532766b832f0599e89c5ece498de657e2737ac"
+        },
+        {
+          "path": "internal/tasks/tickets.go",
+          "absent": true
+        },
+        {
+          "path": "test/compose/install_test.go",
+          "sha256": "d0bf2eb19507db3cc8c03b806fccf93e6ab5130e6edf43097e92c56647b03cfa"
+        }
+      ]
     },
     {
       "id": 5,

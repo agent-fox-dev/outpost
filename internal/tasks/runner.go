@@ -93,8 +93,10 @@ type Runner struct {
 	procs    map[*trackedProc]struct{}
 	// holds counts the holds open on each task (Hold), scripts the
 	// workspace scripts running for it.
-	holds    map[int64]int
-	scripts  map[int64]int
+	holds   map[int64]int
+	scripts map[int64]int
+	// services are the services started in each task's container.
+	services map[int64]*serviceSet
 	shutdown sync.Once
 }
 
@@ -133,7 +135,7 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.WithDefaults(), log: slog.Default(),
 		base: ctx, cancel: cancel,
 		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
-		holds: map[int64]int{}, scripts: map[int64]int{},
+		holds: map[int64]int{}, scripts: map[int64]int{}, services: map[int64]*serviceSet{},
 	}
 }
 
@@ -375,7 +377,7 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	}
 	id, err := eng.Start(ctx, engine.ContainerSpec{
 		Name: name, Image: ws.Image, Volumes: map[string]string{name: VolumeMount},
-		CPUs: r.opts.CPUs, MemoryMB: r.opts.MemoryMB,
+		CPUs: r.opts.CPUs, MemoryMB: r.opts.MemoryMB, Network: r.opts.TaskNetwork,
 	})
 	if err != nil {
 		return failed("%s", err.Error())
@@ -419,6 +421,12 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		return err
 	}
 	if err := r.runScripts(ctx, t, id, given); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.startServices(ctx, t, id, given); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
