@@ -422,6 +422,13 @@ func TestEvents_Watchers(t *testing.T) {
 	}
 	eventually(t, "the Driver's stream holding the task", func() bool { return s.Tasks().Holds(s.n) == 1 })
 	cTask.Close()
+	eventually(t, "the Driver's stream releasing the task", func() bool { return s.Tasks().Holds(s.n) == 0 })
+	aTask := eventstest.Open(t, s.URL, s.A.Key, q)
+	if aTask.Status != http.StatusOK {
+		t.Fatalf("a's task stream: status %d: %s", aTask.Status, aTask.Body)
+	}
+	eventually(t, "the owner's stream holding the task", func() bool { return s.Tasks().Holds(s.n) == 1 })
+	aTask.Close()
 	s.WaitState(t, s.n, "idle")
 
 	// Without a role, no stream of the task opens and an open one gets

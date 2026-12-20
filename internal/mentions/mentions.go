@@ -273,6 +273,8 @@ func answer(ctx context.Context, db *sql.DB, a asks.Ask, _, ans string) error {
 func init() {
 	tasks.OnText(onText)
 	asks.RegisterAnswerHandler(grantSource, answer)
+	// A yes grants access, which only the owner changes.
+	asks.AddresseeOnly(grantSource)
 	if _, err := asks.RegisterInboxSection(Section, section); err != nil {
 		panic(err)
 	}

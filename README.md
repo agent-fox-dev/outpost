@@ -440,8 +440,8 @@ member with no role on it is answered 404 `task not found`.
   asleep (502 `preview unreachable: <reason>` when the port does not
   answer within 30 s). A port no service declares answers 400 `port <p> is
   not a service of this task`; an unknown or expired ticket, or one whose
-  task is archived or whose member left the team, 404 `preview not
-  found`. A session token cannot open a preview or a terminal (403 `a
+  task is archived or whose member left the team or no longer has a role
+  on the task, 404 `preview not found`. A session token cannot open a preview or a terminal (403 `a
   session token cannot open previews or terminals`).
 - **Terminal.** `POST /api/v1/tasks/{n}/terminal` answers 201 `{url:
   "/t/<ticket>", expires_at}`, usable once within 5 minutes, waking an
@@ -465,7 +465,8 @@ higher of their grant and the task's general access (`team_watch` makes
 every member a watcher, `team_drive` a driver), else none.
 
 - **Watcher** reads the task, its transcript, messages, diff, thread,
-  services, check-ins, previews and its events.
+  services, check-ins, previews and its events. A Watcher's stream and
+  preview requests neither wake the task nor keep it awake.
 - **Driver** also sends and withdraws their own messages, sends notes and
   diff comments, answers the task's requests and decisions addressed to
   the owner, stops the agent, opens the terminal, reruns setup, schedules
@@ -522,8 +523,8 @@ every member a watcher, `team_drive` a driver), else none.
   message>` with nothing changed. While held, messages queue and
   check-ins and previews do not wake it; the holder's status reads
   `Needs you`, everyone else's `Waiting on <username>`.
-- **Resume.** `POST /api/v1/tasks/{n}/resume`, by the holder, queues the
-  task; its next session starts from the branch's head on the remote,
+- **Resume.** `POST /api/v1/tasks/{n}/resume`, by the holder, the owner
+  or a Driver, queues the task; its next session starts from the branch's head on the remote,
   noting `resumed by <username> at <sha7>` (409 `task is not held`).
 - **Mentions.** A message, note or comment that names `@<username>` of a
   member, not preceded by a letter, digit, `_`, `.` or `@`, mentions them,
@@ -531,8 +532,8 @@ every member a watcher, `team_drive` a driver), else none.
   `mentions` `{id, task_number, by, kind, excerpt, created_at}` (the
   excerpt runs 100 characters either side, `…` where cut) and a `mention`
   notification. For a member with none the owner is asked `Grant
-  <username> watch access to task <n>?`: yes grants watcher and delivers
-  the mention, no drops it. `DELETE /api/v1/me/mentions/{id}` removes an
+  <username> watch access to task <n>?`, which only the owner answers:
+  yes grants watcher and delivers the mention, no drops it. `DELETE /api/v1/me/mentions/{id}` removes an
   inbox entry; the thread keeps the mention.
 
 ## Permission modes

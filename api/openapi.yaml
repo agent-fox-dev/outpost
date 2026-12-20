@@ -806,8 +806,8 @@ paths:
         Last-Event-ID header, else by `after`, else the newest id issued,
         in order, then each new one as it is committed. Each event is
         `id: <id>`, `event: <type>` and `data: <one-line JSON>` lines and a
-        blank line, the data an Event. A task's events are its owner's, a
-        workspace's every member's. An idle stream sends the comment line
+        blank line, the data an Event. A task's events go to every member
+        with a role on the task, a workspace's to every member. An idle stream sends the comment line
         `: keepalive` every 15 s; a stream more than 1000 events behind is
         closed, and the client reconnects with its last id. An id below the
         highest pruned (events are kept 7 days) answers 410 "event <id> is
@@ -2040,7 +2040,9 @@ paths:
         `/p/<ticket>/`, valid 8 hours and bound to the caller, the task and
         the port, under which every request is proxied to that port in the
         task's container without a credential, waking the task when asleep
-        and holding it awake while in flight. The port must be one a
+        and holding it awake while in flight; a watcher's requests neither
+        wake nor hold it, and answer 502 "preview unreachable: task is not
+        awake" while it sleeps or is held. The port must be one a
         service of the task's last start declares: else 400 "port <p> is
         not a service of this task". An asleep task is not woken by the
         call. A ticket is valid up to and including `expires_at`. A ticket

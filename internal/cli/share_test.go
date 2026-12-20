@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -103,7 +104,7 @@ func TestShareCommands(t *testing.T) {
 		{"takeover", func(t *testing.T) fixture {
 			n := f.idleTask(t, "tool echo y > y.go")
 			return fixture{args: []string{"tasks", "takeover", num(n)}, key: f.A.Key, method: http.MethodPost,
-				path: taskPath(n, "/takeover"), names: "HEAD:outpost/" + num(n)}
+				path: taskPath(n, "/takeover"), names: "git push "}
 		}},
 		{"resume", func(t *testing.T) fixture {
 			n := f.heldTask(t)
@@ -132,6 +133,23 @@ func TestShareCommands(t *testing.T) {
 		}
 		if !strings.HasSuffix(lines[len(lines)-1], " a comment: rename it") {
 			t.Fatalf("the thread's last line is %q", lines[len(lines)-1])
+		}
+	})
+
+	t.Run("the plain lines", func(t *testing.T) {
+		n := f.idleTask(t, "tool echo w > w.go")
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"tasks", "note", num(task), "plain"}, `^note [0-9a-f-]{36} waits for the next session\n$`},
+			{[]string{"tasks", "comment", num(task), "a.go:1", "plain"}, `^comment [0-9a-f-]{36} sent\n$`},
+			{[]string{"tasks", "takeover", num(n)}, `^git push http://127\.0\.0\.1:[0-9]+/\S+ HEAD:outpost/` + num(n) + `\n$`},
+		} {
+			code, stdout, stderr := run(t, s.URL, f.A.Key, tc.args...)
+			if code != 0 || !regexp.MustCompile(tc.want).MatchString(stdout) {
+				t.Fatalf("outpost %s: exit %d, stdout %q, want %s\nstderr\n%s", strings.Join(tc.args, " "), code, stdout, tc.want, stderr)
+			}
 		}
 	})
 

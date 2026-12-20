@@ -10,10 +10,24 @@ where it lives.
   watcher, driver, owner, in that order), answered by the function
   `tasks.Role`. Go does not let a type and a function share a name.
   (`internal/tasks/access.go`)
-- Every task route is wrapped in its level: `h.read` (watcher), `h.drive`
-  (driver), and the owner's checks inside the handlers that need them.
-  `noSession` refuses the task's session token on the routes the spec
-  closes to it. (`internal/tasks/tasks.go`, `access.go`)
+- `h.read` and `h.drive` check the token's scope (`tasks:read`,
+  `tasks:drive`); each handler asks for its role level through
+  `Handlers.taskAt(c, level)`, which answers 404 with no role and the
+  403s below the level. `noSession` refuses the task's session token on
+  the routes the spec closes to it. (`internal/tasks/tasks.go`,
+  `access.go`)
+- A preview or terminal ticket is honoured while its member has the
+  route's role on the task: watcher for a preview, driver for the
+  terminal. A member who loses the role loses the URL with it.
+  (`internal/tasks/preview.go`, `terminal.go`)
+- A Watcher's preview request neither holds the task awake nor wakes it
+  (decision 11 of the spec: a Watcher's requests do not keep a task
+  awake); while the task sleeps or is held it answers 502 `preview
+  unreachable: task is not awake`. (`Handlers.servePreview`)
+- Resume asks for a role on the task (watcher and up) and then the
+  holder, the owner or a Driver: a holder whose grant was taken away
+  after the take-over is answered 404 like anyone with no role, and the
+  owner or a Driver resumes. (`Handlers.resume`, `internal/tasks/takeover.go`)
 
 ## Turns on the Driver's account
 
@@ -28,7 +42,7 @@ where it lives.
 - The reason a request's answer wakes a task is `an answer`, so the
   transcript notes `woken by an answer`; a Driver may answer a request or
   decision addressed to the owner. (`internal/asks/requests.go`,
-  `tasks.AnswersFor`, `internal/decisions/decisions.go`)
+  `tasks.AnswersFor`, `internal/decisions/routes.go`)
 
 ## Notes, comments and the diff
 
@@ -79,6 +93,11 @@ where it lives.
 - A yes to `Grant <username> watch access to task <n>?` grants watcher
   through `tasks.GrantWatch`, which leaves a grant already held as it is;
   the answer sends the agent nothing. (`internal/tasks/access.go`)
+- That request is answered by the owner alone. Decision 7 of the spec
+  lets Drivers answer what is addressed to the owner, but a yes changes
+  the task's grants, which only the owner does; `asks.AddresseeOnly`
+  marks its source, and a Driver gets 403 `this request is addressed to
+  <username>`. (`internal/asks/requests.go`, `internal/mentions`)
 
 ## The command line
 

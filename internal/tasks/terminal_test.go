@@ -125,6 +125,44 @@ func TestTerminal_Session(t *testing.T) {
 		t.Parallel()
 		terminalThatDoesNotComeUp(t)
 	})
+
+	t.Run("a Driver's", func(t *testing.T) {
+		t.Parallel()
+		terminalOfADriver(t)
+	})
+}
+
+// terminalOfADriver has a Driver open the terminal: their ticket is
+// honoured while they hold the role.
+func terminalOfADriver(t *testing.T) {
+	f, _ := newClockFixture(t)
+	f.gitWorkspace(t, "web", nil)
+	n := f.create(t, f.memberKey, taskBody("web", "hello", nil)).Number
+	f.waitState(t, n, "idle")
+	driverID, driverKey := f.s.MakeMember(t, "driver")
+	f.setGrant(t, n, driverID, "driver")
+	open := func() terminalAnswer {
+		t.Helper()
+		r := f.s.Do(t, http.MethodPost, taskPath(n, "terminal"), driverKey, nil)
+		if r.Status != http.StatusCreated {
+			t.Fatalf("a Driver opening a terminal: status %d: %s", r.Status, r.Body)
+		}
+		var a terminalAnswer
+		r.JSON(t, &a)
+		return a
+	}
+	first, second := open(), open()
+	conn, status, msg := f.dialTerminal(t, first.URL, 70*time.Second)
+	if conn == nil {
+		t.Fatalf("dialing a Driver's terminal: status %d %q", status, msg)
+	}
+	if err := conn.Write(context.Background(), websocket.MessageBinary, []byte("echo driven\n")); err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, conn, "driven\r\n")
+	_ = conn.CloseNow()
+	f.setGrant(t, n, driverID, "watcher")
+	f.refused(t, "the ticket of a Driver made a Watcher", second.URL)
 }
 
 // terminalSession opens a terminal of an idle task and checks the ticket,

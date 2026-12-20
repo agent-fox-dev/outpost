@@ -425,26 +425,10 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	if err := r.prepare(ctx, t, ws, id); err != nil {
 		return err
 	}
-	// The session's own token: the tokens of an earlier session go first.
-	r.revoke(ctx, t.number)
-	token, err := sessions.Issue(context.WithoutCancel(ctx), r.db, t.ownerID, t.number, time.Now())
+	given, err := r.enterSession(ctx, t, ws, id)
 	if err != nil {
 		return err
 	}
-	if err := sessions.Install(ctx, eng, id, token); err != nil {
-		return failed("%s", err.Error())
-	}
-	// A resumed task starts from what was pushed to its branch.
-	if err := r.resumeBranch(ctx, t, ws, id); err != nil {
-		return err
-	}
-	given, err := r.secretsFor(ctx, t)
-	if err != nil {
-		return err
-	}
-	r.mu.Lock()
-	r.session(t.number).given = given
-	r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -478,6 +462,31 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		unlock()
 	}
 	return r.startAgent(ctx, t, id, given)
+}
+
+// enterSession gives the session in container id its own token (an
+// earlier session's go first), brings a resumed task's repository to what
+// was pushed to its branch, and answers the secrets the session is given.
+func (r *Runner) enterSession(ctx context.Context, t *task, ws workspaces.Session, id string) (map[string]string, error) {
+	r.revoke(ctx, t.number)
+	token, err := sessions.Issue(context.WithoutCancel(ctx), r.db, t.ownerID, t.number, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if err := sessions.Install(ctx, r.engine(), id, token); err != nil {
+		return nil, failed("%s", err.Error())
+	}
+	if err := r.resumeBranch(ctx, t, ws, id); err != nil {
+		return nil, err
+	}
+	given, err := r.secretsFor(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.session(t.number).given = given
+	r.mu.Unlock()
+	return given, nil
 }
 
 // resumeWork runs the workspace's scripts and services in the started

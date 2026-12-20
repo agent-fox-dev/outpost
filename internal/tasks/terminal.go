@@ -98,7 +98,12 @@ func (h *Handlers) serveTerminal(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if tk.used || t.archivedAt.Valid || t.ownerID != tk.userID || !member {
+	// The ticket holds while its member may open the task's terminal.
+	role, err := Role(ctx, h.DB.SqlDB, t.number, tk.userID)
+	if err != nil {
+		return err
+	}
+	if tk.used || t.archivedAt.Valid || role < RoleDriver || !member {
 		return apikit.WriteAPIError(c, http.StatusNotFound, MsgTerminalNotFound)
 	}
 	used, err := h.Runner.useTicket(ctx, tk.hash)

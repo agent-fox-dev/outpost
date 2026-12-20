@@ -331,7 +331,11 @@ func (h *Handlers) answer(c echo.Context) error {
 		return err
 	}
 	if a.ToID != me {
-		// A Driver of the task answers what is addressed to its owner.
+		// A Driver of the task answers what is addressed to its owner,
+		// unless only the addressee may.
+		if addresseeOnly(a.Source) {
+			return echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
+		}
 		ok, err := tasks.AnswersFor(ctx, h.DB.SqlDB, a.TaskNumber, a.ToID, me)
 		if err != nil {
 			return err
@@ -419,6 +423,26 @@ func RegisterAnswerHandler(prefix string, fn AnswerHandler) {
 		answerHandlers.m = map[string]AnswerHandler{}
 	}
 	answerHandlers.m[prefix] = fn
+}
+
+// addresseeOnlySources are the source prefixes whose requests only their
+// addressee answers.
+var addresseeOnlySources sync.Map
+
+// AddresseeOnly makes the requests whose Source starts with "<prefix>:"
+// answerable by their addressee alone, not by the Drivers who answer for
+// a task's owner.
+func AddresseeOnly(prefix string) { addresseeOnlySources.Store(prefix, true) }
+
+// addresseeOnly reports whether only the addressee answers a request of
+// the source.
+func addresseeOnly(source string) bool {
+	prefix, _, ok := strings.Cut(source, ":")
+	if !ok {
+		return false
+	}
+	_, only := addresseeOnlySources.Load(prefix)
+	return only
 }
 
 // answerHandler is the handler of a request's source, nil for none.

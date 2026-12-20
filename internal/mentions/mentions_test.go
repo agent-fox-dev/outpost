@@ -122,6 +122,19 @@ func TestMentions(t *testing.T) {
 	const text = "please look @b and @nobody"
 	f.SendMessage(t, f.A.Key, f.n, text, "")
 	in := f.inbox(t, f.B.Key)
+	var rows, requests int
+	if err := f.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_task_mentions`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || f.mentionsOf(t, f.B.ID) != 1 {
+		t.Fatalf("the message made %d mentions, want b's alone", rows)
+	}
+	if err := f.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_asks WHERE source LIKE 'mention_grant:%'`).Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Fatalf("@nobody made %d requests, want none", requests)
+	}
 	if len(in.Mentions) != 1 {
 		t.Fatalf("b's mentions are %+v, want one", in.Mentions)
 	}
@@ -155,11 +168,12 @@ func TestMentions(t *testing.T) {
 
 	// An address mentions nobody; two mentions in one text are one entry.
 	f.post(t, "/notes", map[string]any{"text": "mail x@b.com"})
-	f.post(t, "/notes", map[string]any{"text": "@b first, then @b second"})
+	twice := "@b first " + strings.Repeat("x", 150) + " then @b second"
+	f.post(t, "/notes", map[string]any{"text": twice})
 	in = f.inbox(t, f.B.Key)
 	if got := f.mentionsOf(t, f.B.ID); got != 3 || len(in.Mentions) != 2 || in.Mentions[1].Kind != "note" ||
-		in.Mentions[1].Excerpt != "@b first, then @b second" {
-		t.Fatalf("b's mentions after the notes: %d, %+v", got, in.Mentions)
+		in.Mentions[1].Excerpt != twice[:102]+"…" {
+		t.Fatalf("b's mentions after the notes: %d, %+v, want the second excerpted at the first mention", got, in.Mentions)
 	}
 
 	// The excerpt runs 100 code points either side, cut with an ellipsis.
@@ -220,7 +234,15 @@ func TestMentions_NeedsAccess(t *testing.T) {
 		}
 	}
 
+	f.grant(t, f.B.ID, "driver")
 	f.post(t, "/notes", map[string]any{"text": "ask @c about it"})
+	// Only the owner grants: a Driver cannot answer for them here.
+	for _, a := range f.inbox(t, f.A.Key).NeedsYou {
+		if r := f.Do(t, http.MethodPost, "/api/v1/requests/"+a.ID+"/answer", f.B.Key, map[string]any{"answer": "yes"}); r.Status != http.StatusForbidden ||
+			r.ErrorMessage() != "this request is addressed to a" {
+			t.Fatalf("a Driver answering %q: status %d: %s", a.Text, r.Status, r.Body)
+		}
+	}
 	if got := mentionsIn(f.thread(t, f.A.Key)); len(got) != 0 {
 		t.Fatalf("the thread lists the pending mention: %v", got)
 	}
@@ -236,7 +258,11 @@ func TestMentions_NeedsAccess(t *testing.T) {
 		} `json:"grants"`
 	}
 	r.JSON(t, &access)
-	if len(access.Grants) != 1 || access.Grants[0].User.ID != f.C.ID || access.Grants[0].Role != "watcher" {
+	granted := false
+	for _, g := range access.Grants {
+		granted = granted || (g.User.ID == f.C.ID && g.Role == "watcher")
+	}
+	if len(access.Grants) != 2 || !granted {
 		t.Fatalf("the grants after yes: %s", r.Body)
 	}
 	if in := f.inbox(t, f.C.Key); len(in.Mentions) != 1 || in.Mentions[0].Kind != "note" || in.Mentions[0].Excerpt != "ask @c about it" {

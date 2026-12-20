@@ -150,8 +150,7 @@ func newTakeoverCmd() *cobra.Command {
 				}
 			}
 			return call(cmd, http.MethodPost, taskPath(args[0], "/takeover"), nil, func(w io.Writer, v any) {
-				fmt.Fprintf(w, "Took task %s over at %s; its agent waits until you run outpost tasks resume %s\n", args[0], field(v, "head"), args[0])
-				fmt.Fprintf(w, "Push your work with: git push %s HEAD:%s\n", field(v, "remote"), field(v, "branch"))
+				fmt.Fprintf(w, "git push %s HEAD:%s\n", field(v, "remote"), field(v, "branch"))
 			})
 		},
 	}
