@@ -996,6 +996,35 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateTask
+      summary: Set the task's idle timeout
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. An idle task
+        sleeps once its last turn ended idle_timeout_m minutes ago and no
+        client acted on it for 15 minutes. A value other than 5, 10, 15
+        and 30 answers 400 "idle_timeout_m must be 5, 10, 15 or 30".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idle_timeout_m]
+              properties:
+                idle_timeout_m: { type: integer, enum: [5, 10, 15, 30] }
+      responses:
+        "200":
+          description: The task, with its idle timeout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /tasks/{n}/transcript:
     parameters:
@@ -1044,8 +1073,9 @@ paths:
         found". A personal access token needs `tasks:drive`. For a task
         idle or working, .agents/setup runs again in its running container,
         beside a turn that runs, and its outcome is appended to the
-        transcript as a script event; any other state answers 409 "task is
-        not idle or working".
+        transcript as a script event; an asleep task answers 409 "task is
+        asleep; send it a message to wake it", any other state 409 "task
+        is not idle or working".
       responses:
         "202": { description: The setup started }
         "401": { $ref: "#/components/responses/Error" }
@@ -1120,8 +1150,12 @@ paths:
         session, when it is not running. To a task queued or starting, or
         working with mode queue, the message is stored queued and delivered
         after the current turn's result, one per turn, in the order sent;
-        its user event is appended when it is delivered. With mode steer to
-        a working Claude Code task its user event is appended and the
+        its user event is appended when it is delivered. To an asleep task
+        the message is stored queued and the task woken: it is admitted
+        like a new start, runs .agents/resume and its services, appends the
+        notice "woken by a message", and then takes the message as its next
+        turn. With mode steer to a working Claude Code task its user event
+        is appended and the
         message is written to the agent during the current turn; a working
         Codex task answers 409 "codex takes messages between turns; send it
         queued". A refused message is not stored.
@@ -2380,7 +2414,7 @@ components:
     Task:
       type: object
       required: [number, title, workspace, base_branch, branch, agent, model, owner, state, failure, scripts,
-        created_at, archived_at, files_deleted_at]
+        created_at, archived_at, files_deleted_at, idle_timeout_m]
       properties:
         number: { type: integer }
         title: { type: string }
@@ -2397,10 +2431,13 @@ components:
         owner: { type: string, description: "The owner's user id." }
         state:
           type: string
-          enum: [queued, starting, working, idle, failed, archived]
+          enum: [queued, starting, working, idle, asleep, failed, archived]
           description: |
             queued while as many tasks are awake (starting, working or
-            idle) as the awake limit allows; failed when a start failed.
+            idle) as the awake limit allows; asleep when its container was
+            removed for idleness, its volume kept, until a message, a
+            preview, the terminal, a check-in or a CI result wakes it;
+            failed when a start failed.
         failure:
           type: [string, "null"]
           description: Why the last start failed; null unless failed.
@@ -2414,6 +2451,10 @@ components:
           type: [string, "null"]
           format: date-time
           description: When the volume of the task, archived more than 30 days before, was deleted.
+        idle_timeout_m:
+          type: integer
+          enum: [5, 10, 15, 30]
+          description: Minutes after its last turn the idle task may sleep; 5 for a new task.
 
     TaskScript:
       type: object

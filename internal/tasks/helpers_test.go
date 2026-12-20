@@ -140,6 +140,7 @@ type view struct {
 	CreatedAt      string   `json:"created_at"`
 	ArchivedAt     *string  `json:"archived_at"`
 	FilesDeletedAt *string  `json:"files_deleted_at"`
+	IdleTimeoutM   int      `json:"idle_timeout_m"`
 }
 
 // script is a script run as the task lists it.
@@ -777,11 +778,11 @@ func (f *fixture) restart(t *testing.T, configDir, dataDir string, opts ...serve
 }
 
 // storedEvents reads task n's transcript from the database, in order,
-// without asking the server.
+// without asking the server, which would be a client action.
 func (f *fixture) storedEvents(t *testing.T, n int64) []event {
 	t.Helper()
 	rows, err := f.s.DB().SqlDB.Query(
-		`SELECT e.seq, e.at, e.kind, e.data FROM outpost_transcript e JOIN outpost_tasks t ON t.id = e.task_id
+		`SELECT e.seq, e.at, e.kind, e.author, e.data FROM outpost_transcript e JOIN outpost_tasks t ON t.id = e.task_id
 		  WHERE t.number = ? ORDER BY e.seq`, n)
 	if err != nil {
 		t.Fatalf("reading the transcript of task %d: %v", n, err)
@@ -791,7 +792,7 @@ func (f *fixture) storedEvents(t *testing.T, n int64) []event {
 	for rows.Next() {
 		var e event
 		var data string
-		if err := rows.Scan(&e.Seq, &e.At, &e.Kind, &data); err != nil {
+		if err := rows.Scan(&e.Seq, &e.At, &e.Kind, &e.Author, &data); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {

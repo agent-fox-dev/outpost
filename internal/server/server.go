@@ -78,6 +78,19 @@ type Options struct {
 	// SessionRenewEvery is how often the running sessions' tokens are
 	// checked; zero means sessions.RenewEvery.
 	SessionRenewEvery time.Duration
+	// Now is the clock of the task rules: sleep, check-ins, CI waits and
+	// tickets; nil means time.Now. Session tokens and apikit keep the
+	// real time.
+	Now func() time.Time
+	// IdleScale multiplies the idle timeout, the 15 minutes without a
+	// client and the 60 minutes of a CI wait; zero means 1.
+	IdleScale float64
+	// SleepCheckEvery, CheckinTick and CIPollEvery are how often the idle
+	// tasks are checked for sleep, the due check-ins delivered and the CI
+	// waits polled; zero means 1 minute, 30 s and 60 s.
+	SleepCheckEvery time.Duration
+	CheckinTick     time.Duration
+	CIPollEvery     time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -299,9 +312,16 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 // engine cannot delete, or a task that cannot be taken up, is logged; the
 // start goes on.
 func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options) {
-	taskOpts := tasks.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery}.WithDefaults()
+	taskOpts := tasks.Options{
+		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
+		Now: opts.Now, IdleScale: opts.IdleScale,
+		SleepCheckEvery: opts.SleepCheckEvery, CheckinTick: opts.CheckinTick, CIPollEvery: opts.CIPollEvery,
+	}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
 	runner.SetSessionURL(sessionURL)
+	// Every request's context carries the runner, through which other
+	// packages wake, message and hold tasks.
+	api.Echo().Use(runner.Middleware)
 	taskHandlers := &tasks.Handlers{DB: db, Vault: v, OpenHub: hub.Open, Runner: runner, TeamID: teamID}
 	taskHandlers.Register(api.APIGroup())
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
@@ -310,6 +330,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	if err := runner.Recover(ctx); err != nil {
 		slog.Warn("taking up the tasks of the stopped server", "error", err)
 	}
+	runner.StartLoops()
 	return runner, taskOpts
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
@@ -171,6 +172,11 @@ func (h *Handler) serve(c echo.Context) error {
 	after, err := h.startAt(c)
 	if err != nil {
 		return err
+	}
+	if f.Task != 0 {
+		// An open stream of a task keeps it awake while it is a person's.
+		_, session := sessions.TaskOf(c)
+		defer taskStreamOpened(ctx, userID, f.Task, session)()
 	}
 
 	w := c.Response()

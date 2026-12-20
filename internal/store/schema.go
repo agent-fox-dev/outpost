@@ -138,8 +138,9 @@ var schema = []string{
 )`,
 	// outpost_tasks holds the members' agent tasks. number is one sequence
 	// for the install, so the branch outpost/<number> never collides across
-	// workspaces. state is queued, starting, working, idle or failed;
-	// failure is the message of a failed start, NULL otherwise. prompt is
+	// workspaces. state is queued, starting, working, idle, asleep, failed
+	// or archived; failure is the message of a failed start, NULL
+	// otherwise. prompt is
 	// the first message, sent once (prompt_sent 1). session_id is Claude
 	// Code's session id and agent_session_id Codex's thread id, '' until the
 	// agent reported one. account_id is the agent account or team key the
@@ -255,6 +256,17 @@ var columns = []struct{ table, column, decl string }{
 	// workspaces a team secret is limited to; [] gives it to every
 	// workspace. A personal secret's is always [].
 	{"outpost_secrets", "workspaces", `TEXT NOT NULL DEFAULT '[]'`},
+	// outpost_tasks.idle_timeout_m is how many minutes after its last turn
+	// an idle task may sleep: 5, 10, 15 or 30. last_turn_end_at is when
+	// the task last became idle, last_client_at when a person last acted
+	// on it (its creation at first); both are on the server's clock of the
+	// task rules. woken_by is the reason of a wake whose start has not yet
+	// appended its notice, '' otherwise. A task asleep (state asleep) has
+	// no container: container_id is ''.
+	{"outpost_tasks", "idle_timeout_m", `INTEGER NOT NULL DEFAULT 5`},
+	{"outpost_tasks", "last_turn_end_at", `TEXT`},
+	{"outpost_tasks", "last_client_at", `TEXT`},
+	{"outpost_tasks", "woken_by", `TEXT NOT NULL DEFAULT ''`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

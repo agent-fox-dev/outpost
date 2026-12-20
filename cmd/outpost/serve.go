@@ -39,7 +39,7 @@ func newServeCmd() *cobra.Command {
 			if eng == nil {
 				eng = engine.NewPodman(engine.ResolveSocket(engineSocket, os.Getenv))
 			}
-			s, err := server.New(cmd.Context(), server.Options{
+			opts := server.Options{
 				AdminEmail:   firstSet(adminEmail, os.Getenv("OUTPOST_ADMIN_EMAIL")),
 				TeamName:     firstSet(teamName, os.Getenv("OUTPOST_TEAM_NAME"), "team"),
 				Stdout:       cmd.OutOrStdout(),
@@ -48,7 +48,9 @@ func newServeCmd() *cobra.Command {
 				TaskMemoryMB: limits.memoryMB,
 				MaxAwake:     limits.maxAwake,
 				SessionURL:   sessionURL,
-			})
+			}
+			testOptions(&opts)
+			s, err := server.New(cmd.Context(), opts)
 			if err != nil {
 				return err
 			}

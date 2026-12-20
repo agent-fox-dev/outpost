@@ -91,6 +91,10 @@ type Runner struct {
 	locks    map[int64]*sync.Mutex
 	sessions map[int64]*session
 	procs    map[*trackedProc]struct{}
+	// holds counts the holds open on each task (Hold), scripts the
+	// workspace scripts running for it.
+	holds    map[int64]int
+	scripts  map[int64]int
 	shutdown sync.Once
 }
 
@@ -129,6 +133,7 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.WithDefaults(), log: slog.Default(),
 		base: ctx, cancel: cancel,
 		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
+		holds: map[int64]int{}, scripts: map[int64]int{},
 	}
 }
 
@@ -418,6 +423,14 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if t.wokenBy != "" {
+		// What woke the task is told once it runs again, before what
+		// woke it is delivered.
+		r.notice(ctx, t, "woken by "+t.wokenBy)
+		if err := r.exec(ctx, `UPDATE outpost_tasks SET woken_by = '' WHERE id = ?`, t.id); err != nil {
+			return err
+		}
 	}
 	if t.promptSent {
 		// The conversation goes on with the oldest queued message, or the
@@ -1099,12 +1112,20 @@ func setState(ctx context.Context, tx *sql.Tx, n int64, to, failure string, from
 
 // moveState runs setState in a transaction of its own, through the
 // runner's write.
+// A task that becomes idle has its last turn end at Options.Now: the
+// result of a turn, or the end of a start, which the idle timeout counts
+// from.
 func (r *Runner) moveState(ctx context.Context, n int64, to, failure string, from ...string) (bool, error) {
 	var changed bool
 	err := r.write(func() error {
 		return events.WithTx(context.WithoutCancel(ctx), r.db, func(tx *sql.Tx) error {
 			var err error
 			changed, err = setState(context.WithoutCancel(ctx), tx, n, to, failure, from...)
+			if err != nil || !changed || to != StateIdle {
+				return err
+			}
+			_, err = tx.ExecContext(context.WithoutCancel(ctx),
+				`UPDATE outpost_tasks SET last_turn_end_at = ? WHERE number = ?`, r.stamp(), n)
 			return err
 		})
 	})
