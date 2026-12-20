@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "2026-12-20T18:45:09Z",
+  "updated_at": "2026-12-20T18:50:58Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -159,7 +159,140 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/guard:TestClassify_Table",
+              "failed": {
+                "at": "2026-12-20T18:47:29Z",
+                "tree": "6ebb7398ff90104eec003e5f20c20be2c02d24c0",
+                "commit": "69b681227d4968463dc2d41597706571add5c271",
+                "patch": "226ed4a85c90d70885b8d1fe7a88d76f79655081fc4732271a60fbc53cd85f52"
+              },
+              "passed": {
+                "at": "2026-12-20T18:50:57Z",
+                "tree": "cf0c0dcc858632b61838dbad477f0cfbd3470aaf"
+              }
+            },
+            {
+              "test": "./internal/guard:TestClassify_Summaries",
+              "failed": {
+                "at": "2026-12-20T18:47:29Z",
+                "tree": "6ebb7398ff90104eec003e5f20c20be2c02d24c0",
+                "commit": "69b681227d4968463dc2d41597706571add5c271",
+                "patch": "226ed4a85c90d70885b8d1fe7a88d76f79655081fc4732271a60fbc53cd85f52"
+              },
+              "passed": {
+                "at": "2026-12-20T18:50:57Z",
+                "tree": "cf0c0dcc858632b61838dbad477f0cfbd3470aaf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/classify_test.go",
+              "red": "371ca40c1979f9c91f195e3af2c8e180cd79b5d7e9363b40fa52c655542d6e8b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/guard:TestClassify_WritePaths",
+              "failed": {
+                "at": "2026-12-20T18:47:29Z",
+                "tree": "6ebb7398ff90104eec003e5f20c20be2c02d24c0",
+                "commit": "69b681227d4968463dc2d41597706571add5c271",
+                "patch": "226ed4a85c90d70885b8d1fe7a88d76f79655081fc4732271a60fbc53cd85f52"
+              },
+              "passed": {
+                "at": "2026-12-20T18:50:57Z",
+                "tree": "cf0c0dcc858632b61838dbad477f0cfbd3470aaf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/classify_test.go",
+              "red": "371ca40c1979f9c91f195e3af2c8e180cd79b5d7e9363b40fa52c655542d6e8b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/guard:TestClassify_Pushes",
+              "failed": {
+                "at": "2026-12-20T18:47:29Z",
+                "tree": "6ebb7398ff90104eec003e5f20c20be2c02d24c0",
+                "commit": "69b681227d4968463dc2d41597706571add5c271",
+                "patch": "226ed4a85c90d70885b8d1fe7a88d76f79655081fc4732271a60fbc53cd85f52"
+              },
+              "passed": {
+                "at": "2026-12-20T18:50:57Z",
+                "tree": "cf0c0dcc858632b61838dbad477f0cfbd3470aaf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/classify_test.go",
+              "red": "371ca40c1979f9c91f195e3af2c8e180cd79b5d7e9363b40fa52c655542d6e8b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/guard:TestHosts_Match",
+              "failed": {
+                "at": "2026-12-20T18:47:29Z",
+                "tree": "6ebb7398ff90104eec003e5f20c20be2c02d24c0",
+                "commit": "69b681227d4968463dc2d41597706571add5c271",
+                "patch": "226ed4a85c90d70885b8d1fe7a88d76f79655081fc4732271a60fbc53cd85f52"
+              },
+              "passed": {
+                "at": "2026-12-20T18:50:57Z",
+                "tree": "cf0c0dcc858632b61838dbad477f0cfbd3470aaf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/classify_test.go",
+              "red": "371ca40c1979f9c91f195e3af2c8e180cd79b5d7e9363b40fa52c655542d6e8b"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "go.mod",
+          "sha256": "5606720ebdcafc43f863fb28e3372146956f28d8898e718dbc22bf1146827c11"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "cef99c4382bd8fe7f436d11f61ae1e5926fc4b12e14cff13b9ec5796b2de9a59"
+        },
+        {
+          "path": "internal/guard/classify.go",
+          "sha256": "324a59017c69b5dfd025a184012cff0e11e742eaa175a734f2d329fef09adfd9"
+        },
+        {
+          "path": "internal/guard/classify_test.go",
+          "sha256": "371ca40c1979f9c91f195e3af2c8e180cd79b5d7e9363b40fa52c655542d6e8b"
+        },
+        {
+          "path": "internal/guard/hosts.go",
+          "sha256": "7c831a94d6f0d2df102db11b1b359eff2f3b1ce1c9f07eb2521d8464c4eb679d"
+        }
+      ]
     },
     {
       "id": 3,
