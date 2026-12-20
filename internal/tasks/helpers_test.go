@@ -764,3 +764,53 @@ func (g *gitShim) fail(t *testing.T, command string, on bool) {
 		t.Fatal(err)
 	}
 }
+
+// restart shuts the fixture's server down and builds another on the same
+// directories and engine, with the options, as a restarted server; the
+// fixture's people keep their keys.
+func (f *fixture) restart(t *testing.T, configDir, dataDir string, opts ...servertest.Option) *fixture {
+	t.Helper()
+	f.s.Shutdown()
+	g := *f
+	g.s = servertest.New(t, append([]servertest.Option{servertest.WithDirs(configDir, dataDir), servertest.WithEngine(f.eng)}, opts...)...)
+	return &g
+}
+
+// storedEvents reads task n's transcript from the database, in order,
+// without asking the server.
+func (f *fixture) storedEvents(t *testing.T, n int64) []event {
+	t.Helper()
+	rows, err := f.s.DB().SqlDB.Query(
+		`SELECT e.seq, e.at, e.kind, e.data FROM outpost_transcript e JOIN outpost_tasks t ON t.id = e.task_id
+		  WHERE t.number = ? ORDER BY e.seq`, n)
+	if err != nil {
+		t.Fatalf("reading the transcript of task %d: %v", n, err)
+	}
+	defer rows.Close()
+	var out []event
+	for rows.Next() {
+		var e event
+		var data string
+		if err := rows.Scan(&e.Seq, &e.At, &e.Kind, &data); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
+			t.Fatalf("event %d of task %d holds %q: %v", e.Seq, n, data, err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// lastAgentRun is the fake agent's latest run for task n.
+func (f *fixture) lastAgentRun(t *testing.T, n int64) agenttest.RecordedRun {
+	t.Helper()
+	runs := f.agentRecord(t, n).Runs
+	if len(runs) == 0 {
+		t.Fatalf("the fake agent never ran for task %d", n)
+	}
+	return runs[len(runs)-1]
+}

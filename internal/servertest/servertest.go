@@ -66,6 +66,9 @@ type Server struct {
 	mu       sync.Mutex
 	adminKey string
 	adminID  string
+
+	stopOnce sync.Once
+	stop     func()
 }
 
 type config struct {
@@ -238,14 +241,21 @@ userinfo_url = %q
 		time.Sleep(5 * time.Millisecond)
 	}
 	s.URL = "http://" + srv.Addr()
-	t.Cleanup(func() {
+	s.stop = func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 		<-done
-	})
+	}
+	t.Cleanup(s.Shutdown)
 	return s
 }
+
+// Shutdown shuts the server down and waits until it has stopped and closed
+// its database, as the end of the test does; a test that builds another
+// server on the same directories (WithDirs) calls it first. Only the first
+// call does anything.
+func (s *Server) Shutdown() { s.stopOnce.Do(s.stop) }
 
 // startOn builds a server with server.New while the XDG variables name the
 // configuration and data directories, and puts the variables back after.

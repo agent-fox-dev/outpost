@@ -229,6 +229,13 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}
+	// The tasks a stopped server left working or starting start again, a
+	// working one's turn ended with a notice, and the queued ones are
+	// admitted while the awake limit allows. A task that cannot be taken up
+	// now is logged; the start goes on.
+	if err := runner.Recover(ctx); err != nil {
+		slog.Warn("taking up the tasks of the stopped server", "error", err)
+	}
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.

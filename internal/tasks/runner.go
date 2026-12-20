@@ -96,6 +96,9 @@ type session struct {
 	done  chan struct{}
 	run   *agentRun
 	given map[string]string
+	// interrupted is set by Recover for a task whose turn a stopped server
+	// interrupted; the next start ends that turn with MsgRestarted.
+	interrupted bool
 }
 
 // agentRun is an agent run the runner follows.
@@ -322,6 +325,11 @@ func (r *Runner) start(ctx context.Context, n int64) {
 // container started removes the container and keeps the volume.
 func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	r.stopAgent(t.number)
+	r.mu.Lock()
+	s := r.session(t.number)
+	interrupted := s.interrupted
+	s.interrupted = false
+	r.mu.Unlock()
 	eng := r.engine()
 	name := ContainerName(t.number)
 	ws, err := workspaces.ForSession(ctx, r.db, r.vault, t.workspaceID)
@@ -382,9 +390,12 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	}
 	if t.promptSent {
 		// The conversation goes on with the oldest queued message, or the
-		// next one sent.
+		// next one sent; a turn a stopped server interrupted ends first.
 		unlock := r.lock(t.number)
 		defer unlock()
+		if interrupted {
+			r.notice(ctx, t, MsgRestarted)
+		}
 		return r.advance(ctx, t.number, StateStarting)
 	}
 	return r.startAgent(ctx, t, id, given)
@@ -790,6 +801,78 @@ func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()
 	return r.runAgent(sctx, t, t.containerID, given)
+}
+
+// MsgRestarted is the notice that ends a turn a stopped server
+// interrupted.
+const MsgRestarted = "the server restarted during this turn"
+
+// Recover takes up, when the server starts, the tasks a stopped server
+// left on their way: each task found working has its turn ended and is
+// started again, each one found starting is started again, and the tasks
+// found queued are admitted while places are free under the awake limit.
+//
+// A working task's start, like every start, replaces its container, which
+// ends the interrupted agent; it runs .agents/resume and leaves the task
+// idle with the notice MsgRestarted as the last event of the turn, so that
+// the next message resumes the agent's session. Its prompt counts as sent:
+// the interrupted turn was the prompt's or a later one.
+func (r *Runner) Recover(ctx context.Context) error {
+	ctx = context.WithoutCancel(ctx)
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT number, state FROM outpost_tasks WHERE state IN (?, ?, ?) AND archived_at IS NULL ORDER BY number`,
+		StateWorking, StateStarting, StateQueued)
+	if err != nil {
+		return err
+	}
+	var restart []int64
+	var interrupted []int64
+	queued := false
+	for rows.Next() {
+		var n int64
+		var state string
+		if err := rows.Scan(&n, &state); err != nil {
+			rows.Close()
+			return err
+		}
+		switch state {
+		case StateWorking:
+			interrupted = append(interrupted, n)
+			restart = append(restart, n)
+		case StateStarting:
+			restart = append(restart, n)
+		default:
+			queued = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, n := range interrupted {
+		if err := r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = 1 WHERE number = ?`, n); err != nil {
+			errs = append(errs, fmt.Errorf("task %d: %w", n, err))
+			continue
+		}
+		r.mu.Lock()
+		r.session(n).interrupted = true
+		r.mu.Unlock()
+	}
+	// The tasks started again count toward the awake limit before any
+	// queued task is admitted.
+	for _, n := range restart {
+		if err := r.Start(ctx, n); err != nil {
+			errs = append(errs, fmt.Errorf("task %d: %w", n, err))
+		}
+	}
+	if queued {
+		r.admitMu.Lock()
+		err := r.admitQueued(ctx)
+		r.admitMu.Unlock()
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // Shutdown stops the runner: from its first moment the runner writes no

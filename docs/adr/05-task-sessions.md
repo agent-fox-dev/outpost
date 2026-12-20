@@ -264,3 +264,42 @@ the specification said something else or nothing, with where it lives.
   first on the local engine's PATH that exits 128 for that command while a
   marker file exists, and runs the host's git otherwise.
   (`internal/tasks/helpers_test.go`, `shimGit`)
+
+## The transcript's order, a restart and privacy
+
+- Every transcript event goes through `tasks.AppendEvent`, which takes the
+  task's `MAX(seq)+1` inside the insert's own transaction; apikit opens
+  SQLite with `_txlock=immediate`, so concurrent appends (the agent's
+  events, a steered message, a script) queue on the write lock rather than
+  read the same last number. (`internal/tasks/transcript.go`)
+- At its start, after the volume sweep, the server calls
+  `Runner.Recover`, which takes up the tasks a stopped server left on their
+  way, not archived, in number order: a task found `working` has its
+  prompt counted as sent and is started again with `Runner.Start`; a task
+  found `starting` is started again; then the queued tasks are admitted
+  while places are free under the awake limit, after the restarted tasks
+  took theirs. A failure is logged and the start goes on.
+  (`internal/tasks/runner.go`, `Recover`; `internal/server/server.go`)
+- A task found `working` shows `starting` while its container is replaced,
+  not `idle` at once: its start, like every start, removes the old
+  container first, which ends the interrupted agent, and runs
+  `.agents/resume`. The notice "the server restarted during this turn" is
+  appended by that start once resume has run, just before the task goes
+  `idle` (or on to the oldest queued message), so the notice is the last
+  event of the interrupted turn and the next message resumes the agent's
+  session. A start that fails or is cancelled shows its own failure
+  instead, without the notice. (`internal/tasks/runner.go`,
+  `startSession`)
+- The agent's session id is stored with the first event its run writes:
+  the drivers learn it from the `system` init line (Claude Code) or
+  `thread.started` (Codex), which make no event of their own. A turn the
+  restart interrupted before the agent wrote any event leaves no session
+  id, and the next message starts a new session rather than resuming one.
+  The restart test therefore gives each agent a prompt (`tool sleep 30`)
+  whose tool call is written before the 30 s it runs.
+  (`internal/tasks/runner.go`, `follow`;
+  `internal/tasks/transcript_test.go`, `TestTranscript_RestartEndsTheTurn`)
+- `servertest.Server.Shutdown` shuts the test server down and waits for
+  it, once; the cleanup at the test's end calls it again, which does
+  nothing, so a test can build a second server on the same directories.
+  (`internal/servertest/servertest.go`)

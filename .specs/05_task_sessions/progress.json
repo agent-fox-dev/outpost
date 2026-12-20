@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "task_sessions",
   "schema_version": 3,
-  "updated_at": "2026-12-20T11:05:33Z",
+  "updated_at": "2026-12-20T11:17:20Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
@@ -886,7 +886,132 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.2",
+          "no_red": "tasks 2 and 3 already deliver it: AppendEvent takes MAX(seq)+1 inside the insert's own transaction (task 2), and every message, turn start and queued delivery runs under the task's lock with its user event appended before the agent gets it (task 3); the property holds on the unchanged code",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTranscript_OrderAndNumbering",
+              "passed": {
+                "at": "2026-12-20T11:17:14Z",
+                "tree": "0df5257d73c0b72337edb299c6200f92c6050836"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/transcript_test.go",
+              "red": "704d53b3e545d2e10645abe6300992e23adb02cc9880c90c6c2d293642643361"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "8675d131e7d1550db8eba154731fb6e5b725da36ab931b2dcbc97fbe913afb0f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "no_red": "task 2 already delivers it: the runner starts each session in a goroutine of its own on a context that no request owns (Admit takes context.WithoutCancel), and follows the agent's events into the transcript whatever the clients do",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTranscript_GrowsWithNobodyConnected",
+              "passed": {
+                "at": "2026-12-20T11:17:14Z",
+                "tree": "0df5257d73c0b72337edb299c6200f92c6050836"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/transcript_test.go",
+              "red": "704d53b3e545d2e10645abe6300992e23adb02cc9880c90c6c2d293642643361"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "8675d131e7d1550db8eba154731fb6e5b725da36ab931b2dcbc97fbe913afb0f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTranscript_RestartEndsTheTurn",
+              "failed": {
+                "at": "2026-12-20T11:13:53Z",
+                "tree": "2af7113463338f29d89364732ab21ede47a4a00d",
+                "commit": "53f6831b8cbc3028742d3863bcafe21a3b14a860",
+                "patch": "434b5579e91a03678445c0523e16d221f789fd070f6e0fe99fa322a433fe1ad9"
+              },
+              "passed": {
+                "at": "2026-12-20T11:17:14Z",
+                "tree": "0df5257d73c0b72337edb299c6200f92c6050836"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/transcript_test.go",
+              "red": "704d53b3e545d2e10645abe6300992e23adb02cc9880c90c6c2d293642643361"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "8675d131e7d1550db8eba154731fb6e5b725da36ab931b2dcbc97fbe913afb0f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "no_red": "tasks 2 to 4 already deliver it: every task route is wrapped in the tasks:read or tasks:drive scope check and reads its task through owned, which answers anyone but the owner 404 task not found, GET /tasks/:n/messages included (task 3)",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTaskRoutes_PrivateAndScoped",
+              "passed": {
+                "at": "2026-12-20T11:17:14Z",
+                "tree": "0df5257d73c0b72337edb299c6200f92c6050836"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/privacy_test.go",
+              "red": "fcadf0541550d2da5861ae4509ac65e3607fba35a8fb4ac5b431f988fc024f64"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "8675d131e7d1550db8eba154731fb6e5b725da36ab931b2dcbc97fbe913afb0f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/server/server.go",
+          "sha256": "2dfc0cfb02e66d5014766fae724c75c731712d0ee70cfb91df1c4fc0f071d595"
+        },
+        {
+          "path": "internal/tasks/privacy_test.go",
+          "sha256": "fcadf0541550d2da5861ae4509ac65e3607fba35a8fb4ac5b431f988fc024f64"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "4f9e93d686cadd3a3b38402dea36fc927d20ed638da80ec9d4e4776ad9078b60"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "66107da5ab8c0356bab469be477d3a8bc3f527e0bebc1224c1b4a8adb388cbeb"
+        },
+        {
+          "path": "internal/tasks/transcript.go",
+          "sha256": "134a02ee9ad7d07eb48e5de68381e2bf39f585264f4cdc9f1f72362070dad27a"
+        },
+        {
+          "path": "internal/tasks/transcript_test.go",
+          "sha256": "704d53b3e545d2e10645abe6300992e23adb02cc9880c90c6c2d293642643361"
+        }
+      ]
     },
     {
       "id": 6,
