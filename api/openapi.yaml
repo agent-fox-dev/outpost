@@ -998,22 +998,27 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
     patch:
       operationId: updateTask
-      summary: Set the task's idle timeout
+      summary: Set the task's idle timeout and mode
       description: |
         The task's owner only; anyone else is answered 404 "task not
-        found". A personal access token needs `tasks:drive`. An idle task
-        sleeps once its last turn ended idle_timeout_m minutes ago and no
-        client acted on it for 15 minutes. A value other than 5, 10, 15
-        and 30 answers 400 "idle_timeout_m must be 5, 10, 15 or 30".
+        found", and the task's own session 403 "a session cannot change
+        its task's settings". A personal access token needs `tasks:drive`.
+        An idle task sleeps once its last turn ended idle_timeout_m
+        minutes ago and no client acted on it for 15 minutes. A value
+        other than 5, 10, 15 and 30 answers 400 "idle_timeout_m must be 5,
+        10, 15 or 30". A mode other than auto and full answers 400 "mode
+        must be auto or full", and auto for a codex task 400 "auto mode
+        needs claude-code; codex runs in full mode"; a new mode applies
+        from the next turn.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [idle_timeout_m]
               properties:
                 idle_timeout_m: { type: integer, enum: [5, 10, 15, 30] }
+                mode: { type: string, enum: [auto, full] }
       responses:
         "200":
           description: The task, with its idle timeout
@@ -2806,6 +2811,13 @@ components:
         health_timeout_s: { type: integer, minimum: 1, maximum: 3600 }
         image: { type: string, minLength: 1 }
         paused: { type: boolean }
+        allowed_hosts:
+          type: array
+          maxItems: 100
+          description: |
+            Hosts the workspace's tasks may reach beyond the defaults: host
+            names, or *.domain for every host under domain.
+          items: { type: string }
 
     RegisterWorkspaceRequest:
       type: object
@@ -2864,7 +2876,7 @@ components:
 
     Workspace:
       type: object
-      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, warnings]
+      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, allowed_hosts, warnings]
       properties:
         id: { type: string }
         name: { type: string }
@@ -2916,6 +2928,9 @@ components:
           items: { $ref: "#/components/schemas/ProtectedPath" }
         models: { $ref: "#/components/schemas/Models" }
         paused: { type: boolean }
+        allowed_hosts:
+          type: array
+          items: { type: string }
         warnings:
           type: array
           items: { type: string }
@@ -2930,11 +2945,15 @@ components:
         prompt: { type: string, minLength: 1, description: "1 to 100000 bytes; the task's first message." }
         title: { type: string, minLength: 1, maxLength: 200, description: "1 to 200 characters." }
         base_branch: { type: string, description: "The branch the task starts from; the workspace's default branch when absent." }
+        mode:
+          type: string
+          enum: [auto, full]
+          description: The permission mode; auto for claude-code and full for codex when absent. Codex runs in full mode only.
 
     Task:
       type: object
       required: [number, title, workspace, base_branch, branch, agent, model, owner, state, failure, scripts,
-        created_at, archived_at, files_deleted_at, idle_timeout_m]
+        created_at, archived_at, files_deleted_at, idle_timeout_m, mode]
       properties:
         number: { type: integer }
         title: { type: string }
@@ -2975,6 +2994,10 @@ components:
           type: integer
           enum: [5, 10, 15, 30]
           description: Minutes after its last turn the idle task may sleep; 5 for a new task.
+        mode:
+          type: string
+          enum: [auto, full]
+          description: The permission mode; in auto the guard holds the agent's risky actions.
         status:
           type: string
           description: |

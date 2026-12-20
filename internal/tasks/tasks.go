@@ -7,7 +7,9 @@ package tasks
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,6 +148,9 @@ const (
 	MsgNotRunning    = "task is not idle or working"
 	MsgAsleep        = "task is asleep; send it a message to wake it"
 	MsgBadIdle       = "idle_timeout_m must be 5, 10, 15 or 30"
+	MsgBadPermMode   = "mode must be auto or full"
+	MsgCodexAuto     = "auto mode needs claude-code; codex runs in full mode"
+	MsgSessionPatch  = "a session cannot change its task's settings"
 )
 
 // msgNoBranch is the refusal of a base branch the repository lacks.
@@ -255,6 +260,8 @@ type View struct {
 	// IdleTimeoutM is how many minutes after its last turn the idle task
 	// may sleep.
 	IdleTimeoutM int `json:"idle_timeout_m"`
+	// Mode is the task's permission mode, ModeAuto or ModeFull.
+	Mode string `json:"mode"`
 	// Status is the task's status for the caller, when a status hook is
 	// registered (SetStatus).
 	Status string `json:"status,omitempty"`
@@ -289,6 +296,7 @@ type task struct {
 	idleTimeoutM   int
 	wokenBy        string
 	services       string
+	mode           string
 }
 
 // taskColumns are the columns a task is read from, in the order scanTask
@@ -297,7 +305,7 @@ type task struct {
 const taskColumns = `t.id, t.number, t.title, t.workspace_id, w.name, t.base_branch, t.branch, t.agent, t.model,
 	t.prompt, t.session_id, t.agent_session_id, t.owner_id, t.account_id, t.state, t.failure, t.scripts,
 	t.container_id, t.fork_url, t.setup_done, t.prompt_sent, t.archived_at, t.files_deleted_at, t.created_at,
-	t.idle_timeout_m, t.woken_by, t.services`
+	t.idle_timeout_m, t.woken_by, t.services, t.mode`
 
 const taskFrom = ` FROM outpost_tasks t JOIN outpost_workspaces w ON w.id = t.workspace_id`
 
@@ -308,7 +316,7 @@ func scanTask(row scanner) (*task, error) {
 	err := row.Scan(&t.id, &t.number, &t.title, &t.workspaceID, &t.workspaceName, &t.baseBranch, &t.branch,
 		&t.agent, &t.model, &t.prompt, &t.sessionID, &t.agentSessionID, &t.ownerID, &t.accountID, &t.state,
 		&t.failure, &t.scripts, &t.containerID, &t.forkURL, &t.setupDone, &t.promptSent, &t.archivedAt,
-		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services)
+		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services, &t.mode)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +349,7 @@ func (t *task) view() View {
 	v := View{
 		Number: t.number, Title: t.title, Workspace: WorkspaceRef{ID: t.workspaceID, Name: t.workspaceName},
 		BaseBranch: t.baseBranch, Branch: t.branch, Agent: t.agent, Model: t.model, Owner: t.ownerID,
-		State: t.state, Scripts: []ScriptRun{}, CreatedAt: t.createdAt, IdleTimeoutM: t.idleTimeoutM,
+		State: t.state, Scripts: []ScriptRun{}, CreatedAt: t.createdAt, IdleTimeoutM: t.idleTimeoutM, Mode: t.mode,
 	}
 	if t.failure.Valid {
 		v.Failure = &t.failure.String
@@ -394,13 +402,14 @@ func bad(message string) error { return echo.NewHTTPError(http.StatusBadRequest,
 
 // request is a create body, once checked.
 type request struct {
-	agent, model, prompt, title, baseBranch string
-	ws                                      workspaces.Session
-	account                                 accounts.Account
+	agent, model, prompt, title, baseBranch, mode string
+	ws                                            workspaces.Session
+	account                                       accounts.Account
 }
 
 // readRequest checks the create body in the contract's order: the body,
-// agent, model, prompt, title, workspace, base branch, then the account.
+// agent, mode, model, prompt, title, workspace, base branch, then the
+// account.
 // It writes nothing and starts nothing.
 func (h *Handlers) readRequest(c echo.Context, ownerID string) (*request, error) {
 	ctx := c.Request().Context()
@@ -412,6 +421,9 @@ func (h *Handlers) readRequest(c echo.Context, ownerID string) (*request, error)
 	var ok, present bool
 	if r.agent, _, ok = text(fields, "agent"); !ok || !accounts.ValidAgent(r.agent) {
 		return nil, bad(MsgBadAgent)
+	}
+	if r.mode, err = readMode(fields, r.agent); err != nil {
+		return nil, err
 	}
 	if r.model, _, ok = text(fields, "model"); !ok || r.model == "" || utf8.RuneCountInString(r.model) > maxModelRunes {
 		return nil, bad(MsgBadModel)
@@ -533,12 +545,17 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 	if title == "" {
 		title = fmt.Sprintf("Task %d", n)
 	}
+	secret := make([]byte, 24)
+	if _, err := rand.Read(secret); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
-		   owner_id, account_id, state, created_at, last_client_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   owner_id, account_id, state, created_at, last_client_at, mode, proxy_secret)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uuid.NewString(), n, title, r.ws.ID, r.baseBranch, Branch(n), r.agent, r.model, r.prompt,
-		ownerID, r.account.ID, StateQueued, time.Now().UTC().Format(audit.TimeLayout), h.Runner.stamp()); err != nil {
+		ownerID, r.account.ID, StateQueued, time.Now().UTC().Format(audit.TimeLayout), h.Runner.stamp(),
+		r.mode, hex.EncodeToString(secret)); err != nil {
 		return 0, fmt.Errorf("storing the task: %w", err)
 	}
 	if _, err := events.Publish(ctx, tx, events.Task(events.TaskCreated, n, ownerID, map[string]any{
@@ -547,6 +564,33 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 		return 0, err
 	}
 	return n, events.Commit(tx)
+}
+
+// The permission modes: in auto the guard holds a task's risky actions,
+// in full every action runs.
+const (
+	ModeAuto = "auto"
+	ModeFull = "full"
+)
+
+// readMode reads the mode of the fields for the agent: absent, auto for
+// claude-code and full for codex; auto is refused for codex.
+func readMode(fields map[string]json.RawMessage, agentName string) (string, error) {
+	mode := ModeAuto
+	if agentName == accounts.AgentCodex {
+		mode = ModeFull
+	}
+	raw, present := fields["mode"]
+	if !present {
+		return mode, nil
+	}
+	if json.Unmarshal(raw, &mode) != nil || (mode != ModeAuto && mode != ModeFull) {
+		return "", bad(MsgBadPermMode)
+	}
+	if mode == ModeAuto && agentName == accounts.AgentCodex {
+		return "", bad(MsgCodexAuto)
+	}
+	return mode, nil
 }
 
 // Branch is the branch task n works on.

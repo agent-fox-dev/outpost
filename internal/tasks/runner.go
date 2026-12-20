@@ -681,6 +681,9 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 	if _, err := r.moveState(ctx, t.number, StateWorking, ""); err != nil {
 		return err
 	}
+	if err := r.startTurn(ctx, t.number); err != nil {
+		return err
+	}
 	if err := ar.run.Turn(t.prompt); err != nil {
 		return failed("agent: %s", err.Error())
 	}
@@ -842,7 +845,16 @@ func (r *Runner) agentTurnStarted(ctx context.Context, t *task) {
 	if moved {
 		// The turn is the agent's own, not a message's.
 		r.setTurn(t.number, Message{})
+		if err := r.startTurn(ctx, t.number); err != nil && !errors.Is(err, errStopping) {
+			r.log.Warn("recording the agent's own turn", "task", t.number, "error", err)
+		}
 	}
+}
+
+// startTurn records that a turn of task n starts, with the task's mode,
+// which judges the turn's guarded actions whatever the mode becomes.
+func (r *Runner) startTurn(ctx context.Context, n int64) error {
+	return r.exec(ctx, `UPDATE outpost_tasks SET turn = turn + 1, turn_mode = mode WHERE number = ?`, n)
 }
 
 // turnEnded moves a working task on at the end of its turn, under its
@@ -916,6 +928,9 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	r.appendEvent(ctx, t, agent.KindUser, m.Author, map[string]any{"text": m.Text, "mode": m.Mode})
 	// Recorded before the agent has it: the turn's result may come at once.
 	r.setTurn(t.number, m)
+	if err := r.startTurn(ctx, t.number); err != nil {
+		return err
+	}
 	if err := give(ar.run, m.Text); err != nil {
 		r.setTurn(t.number, Message{})
 		r.notice(ctx, t, "the agent did not take the message, which is queued again: "+err.Error())

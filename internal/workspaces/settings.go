@@ -37,6 +37,7 @@ type settings struct {
 	healthTimeoutS *int
 	image          *string
 	paused         *bool
+	allowedHosts   []string
 }
 
 // present reports whether the body gives the field key a value other than
@@ -47,8 +48,8 @@ func present(fields map[string]json.RawMessage, key string) bool {
 }
 
 // readSettings reads the body of a settings change and checks each field
-// it gives, in the order models, health_command, health_timeout_s, image
-// and paused, answering 400 on the first that fails. A field absent or
+// it gives, in the order models, health_command, health_timeout_s, image,
+// paused and allowed_hosts, answering 400 on the first that fails. A field absent or
 // null is left as it is; the rules and messages are those of a
 // registration, and a model's role must be planner, implementer or
 // reviewer.
@@ -91,7 +92,64 @@ func readSettings(c echo.Context) (*settings, error) {
 		}
 		s.paused = &v
 	}
+	if present(fields, "allowed_hosts") {
+		if s.allowedHosts, err = readAllowedHosts(fields["allowed_hosts"]); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+// MaxAllowedHosts is how many hosts a workspace may allow.
+const MaxAllowedHosts = 100
+
+// Messages of the allowed hosts' refusals.
+const (
+	MsgAllowedHostsList = "allowed_hosts must be a list of host names"
+	MsgTooManyHosts     = "at most 100 allowed hosts"
+)
+
+func msgBadHost(h string) string { return "allowed host " + h + " must be a host name or *.domain" }
+
+// readAllowedHosts reads a list of at most MaxAllowedHosts entries, each
+// a host name of RFC 1123 labels or *. and one.
+func readAllowedHosts(raw json.RawMessage) ([]string, error) {
+	var hosts []string
+	if json.Unmarshal(raw, &hosts) != nil {
+		return nil, bad(MsgAllowedHostsList)
+	}
+	if len(hosts) > MaxAllowedHosts {
+		return nil, bad(MsgTooManyHosts)
+	}
+	for _, h := range hosts {
+		if !ValidHostName(strings.TrimPrefix(h, "*.")) {
+			return nil, bad(msgBadHost(h))
+		}
+	}
+	if hosts == nil {
+		hosts = []string{}
+	}
+	return hosts, nil
+}
+
+// ValidHostName reports whether h is a host name: dot-separated labels
+// of 1 to 63 letters, digits and hyphens, none starting or ending with a
+// hyphen, 253 characters at most.
+func ValidHostName(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // readModelChanges reads the models of a settings change: each role to
@@ -161,14 +219,21 @@ func (h *Handlers) change(c echo.Context) error {
 		if s.paused != nil {
 			w.Paused = *s.paused
 		}
+		if s.allowedHosts != nil {
+			w.AllowedHosts = s.allowedHosts
+		}
 		models, err := json.Marshal(w.Models)
 		if err != nil {
 			return err
 		}
+		hosts, err := json.Marshal(w.AllowedHosts)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx,
-			`UPDATE outpost_workspaces SET models = ?, health_command = ?, health_timeout_s = ?, image = ?, paused = ?
-			  WHERE id = ?`,
-			string(models), w.HealthCommand, w.HealthTimeoutS, w.Image, w.Paused, w.ID)
+			`UPDATE outpost_workspaces SET models = ?, health_command = ?, health_timeout_s = ?, image = ?, paused = ?,
+			  allowed_hosts = ? WHERE id = ?`,
+			string(models), w.HealthCommand, w.HealthTimeoutS, w.Image, w.Paused, string(hosts), w.ID)
 		return err
 	})
 	if err != nil {

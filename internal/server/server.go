@@ -106,6 +106,22 @@ type Options struct {
 	// held and each decision, the event as JSON on its standard input;
 	// empty for none.
 	NotifyCommand string
+	// GuardBinary is the outpost binary copied into each claude-code
+	// session's volume as its guard; empty means os.Executable().
+	GuardBinary string
+	// ReviewTimeout bounds the reviewer's run; zero means 60 s.
+	ReviewTimeout time.Duration
+	// GuardRetryWindow and GuardRetryEvery are how long and how often the
+	// guard retries a server it cannot reach; zero means 60 s and 5 s.
+	GuardRetryWindow, GuardRetryEvery time.Duration
+	// GuardPollWait is how long one poll of the guard waits for a
+	// verdict; zero means 60 s.
+	GuardPollWait time.Duration
+	// EgressAddr is the address of the egress proxy; empty means :3128.
+	EgressAddr string
+	// EgressDial dials the proxy's upstream connections; nil means a
+	// net.Dialer.
+	EgressDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// PreviewWait and TerminalWait bound how long a preview request waits
 	// for its port and a terminal for its task's container; zero means
 	// 30 s and 60 s.

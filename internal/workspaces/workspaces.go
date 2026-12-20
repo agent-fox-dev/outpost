@@ -150,6 +150,7 @@ type View struct {
 	ProtectedPaths []ProtectedPath           `json:"protected_paths"`
 	Models         map[string]Model          `json:"models"`
 	Paused         bool                      `json:"paused"`
+	AllowedHosts   []string                  `json:"allowed_hosts"`
 	Warnings       []string                  `json:"warnings"`
 }
 
@@ -174,6 +175,8 @@ type workspace struct {
 	StateReason  string
 	Models       map[string]Model
 	Paused       bool
+	// AllowedHosts are the hosts an Admin allows the tasks to reach.
+	AllowedHosts []string
 	// HubRules are the paths of the hub's own policy, as last read.
 	HubRules []ProtectedPath
 }
@@ -182,18 +185,21 @@ type workspace struct {
 // takes them.
 const columns = `id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
 	health_timeout_s, image, credential, items_allowed, items_reason, weak_policy, state,
-	state_reason, models, paused, hub_rules`
+	state_reason, models, paused, hub_rules, allowed_hosts`
 
 type scanner interface{ Scan(dest ...any) error }
 
 // scan reads a workspace of the columns.
 func scan(row scanner) (*workspace, error) {
 	var w workspace
-	var models, hubRules string
+	var models, hubRules, hosts string
 	if err := row.Scan(&w.ID, &w.Name, &w.Hub, &w.Repo, &w.HubURL, &w.CredentialUser, &w.DefaultBranch,
 		&w.HealthCommand, &w.HealthTimeoutS, &w.Image, &w.Credential, &w.ItemsAllowed, &w.ItemsReason,
-		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules); err != nil {
+		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules, &hosts); err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(hosts), &w.AllowedHosts); err != nil || w.AllowedHosts == nil {
+		w.AllowedHosts = []string{}
 	}
 	if err := json.Unmarshal([]byte(hubRules), &w.HubRules); err != nil {
 		return nil, fmt.Errorf("reading the hub rules of workspace %s: %w", w.ID, err)
@@ -271,7 +277,7 @@ func (h *Handlers) view(ctx context.Context, q querier, w *workspace) (View, err
 		Image: w.Image, State: w.State, StateReason: w.StateReason, Guarantee: hb.Guarantee(),
 		ItemsAllowed: w.ItemsAllowed, ItemsReason: w.ItemsReason, WeakPolicy: w.WeakPolicy,
 		RequiredChecks: requiredChecks(w), Capabilities: hb.Capabilities(),
-		ProtectedPaths: paths, Models: w.Models, Paused: w.Paused, Warnings: []string{},
+		ProtectedPaths: paths, Models: w.Models, Paused: w.Paused, Warnings: []string{}, AllowedHosts: w.AllowedHosts,
 	}
 	if len(v.ProtectedPaths) == 0 {
 		v.Warnings = append(v.Warnings, WarnNoProtectedPath)

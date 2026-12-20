@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T18:45:09Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -15,7 +15,147 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/guard:TestMode_Set",
+              "failed": {
+                "at": "2026-12-20T18:39:27Z",
+                "tree": "f062de5fca6d94bad05a53386e24a6bfd26e6bf6",
+                "commit": "3b64b0dd61fbd2abbcf43c64864bebe3b7b141db",
+                "patch": "56f838d01dd4e053ba68cee79ab0b9b62f844f5b4d548729c6a7b959233aed02"
+              },
+              "passed": {
+                "at": "2026-12-20T18:45:06Z",
+                "tree": "dfb3b23d24892d20310a4b00d2a5c3f22e9b7393"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/mode_test.go",
+              "red": "7a83dd5a6206bd1d2f06d6efd0e634cdb4bd4439651797ef13155abd6f9a1e1c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/guard:TestMode_Rejects",
+              "failed": {
+                "at": "2026-12-20T18:39:27Z",
+                "tree": "f062de5fca6d94bad05a53386e24a6bfd26e6bf6",
+                "commit": "3b64b0dd61fbd2abbcf43c64864bebe3b7b141db",
+                "patch": "56f838d01dd4e053ba68cee79ab0b9b62f844f5b4d548729c6a7b959233aed02"
+              },
+              "passed": {
+                "at": "2026-12-20T18:45:06Z",
+                "tree": "dfb3b23d24892d20310a4b00d2a5c3f22e9b7393"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/mode_test.go",
+              "red": "7a83dd5a6206bd1d2f06d6efd0e634cdb4bd4439651797ef13155abd6f9a1e1c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/guard:TestMode_AppliesFromNextTurn",
+              "failed": {
+                "at": "2026-12-20T18:39:27Z",
+                "tree": "f062de5fca6d94bad05a53386e24a6bfd26e6bf6",
+                "commit": "3b64b0dd61fbd2abbcf43c64864bebe3b7b141db",
+                "patch": "56f838d01dd4e053ba68cee79ab0b9b62f844f5b4d548729c6a7b959233aed02"
+              },
+              "passed": {
+                "at": "2026-12-20T18:45:06Z",
+                "tree": "dfb3b23d24892d20310a4b00d2a5c3f22e9b7393"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/mode_test.go",
+              "red": "7a83dd5a6206bd1d2f06d6efd0e634cdb4bd4439651797ef13155abd6f9a1e1c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/guard:TestAllowedHosts",
+              "failed": {
+                "at": "2026-12-20T18:39:27Z",
+                "tree": "f062de5fca6d94bad05a53386e24a6bfd26e6bf6",
+                "commit": "3b64b0dd61fbd2abbcf43c64864bebe3b7b141db",
+                "patch": "56f838d01dd4e053ba68cee79ab0b9b62f844f5b4d548729c6a7b959233aed02"
+              },
+              "passed": {
+                "at": "2026-12-20T18:45:06Z",
+                "tree": "dfb3b23d24892d20310a4b00d2a5c3f22e9b7393"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/hosts_test.go",
+              "red": "0d6dc20753778cb2e3e13ac644eb48f792bc1c0cfbd8ef52a86a2c96bf56d994"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "c2ad389c0104b2368bb14187c1061c51f48d47e6c4cc7db27f26f41a54938eba"
+        },
+        {
+          "path": "internal/guard/hosts_test.go",
+          "sha256": "0d6dc20753778cb2e3e13ac644eb48f792bc1c0cfbd8ef52a86a2c96bf56d994"
+        },
+        {
+          "path": "internal/guard/mode_test.go",
+          "sha256": "7a83dd5a6206bd1d2f06d6efd0e634cdb4bd4439651797ef13155abd6f9a1e1c"
+        },
+        {
+          "path": "internal/guard/turn.go",
+          "sha256": "928fa82171a0ec7e71d0bc1612f1e1c504afe243d9ffdefe9829bb66438fc4bc"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "2df189cc33e5cd032f33d3d23e9ecb7f9889968461b94558b11784ae6ef6c2e5"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "763974b70364c36f2609608d479e5bf8a143d60b3f9891bb430595bd65eb08f9"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "808f761053499583345434449534f0b102c2c892bee852fd0e9ccc863479ef56"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "0d54a26c6d7e96041c82d51e0b661381dea31cfa1cc22352eb54481bf16a8609"
+        },
+        {
+          "path": "internal/workspaces/settings.go",
+          "sha256": "b852dee6f5e19ff8ca05b86fa71dd5aeaacefde3aef8cee9d2e1f6fd8118adcd"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "12f420afaad599048a5aaf57c8a1dbe8ec994c6a4244d9cbe6cde6b267ab0a81"
+        }
+      ]
     },
     {
       "id": 2,

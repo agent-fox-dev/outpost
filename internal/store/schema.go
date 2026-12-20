@@ -256,6 +256,12 @@ var schema = []string{
 	// request's question or a decision's title; options is a JSON array of
 	// strings. A request's or decision's state is open until its addressee
 	// answers it or its task is archived (cancelled).
+	// The hosts a verdict allowed a task to reach, beyond its workspace's.
+	`CREATE TABLE IF NOT EXISTS outpost_task_hosts (
+		task_number INTEGER NOT NULL,
+		host        TEXT NOT NULL,
+		PRIMARY KEY (task_number, host)
+	)`,
 	`CREATE TABLE IF NOT EXISTS outpost_asks (
 	id TEXT NOT NULL PRIMARY KEY,
 	type TEXT NOT NULL CHECK (type IN ('request', 'decision')),
@@ -392,6 +398,17 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_tasks", "last_turn_end_at", `TEXT`},
 	{"outpost_tasks", "last_client_at", `TEXT`},
 	{"outpost_tasks", "woken_by", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_tasks.mode is the task's permission mode, auto or full;
+	// turn counts the turns the runner started and turn_mode is the mode
+	// the current one started with. proxy_secret is the password of the
+	// task's egress proxy credentials.
+	{"outpost_tasks", "mode", `TEXT NOT NULL DEFAULT 'auto'`},
+	{"outpost_tasks", "turn", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_tasks", "turn_mode", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_tasks", "proxy_secret", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_workspaces.allowed_hosts is the JSON array of the hosts an
+	// Admin allows the workspace's tasks to reach.
+	{"outpost_workspaces", "allowed_hosts", `TEXT NOT NULL DEFAULT '[]'`},
 	// outpost_tasks.services is the JSON array of the services
 	// .agents/services.yaml declared at the task's last start,
 	// [{name, command, port}], port 0 for none.
@@ -413,6 +430,11 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		if err := AddColumn(ctx, db, c.table, c.column, c.decl); err != nil {
 			return err
 		}
+	}
+	// A codex task can only run in full mode, also one stored before
+	// modes existed.
+	if _, err := db.ExecContext(ctx, `UPDATE outpost_tasks SET mode = 'full' WHERE agent = 'codex' AND mode <> 'full'`); err != nil {
+		return fmt.Errorf("setting the codex tasks' mode: %w", err)
 	}
 	return nil
 }
