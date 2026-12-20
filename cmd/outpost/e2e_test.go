@@ -9,12 +9,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
 const e2eAdminEmail = "admin@example.com"
@@ -518,5 +522,214 @@ func TestE2E_RegisterGitHubWorkspaceWeakPolicy(t *testing.T) {
 	cliJSON(t, j, adminKey, "", &shown, "workspaces", "show", "api")
 	if shown.State != "red" || shown.StateReason != api.StateReason {
 		t.Fatalf("after a restart the workspace is %q (%q), want red (%q)", shown.State, shown.StateReason, api.StateReason)
+	}
+}
+
+// taskView is the part of a task's answer the task paths read.
+type taskView struct {
+	Number int    `json:"number"`
+	Branch string `json:"branch"`
+	State  string `json:"state"`
+}
+
+// transcriptEvent is one event of a task's transcript as the API answers it.
+type transcriptEvent struct {
+	Seq    int            `json:"seq"`
+	Kind   string         `json:"kind"`
+	Author *string        `json:"author"`
+	Data   map[string]any `json:"data"`
+}
+
+// taskServing starts `outpost serve` on the local engine, with the fake
+// agent as claude and codex on every exec's PATH, the volumes under a
+// directory of the test's own, and the extra environment; an Admin
+// registers the git workspace web over a repository whose .agents/setup
+// and .agents/resume echo their names, and the member holds a claude-code
+// API key account. It returns the team and the volumes' directory.
+func taskServing(t *testing.T, extraEnv ...string) (*joinedTeam, string) {
+	t.Helper()
+	volumes := t.TempDir()
+	env := append([]string{localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH=" + agenttest.Install(t), "TMPDIR=" + volumes}, extraEnv...)
+	j := startAndJoinWith(t, env...)
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+
+	repo := gitrepo.New(t)
+	repo.Commit(t, "main", map[string]string{
+		".agents/setup":  "#!/bin/sh\necho setup\n",
+		".agents/resume": "#!/bin/sh\necho resume\n[ -n \"$GH_TOKEN\" ] && echo GH_TOKEN given\n",
+	}, "add the workspace scripts")
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+	cliJSON(t, j, adminKey, "", nil, "workspaces", "register", "web",
+		"--hub", "git", "--repo", srv.RepoURL(), "--default-branch", "main",
+		"--health", "test -f README.md", "--image", "outpost-test-git")
+	cliJSON(t, j, j.memberKey, "credential-mine\n", nil, "accounts", "add", "--agent", "claude-code", "--kind", "api_key", "--name", "mine")
+	cliJSON(t, j, j.memberKey, "gh-member-token\n", nil, "secrets", "set", "GH_TOKEN")
+	return j, volumes
+}
+
+// showTask answers `outpost tasks show <n> --json` as the credential.
+func showTask(t *testing.T, j *joinedTeam, credential string, n int) taskView {
+	t.Helper()
+	var v taskView
+	cliJSON(t, j, credential, "", &v, "tasks", "show", strconv.Itoa(n))
+	return v
+}
+
+// waitTask polls `outpost tasks show` until the task is in the state.
+func waitTask(t *testing.T, j *joinedTeam, credential string, n int, state string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		v := showTask(t, j, credential, n)
+		if v.State == state {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task %d is %s after 30 s, want %s", n, v.State, state)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// taskTranscript reads the whole transcript of the task through the CLI.
+func taskTranscript(t *testing.T, j *joinedTeam, credential string, n int) []transcriptEvent {
+	t.Helper()
+	var page struct {
+		Events []transcriptEvent `json:"events"`
+	}
+	cliJSON(t, j, credential, "", &page, "tasks", "transcript", strconv.Itoa(n), "--limit", "500")
+	return page.Events
+}
+
+// taskVolume is the directory of the local engine's volume that holds a
+// task's repository, among the volumes directory's; it fails unless
+// exactly one does.
+func taskVolume(t *testing.T, volumes string) string {
+	t.Helper()
+	repos, err := filepath.Glob(filepath.Join(volumes, "outpost-volume-*", "repo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repos) != 1 {
+		t.Fatalf("%d volumes hold a repository, want 1: %v", len(repos), repos)
+	}
+	return filepath.Dir(repos[0])
+}
+
+func TestE2E_TaskRunsAndTakesAQueuedMessage(t *testing.T) {
+	j, volumes := taskServing(t)
+
+	var created taskView
+	cliJSON(t, j, j.memberKey, "", &created, "tasks", "create", "--workspace", "web",
+		"--agent", "claude-code", "--model", "sonnet", "--prompt", "sleep 2")
+	if created.Number != 1 || created.Branch != "outpost/1" {
+		t.Fatalf("outpost tasks create answered %+v, want task 1 on outpost/1", created)
+	}
+	waitTask(t, j, j.memberKey, 1, "working")
+	var sent struct {
+		State string `json:"state"`
+	}
+	cliJSON(t, j, j.memberKey, "", &sent, "tasks", "send", "1", "and the docs")
+	if sent.State != "queued" {
+		t.Fatalf("the message sent while the agent works is %s, want queued", sent.State)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	var events []transcriptEvent
+	for {
+		events = taskTranscript(t, j, j.memberKey, 1)
+		results := 0
+		for _, e := range events {
+			if e.Kind == "result" {
+				results++
+			}
+		}
+		if results == 2 && showTask(t, j, j.memberKey, 1).State == "idle" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the task did not answer both turns in 30 s: %+v", events)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// The transcript in order, notices aside.
+	type step struct{ kind, text string }
+	var got []step
+	for _, e := range events {
+		switch e.Kind {
+		case "script":
+			got = append(got, step{"script", fmt.Sprint(e.Data["name"])})
+		case "user", "agent":
+			got = append(got, step{e.Kind, fmt.Sprint(e.Data["text"])})
+		case "result":
+			got = append(got, step{"result", fmt.Sprint(e.Data["is_error"])})
+		}
+	}
+	want := []step{
+		{"script", "setup"}, {"script", "resume"},
+		{"user", "sleep 2"}, {"agent", "echo: sleep 2"}, {"result", "false"},
+		{"user", "and the docs"}, {"agent", "echo: and the docs"}, {"result", "false"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the transcript holds, in order,\n  %v\nwant\n  %v\nevents: %+v", got, want, events)
+	}
+	for i, e := range events {
+		if e.Seq != i+1 {
+			t.Fatalf("event %d has seq %d, want %d", i, e.Seq, i+1)
+		}
+		if e.Kind == "user" && fmt.Sprint(e.Data["text"]) == "and the docs" && (e.Author == nil || *e.Author != j.memberID) {
+			t.Fatalf("the message's author is %v, want the member %s", e.Author, j.memberID)
+		}
+		if e.Kind == "script" && e.Data["name"] == "resume" && !strings.Contains(fmt.Sprint(e.Data["output_tail"]), "GH_TOKEN given") {
+			t.Fatalf("resume ran without the member's secret: %+v", e.Data)
+		}
+	}
+
+	head := exec.Command("git", "-C", filepath.Join(taskVolume(t, volumes), "repo"), "rev-parse", "--abbrev-ref", "HEAD")
+	out, err := head.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "outpost/1" {
+		t.Fatalf("the task's repository is on %q (%v), want outpost/1", out, err)
+	}
+}
+
+func TestE2E_AwakeLimitQueues(t *testing.T) {
+	j, volumes := taskServing(t, "OUTPOST_MAX_AWAKE=1")
+
+	create := func(prompt string) taskView {
+		var v taskView
+		cliJSON(t, j, j.memberKey, "", &v, "tasks", "create", "--workspace", "web",
+			"--agent", "claude-code", "--model", "sonnet", "--prompt", prompt)
+		return v
+	}
+	if first := create("first"); first.State != "starting" {
+		t.Fatalf("task 1 is %s at its creation, want starting", first.State)
+	}
+	if second := create("second"); second.State != "queued" {
+		t.Fatalf("task 2 is %s at its creation, want queued", second.State)
+	}
+	waitTask(t, j, j.memberKey, 1, "idle")
+	if v := showTask(t, j, j.memberKey, 2); v.State != "queued" {
+		t.Fatalf("task 2 is %s while task 1 is awake, want queued", v.State)
+	}
+	firstVolume := taskVolume(t, volumes)
+
+	var archived taskView
+	cliJSON(t, j, j.memberKey, "", &archived, "tasks", "archive", "1")
+	if archived.State != "archived" {
+		t.Fatalf("outpost tasks archive 1 answered %s, want archived", archived.State)
+	}
+	waitTask(t, j, j.memberKey, 2, "idle")
+	answered := false
+	for _, e := range taskTranscript(t, j, j.memberKey, 2) {
+		answered = answered || (e.Kind == "agent" && e.Data["text"] == "echo: second")
+	}
+	if !answered {
+		t.Fatal("task 2's transcript holds no answer to its prompt")
+	}
+	if v := showTask(t, j, j.memberKey, 1); v.State != "archived" {
+		t.Fatalf("task 1 is %s, want archived", v.State)
+	}
+	if _, err := os.Stat(filepath.Join(firstVolume, "repo")); err != nil {
+		t.Fatalf("task 1's volume is gone after its archive: %v", err)
 	}
 }

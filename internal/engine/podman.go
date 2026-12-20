@@ -493,11 +493,13 @@ func (p *Podman) Remove(ctx context.Context, id string) error {
 	return fmt.Errorf("removing the container: %w", err)
 }
 
-// Exec runs spec.Cmd under setsid in the container id, so that it leads a
-// process group of its own, with its standard streams attached over a
-// connection the exec's start takes over.
+// Exec runs spec.Cmd in the container id, with its standard streams
+// attached over a connection the exec's start takes over. The engine
+// starts every exec as the leader of a session and a process group of its
+// own, which Kill ends. The command is not wrapped in setsid: setsid forks
+// when its caller already leads a group, and the exec's own process would
+// end at once, taking the attached streams with it.
 func (p *Podman) Exec(ctx context.Context, id string, spec ExecSpec) (Proc, error) {
-	spec.Cmd = append([]string{"setsid"}, spec.Cmd...)
 	return p.exec(ctx, id, spec)
 }
 

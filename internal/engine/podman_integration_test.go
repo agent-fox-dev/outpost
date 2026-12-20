@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,14 +37,24 @@ func realPodman(t *testing.T) *engine.Podman {
 	return p
 }
 
-// leftOverContainers lists the containers of Outpost's runs that remain.
-func leftOverContainers(t *testing.T) string {
+// leftOverContainers lists the containers of Outpost's runs of the image
+// that remain. Runs of other images are left out: the tests of other
+// packages, which go test runs beside these, run containers of their own
+// images on the same engine.
+func leftOverContainers(t *testing.T, image string) string {
 	t.Helper()
-	out, err := exec.Command("podman", "ps", "-a", "--filter", "label=dev.outpost.run", "--format", "{{.ID}} {{.Command}}").CombinedOutput()
+	out, err := exec.Command("podman", "ps", "-a", "--filter", "label=dev.outpost.run", "--format", "{{.Image}}\t{{.ID}} {{.Command}}").CombinedOutput()
 	if err != nil {
 		t.Fatalf("podman ps: %v\n%s", err, out)
 	}
-	return strings.TrimSpace(string(out))
+	var left []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		ran, container, ok := strings.Cut(line, "\t")
+		if ok && strings.TrimSuffix(ran, ":latest") == strings.TrimSuffix(image, ":latest") {
+			left = append(left, container)
+		}
+	}
+	return strings.Join(left, "\n")
 }
 
 func TestPodman_RunsContainersOnAVolume(t *testing.T) {
@@ -88,7 +99,7 @@ func TestPodman_RunsContainersOnAVolume(t *testing.T) {
 	if res.ExitCode != 0 || res.Output != "hello\n" {
 		t.Fatalf("the second container read %+v from the volume, want hello", res)
 	}
-	if left := leftOverContainers(t); left != "" {
+	if left := leftOverContainers(t, podmanImage); left != "" {
 		t.Fatalf("containers remain after their runs:\n%s", left)
 	}
 	if err := p.RemoveVolume(ctx, volume); err != nil {
@@ -116,7 +127,7 @@ func TestPodman_TimeoutKillsAndRemovesTheContainer(t *testing.T) {
 	if took := time.Since(start); took > 15*time.Second {
 		t.Fatalf("the run took %v for a 2 s timeout", took)
 	}
-	if left := leftOverContainers(t); left != "" {
+	if left := leftOverContainers(t, podmanImage); left != "" {
 		t.Fatalf("the timed-out container remains:\n%s", left)
 	}
 }
@@ -183,10 +194,32 @@ func TestPodman_HealthCheckRegistersAWorkspace(t *testing.T) {
 	if r.Status != http.StatusCreated {
 		t.Fatalf("registering on Podman: status %d: %s", r.Status, r.Body)
 	}
-	if left := leftOverContainers(t); left != "" {
+	if left := leftOverContainers(t, gitImage); left != "" {
 		t.Fatalf("containers of the check remain:\n%s", left)
 	}
-	if left := leftOverVolumes(t); left != volumesBefore {
-		t.Fatalf("volumes of the check remain: %s (before: %s)", left, volumesBefore)
+	// The health checks of other packages' tests, which go test runs
+	// beside these on the same engine, make volumes of the same prefix
+	// that live a few seconds: a volume of this check's would stay.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		left := newVolumes(volumesBefore, leftOverVolumes(t))
+		if left == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("volumes of the check remain: %s (before: %s)", left, volumesBefore)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// newVolumes lists the volumes of now that before does not hold.
+func newVolumes(before, now string) string {
+	var added []string
+	for _, name := range strings.Fields(now) {
+		if !slices.Contains(strings.Fields(before), name) {
+			added = append(added, name)
+		}
+	}
+	return strings.Join(added, " ")
 }

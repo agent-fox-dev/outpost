@@ -849,7 +849,7 @@ func TestPodman_ExecStreamsAndWaits(t *testing.T) {
 	var body map[string]any
 	_ = json.Unmarshal(create.Body, &body)
 	got, _ := json.Marshal(body)
-	wantBody := `{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["setsid","sh","-c","cat; echo bye \u003e\u00262; exit 5"],` +
+	wantBody := `{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["sh","-c","cat; echo bye \u003e\u00262; exit 5"],` +
 		`"Env":["A=1","HOME=/outpost/home"],"Tty":false,"User":"1000:1000","WorkingDir":"/outpost/repo"}`
 	if string(got) != wantBody {
 		t.Fatalf("exec create body\n%s\nwant\n%s", got, wantBody)

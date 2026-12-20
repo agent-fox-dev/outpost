@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "task_sessions",
   "schema_version": 3,
-  "updated_at": "2026-12-20T11:23:10Z",
+  "updated_at": "2026-12-20T11:32:05Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
@@ -1087,7 +1087,66 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "smoke test of a path the implement tasks already built; it runs the finished path once with its real components",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_TaskRunsAndTakesAQueuedMessage",
+              "passed": {
+                "at": "2026-12-20T11:31:47Z",
+                "tree": "0366943ed74600163496a7311b6289eff3830d55"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "b2a5222766379b9222ee647b03e5d2e5f4b5ea8c1eb27b88516c05d593dde8ef"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "smoke test of a path the implement tasks already built; it runs the finished path once with its real components",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_AwakeLimitQueues",
+              "passed": {
+                "at": "2026-12-20T11:31:47Z",
+                "tree": "0366943ed74600163496a7311b6289eff3830d55"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "b2a5222766379b9222ee647b03e5d2e5f4b5ea8c1eb27b88516c05d593dde8ef"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "smoke test of the finished path on real Podman; its first run failed (the agent could not chdir to /outpost/repo because every exec ended at once under setsid), fixed in this task before the evidence was recorded",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPodman_TaskRunsInItsContainer",
+              "passed": {
+                "at": "2026-12-20T11:31:47Z",
+                "tree": "0366943ed74600163496a7311b6289eff3830d55"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/podman_test.go",
+              "red": "6b7368ef96f8436a4f93b0b75577c0a5d70b7579f7740f2a83483098d3381383"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

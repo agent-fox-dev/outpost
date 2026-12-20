@@ -21,9 +21,15 @@ the specification said something else or nothing, with where it lives.
   connection carries standard input up and the multiplexed frames down.
   Closing `Stdin` closes the connection's writing half, which the engine
   passes on as the end of input. `Kill`'s root exec is
-  `sh -c "kill -KILL -<pid>"` as `root`, not itself under `setsid`; a kill
-  that fails for an exec that no longer runs is no error.
-  (`internal/engine/podman.go`)
+  `sh -c "kill -KILL -<pid>"` as `root`; a kill that fails for an exec
+  that no longer runs is no error. (`internal/engine/podman.go`)
+- Podman execs are not run under `setsid`, as step 1.3 of the task list
+  says: the engine starts each exec's process as the leader of its own
+  session and process group (pid = pgid = sid), so `kill -KILL -<pid>`
+  reaches all it started, and busybox's `setsid` forks when its caller
+  already leads a group, so the exec's process ended at once with exit 0
+  and no output, and the attached streams with it. Found by the real
+  Podman smoke test. (`internal/engine/podman.go`)
 - `enginetest.Local` runs every exec as the test's user: `ExecSpec.User`
   is recorded, not applied, and each `sh -c` script is prefixed with
   `chown() { :; }; `, so that the start's root preparation
