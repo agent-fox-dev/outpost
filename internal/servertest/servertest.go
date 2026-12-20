@@ -58,8 +58,9 @@ type Server struct {
 	// Recorder holds every exchange when the server was built WithRecorder.
 	Recorder *Recorder
 
-	t   testing.TB
-	srv *server.Server
+	t         testing.TB
+	srv       *server.Server
+	configDir string
 
 	mu       sync.Mutex
 	adminKey string
@@ -139,9 +140,15 @@ func WithRecorder() Option {
 	return func(c *config) { c.recorder = true }
 }
 
+// startMu serializes the starts of test servers: apikit finds the
+// configuration and data directories in the XDG variables while server.New
+// runs, and only then, so each start sets them and puts them back while it
+// holds the lock.
+var startMu sync.Mutex
+
 // New starts a test server, shut down when the test ends. It sets the XDG
-// directories for the rest of the test, so tests that use it cannot run in
-// parallel.
+// directories only while the server starts and puts them back after, so
+// parallel tests may each start servers of their own.
 func New(t testing.TB, opts ...Option) *Server {
 	t.Helper()
 	cfg := config{logLevel: "error"}
@@ -155,8 +162,6 @@ func New(t testing.TB, opts ...Option) *Server {
 		configDir, dataDir = t.TempDir(), t.TempDir()
 	}
 	bootstrapped := isBootstrapped(t, dataDir)
-	t.Setenv("XDG_CONFIG_HOME", configDir)
-	t.Setenv("XDG_DATA_HOME", dataDir)
 	toml := fmt.Sprintf(`[server]
 port = 0
 bind = "127.0.0.1"
@@ -189,7 +194,7 @@ userinfo_url = %q
 		eng = local
 	}
 	var stdout bytes.Buffer
-	srv, err := server.New(context.Background(), server.Options{
+	srv, err := startOn(configDir, dataDir, server.Options{
 		AdminEmail:      AdminEmail,
 		TeamName:        TeamName,
 		Stdout:          &stdout,
@@ -200,7 +205,7 @@ userinfo_url = %q
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
-	s.srv = srv
+	s.srv, s.configDir = srv, configDir
 	s.AdminToken = adminTokenPattern.FindString(stdout.String())
 	if s.AdminToken == "" && !bootstrapped {
 		t.Fatalf("the first start printed no admin token: %q", stdout.String())
@@ -230,6 +235,27 @@ userinfo_url = %q
 	return s
 }
 
+// startOn builds a server with server.New while the XDG variables name the
+// configuration and data directories, and puts the variables back after.
+func startOn(configDir, dataDir string, opts server.Options) (*server.Server, error) {
+	startMu.Lock()
+	defer startMu.Unlock()
+	for name, dir := range map[string]string{"XDG_CONFIG_HOME": configDir, "XDG_DATA_HOME": dataDir} {
+		old, set := os.LookupEnv(name)
+		if err := os.Setenv(name, dir); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if set {
+				_ = os.Setenv(name, old)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		}()
+	}
+	return server.New(context.Background(), opts)
+}
+
 // isBootstrapped reports whether the data directory holds a database whose
 // bootstrap has run, so that a start on it prints no admin token.
 func isBootstrapped(t testing.TB, dataDir string) bool {
@@ -249,6 +275,10 @@ func isBootstrapped(t testing.TB, dataDir string) bool {
 	}
 	return done
 }
+
+// ConfigDir is the server's configuration directory, which holds
+// config.toml and the secret key.
+func (s *Server) ConfigDir() string { return s.configDir }
 
 // TeamID is the id of the team's organization.
 func (s *Server) TeamID() string { return s.srv.TeamID() }

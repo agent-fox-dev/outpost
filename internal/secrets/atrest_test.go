@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/txsvc/apikit"
 	"pgregory.net/rapid"
 
 	"github.com/agent-fox-dev/outpost/internal/servertest"
@@ -164,7 +163,7 @@ func TestValues_NeverStoredPlainOrReturned(t *testing.T) {
 	a := atRest{s: s}
 	_, a.adminKey = s.AdminKey(t)
 	_, a.memberKey = s.MakeMember(t, "ann")
-	key, err := os.ReadFile(filepath.Join(apikit.ConfigDir(), "secret.key"))
+	key, err := os.ReadFile(filepath.Join(s.ConfigDir(), "secret.key"))
 	if err != nil {
 		t.Fatal(err)
 	}

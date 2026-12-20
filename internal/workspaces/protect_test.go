@@ -123,6 +123,7 @@ func githubWrites(g *fakegithub.Hub, name string, from int) []fakegithub.Request
 }
 
 func TestProtect_StoresAndWritesTheRule(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	cases := []struct {
 		name     string
@@ -207,6 +208,7 @@ func TestProtect_StoresAndWritesTheRule(t *testing.T) {
 }
 
 func TestProtect_RejectsBadRules(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	cases := []struct {
 		name    string
@@ -255,6 +257,7 @@ func TestProtect_RejectsBadRules(t *testing.T) {
 }
 
 func TestUnprotect_RemovesOutpostsRule(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id := f.mustRegister(t, parleyBody(t, f.parley, "unprotect"))["id"].(string)
 	db := f.mustProtect(t, id, map[string]any{"glob": "db/**", "approver": f.memberID})
@@ -277,6 +280,7 @@ func TestUnprotect_RemovesOutpostsRule(t *testing.T) {
 }
 
 func TestUnprotect_OnlyOutpostsRules(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	b := parleyBody(t, f.parley, "hubrules")
 	f.parley.SetPolicy("hubrules", fakeparley.Policy{
@@ -313,6 +317,7 @@ func TestUnprotect_OnlyOutpostsRules(t *testing.T) {
 }
 
 func TestRegister_WarnsWithoutProtectedPaths(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	const warning = "every change lands without a person: no path is protected"
 	cases := []struct {
@@ -366,6 +371,7 @@ func TestRegister_WarnsWithoutProtectedPaths(t *testing.T) {
 }
 
 func TestRegister_RefusedRuleWriteStoresNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	p := fakeparley.New(t)
 	b := parleyBody(t, p, "refused-rule")
@@ -383,6 +389,7 @@ func TestRegister_RefusedRuleWriteStoresNothing(t *testing.T) {
 }
 
 func TestUnprotect_RefusedStoreRestoresTheHubRule(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id := f.mustRegister(t, parleyBody(t, f.parley, "restore"))["id"].(string)
 	db := f.mustProtect(t, id, map[string]any{"glob": "db/**", "block": true})
