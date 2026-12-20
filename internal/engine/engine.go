@@ -1,12 +1,15 @@
-// Package engine runs one-shot containers on a container engine: Outpost's
-// health checks clone a repository into a volume in one container and run
-// the health command on it in another.
+// Package engine runs containers on a container engine: one-shot runs, as
+// Outpost's health checks clone a repository into a volume in one container
+// and run the health command on it in another, and long-lived containers
+// whose main process only waits, in which a task's scripts and agent run as
+// execs.
 package engine
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 )
@@ -28,17 +31,85 @@ func Unreachable(reason string) error { return unreachable(reason) }
 // OutputLines is how many of a run's last lines of output Result keeps.
 const OutputLines = 200
 
-// Engine runs containers to completion.
+// Engine runs containers: to completion with Run, or kept running with
+// Start, with commands run in them by Exec.
 type Engine interface {
 	// Ping checks that the engine answers.
 	Ping(ctx context.Context) error
 	// CreateVolume creates the named volume.
 	CreateVolume(ctx context.Context, name string) error
+	// EnsureVolume creates the named volume unless it exists, which it
+	// keeps as it is; created tells which.
+	EnsureVolume(ctx context.Context, name string) (created bool, err error)
 	// RemoveVolume removes the named volume.
 	RemoveVolume(ctx context.Context, name string) error
 	// Run pulls the image when the engine lacks it, runs one container to
 	// completion or until spec.Timeout, and removes it.
 	Run(ctx context.Context, spec RunSpec) (Result, error)
+	// Start pulls the image when the engine lacks it, failing with the
+	// pull's message, and creates and starts the container of spec, whose
+	// main process waits forever (sleep infinity). It returns the
+	// container's id.
+	Start(ctx context.Context, spec ContainerSpec) (id string, err error)
+	// Exec starts spec.Cmd in the running container id, in a process group
+	// of its own, with its standard streams attached. ctx bounds starting
+	// the exec, not the exec itself, which runs until it exits, is killed
+	// or its container stops.
+	Exec(ctx context.Context, id string, spec ExecSpec) (Proc, error)
+	// Stop stops the container id and every exec in it; the container and
+	// its volumes remain.
+	Stop(ctx context.Context, id string) error
+	// Remove removes the container id with force, stopping it first; a
+	// container that does not exist is no error. Its volumes remain.
+	Remove(ctx context.Context, id string) error
+}
+
+// ContainerSpec is a long-lived container to start.
+type ContainerSpec struct {
+	// Name is the container's name, unique among the engine's containers.
+	Name string
+	// Image is the image reference the container runs.
+	Image string
+	// Volumes maps a volume's name to the path it is mounted at.
+	Volumes map[string]string
+	// CPUs limits the container's processors; zero means no limit.
+	CPUs float64
+	// MemoryMB limits the container's memory in MiB; zero means no limit.
+	MemoryMB int
+}
+
+// ExecSpec is one command to run in a running container.
+type ExecSpec struct {
+	// Cmd is the command line, run without a shell unless it names one.
+	Cmd []string
+	// Env is the exec's environment, on top of the image's.
+	Env map[string]string
+	// Workdir is the working directory; empty keeps the image's.
+	Workdir string
+	// User is the user to run as, "uid:gid" or a name; empty is the
+	// image's user.
+	User string
+	// MergeStderr sends standard error to Stdout, interleaved as written;
+	// Proc.Stderr is then nil.
+	MergeStderr bool
+}
+
+// Proc is a running exec. The caller reads Stdout and Stderr to their end,
+// since an exec whose output nobody reads may block on writing it, and
+// closes Stdin when it has no more input.
+type Proc interface {
+	// Stdin is the exec's standard input.
+	Stdin() io.WriteCloser
+	// Stdout is the exec's standard output, with standard error when the
+	// spec merged it; it ends when the exec does.
+	Stdout() io.Reader
+	// Stderr is the exec's standard error, nil when merged into Stdout.
+	Stderr() io.Reader
+	// Wait waits for the exec to end and returns its exit code, 128 plus
+	// the signal's number for an exec ended by a signal.
+	Wait() (exitCode int, err error)
+	// Kill ends the exec's process group.
+	Kill() error
 }
 
 // RunSpec is one container to run.
@@ -121,3 +192,9 @@ func (unavailable) RemoveVolume(context.Context, string) error { return errNone(
 func (unavailable) Run(context.Context, RunSpec) (Result, error) {
 	return Result{}, errNone()
 }
+
+func (unavailable) EnsureVolume(context.Context, string) (bool, error)   { return false, errNone() }
+func (unavailable) Start(context.Context, ContainerSpec) (string, error) { return "", errNone() }
+func (unavailable) Exec(context.Context, string, ExecSpec) (Proc, error) { return nil, errNone() }
+func (unavailable) Stop(context.Context, string) error                   { return errNone() }
+func (unavailable) Remove(context.Context, string) error                 { return errNone() }

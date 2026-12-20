@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -50,6 +51,25 @@ type fakeLibpod struct {
 	removed   []string
 	createErr int  // a status to answer containers/create with
 	createBad bool // answer containers/create with a body that is not JSON
+	startErr  int  // a status to answer containers/{id}/start with
+
+	execs    []*fakeExec // in the order created; exec i has the id "e<i+1>"
+	execRun  func(e *fakeExec, stdin io.Reader, write func(stream byte, data string)) int
+	missing  map[string]bool // containers that answer 404
+	runEnded chan string     // the id of each exec whose run ended
+}
+
+// fakeExec is one exec created in the fake engine.
+type fakeExec struct {
+	id        string
+	container string
+	body      map[string]any
+	pid       int
+	killed    chan struct{}
+
+	mu       sync.Mutex
+	running  bool
+	exitCode int
 }
 
 // frame is one write of a container: stream 1 is stdout, 2 is stderr.
@@ -62,7 +82,8 @@ const libpodPrefix = "/v4.0.0/libpod"
 
 func startFakeLibpod(t *testing.T) *fakeLibpod {
 	t.Helper()
-	f := &fakeLibpod{images: map[string]bool{}, volumes: map[string]bool{}, killed: map[string]chan struct{}{}}
+	f := &fakeLibpod{images: map[string]bool{}, volumes: map[string]bool{}, killed: map[string]chan struct{}{},
+		missing: map[string]bool{}, runEnded: make(chan string, 16)}
 	ln, url := listenEngineSocket(t)
 	f.url = url
 	mux := http.NewServeMux()
@@ -75,8 +96,20 @@ func startFakeLibpod(t *testing.T) *fakeLibpod {
 	mux.HandleFunc("DELETE "+libpodPrefix+"/volumes/{name}", f.removeVolume)
 	mux.HandleFunc("POST "+libpodPrefix+"/containers/create", f.createContainer)
 	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		status := f.startErr
+		f.mu.Unlock()
+		if status != 0 {
+			libpodError(w, status, "crun: cannot start the container")
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET "+libpodPrefix+"/volumes/{name}/exists", f.volumeExists)
+	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/stop", f.stop)
+	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/exec", f.createExec)
+	mux.HandleFunc("POST "+libpodPrefix+"/exec/{id}/start", f.startExec)
+	mux.HandleFunc("GET "+libpodPrefix+"/exec/{id}/json", f.inspectExec)
 	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/wait", f.wait)
 	mux.HandleFunc("GET "+libpodPrefix+"/containers/{id}/logs", f.logs)
 	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/kill", f.kill)
@@ -275,10 +308,160 @@ func (f *fakeLibpod) kill(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeLibpod) remove(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	f.removed = append(f.removed, r.PathValue("id"))
+	missing := f.missing[r.PathValue("id")]
+	if !missing {
+		f.removed = append(f.removed, r.PathValue("id"))
+	}
 	f.mu.Unlock()
+	if missing {
+		libpodError(w, http.StatusNotFound, "no container with name or ID \""+r.PathValue("id")+"\" found: no such container")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, `[{"Id":"`+r.PathValue("id")+`","Err":null}]`)
+}
+
+func (f *fakeLibpod) volumeExists(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	exists := f.volumes[r.PathValue("name")]
+	f.mu.Unlock()
+	if !exists {
+		libpodError(w, http.StatusNotFound, "no such volume")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fakeLibpod) stop(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	missing := f.missing[r.PathValue("id")]
+	f.mu.Unlock()
+	if missing {
+		libpodError(w, http.StatusNotFound, "no such container")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fakeLibpod) createExec(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		libpodError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	f.mu.Lock()
+	e := &fakeExec{id: "e" + strconv.Itoa(len(f.execs)+1), container: r.PathValue("id"), body: body,
+		pid: 4241 + len(f.execs) + 1, killed: make(chan struct{})}
+	f.execs = append(f.execs, e)
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"Id": e.id})
+}
+
+// exec returns the exec of the id, or nil.
+func (f *fakeLibpod) exec(id string) *fakeExec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, e := range f.execs {
+		if e.id == id {
+			return e
+		}
+	}
+	return nil
+}
+
+// startExec answers an exec start as libpod does when asked to upgrade: it
+// takes the connection over, reads the exec's standard input from it and
+// writes its output in multiplexed frames. A root exec of "kill -KILL
+// -<pid>" kills the exec of that pid.
+func (f *fakeLibpod) startExec(w http.ResponseWriter, r *http.Request) {
+	e := f.exec(r.PathValue("id"))
+	if e == nil {
+		libpodError(w, http.StatusNotFound, "no such exec session")
+		return
+	}
+	if r.Header.Get("Upgrade") != "tcp" || !strings.EqualFold(r.Header.Get("Connection"), "Upgrade") {
+		libpodError(w, http.StatusBadRequest, "the fake engine answers only upgraded exec starts")
+		return
+	}
+	conn, buf, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	e.mu.Lock()
+	e.running = true
+	e.mu.Unlock()
+	var wmu sync.Mutex
+	write := func(stream byte, data string) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		header := make([]byte, 8)
+		header[0] = stream
+		binary.BigEndian.PutUint32(header[4:], uint32(len(data)))
+		_, _ = conn.Write(append(header, data...))
+	}
+	var code int
+	cmd, _ := e.body["Cmd"].([]any)
+	if script := fmt.Sprint(cmd); strings.Contains(script, "kill -KILL -") {
+		for _, other := range f.snapshotExecs() {
+			if strings.Contains(script, "kill -KILL -"+strconv.Itoa(other.pid)+"]") {
+				close(other.killed)
+			}
+		}
+	} else {
+		f.mu.Lock()
+		run := f.execRun
+		f.mu.Unlock()
+		if run == nil {
+			run = echoExec
+		}
+		code = run(e, buf.Reader, write)
+	}
+	e.mu.Lock()
+	e.running, e.exitCode = false, code
+	e.mu.Unlock()
+	f.runEnded <- e.id
+}
+
+func (f *fakeLibpod) snapshotExecs() []*fakeExec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.execs)
+}
+
+// echoExec writes each line of its standard input back on standard
+// output, then "bye" on standard error, and exits 5.
+func echoExec(_ *fakeExec, stdin io.Reader, write func(byte, string)) int {
+	data, _ := io.ReadAll(stdin)
+	write(1, string(data))
+	write(2, "bye\n")
+	return 5
+}
+
+// hangExec runs until it is killed, and exits 137.
+func hangExec(e *fakeExec, _ io.Reader, write func(byte, string)) int {
+	write(1, "started\n")
+	<-e.killed
+	return 137
+}
+
+func (f *fakeLibpod) inspectExec(w http.ResponseWriter, r *http.Request) {
+	e := f.exec(r.PathValue("id"))
+	if e == nil {
+		libpodError(w, http.StatusNotFound, "no such exec session")
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	pid := e.pid
+	if !e.running {
+		pid = 0
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ID": e.id, "Running": e.running, "ExitCode": e.exitCode, "Pid": pid})
 }
 
 // calls returns "<METHOD> <path without the API prefix>" of every request.
@@ -546,5 +729,217 @@ func TestPodman_CancelledRunIsNotUnreachable(t *testing.T) {
 	_, err := engine.NewPodman(f.url).Run(cancelled, engine.RunSpec{Image: "outpost-test-git", Cmd: []string{"true"}})
 	if !errors.Is(err, context.Canceled) || errors.Is(err, engine.ErrUnreachable) {
 		t.Fatalf("Run with a cancelled context = %v, want context.Canceled and not unreachable", err)
+	}
+}
+
+func TestPodman_StartCreatesAnIsolatedContainer(t *testing.T) {
+	f := startFakeLibpod(t)
+	p := engine.NewPodman(f.url)
+	id, err := p.Start(context.Background(), engine.ContainerSpec{
+		Name:     "outpost-task-7",
+		Image:    "registry.test/outpost/ws:1",
+		Volumes:  map[string]string{"outpost-task-7": "/outpost"},
+		CPUs:     2,
+		MemoryMB: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "c1" {
+		t.Fatalf("Start answered the id %q, want the engine's c1", id)
+	}
+	want := []string{
+		"GET /images/registry.test/outpost/ws:1/exists",
+		"POST /images/pull",
+		"POST /containers/create",
+		"POST /containers/c1/start",
+	}
+	if got := f.calls(); !slices.Equal(got, want) {
+		t.Fatalf("requests\n%v\nwant\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	spec := f.created[0]
+	got, _ := json.Marshal(spec)
+	var body map[string]any
+	_ = json.Unmarshal(got, &body)
+	delete(body, "labels")
+	got, _ = json.Marshal(body)
+	wantSpec := `{"command":["sleep","infinity"],"image":"registry.test/outpost/ws:1","name":"outpost-task-7","privileged":false,` +
+		`"resource_limits":{"cpu":{"period":100000,"quota":200000},"memory":{"limit":4294967296}},` +
+		`"userns":{"nsmode":"auto"},"volumes":[{"Dest":"/outpost","Name":"outpost-task-7","Options":["idmap"]}]}`
+	if string(got) != wantSpec {
+		t.Fatalf("container spec\n%s\nwant\n%s", got, wantSpec)
+	}
+
+	t.Run("a failed pull", func(t *testing.T) {
+		f := startFakeLibpod(t)
+		f.pullError = "initializing source docker://registry.test/nope:1: manifest unknown"
+		_, err := engine.NewPodman(f.url).Start(context.Background(), engine.ContainerSpec{Name: "outpost-task-1", Image: "registry.test/nope:1"})
+		if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+			t.Fatalf("Start of an image that cannot be pulled: %v, want the pull's message", err)
+		}
+		if slices.Contains(f.calls(), "POST /containers/create") {
+			t.Fatal("a container was created after the pull failed")
+		}
+	})
+	t.Run("a refused start", func(t *testing.T) {
+		f := startFakeLibpod(t)
+		f.images["img"] = true
+		f.startErr = http.StatusInternalServerError
+		_, err := engine.NewPodman(f.url).Start(context.Background(), engine.ContainerSpec{Name: "outpost-task-1", Image: "img"})
+		if err == nil || !strings.Contains(err.Error(), "crun: cannot start the container") {
+			t.Fatalf("Start the engine refused: %v, want its message", err)
+		}
+		if !slices.Contains(f.removed, "c1") {
+			t.Fatalf("the container that did not start was not removed: %v", f.calls())
+		}
+	})
+}
+
+func TestPodman_EnsureVolumeKeepsAnExistingOne(t *testing.T) {
+	f := startFakeLibpod(t)
+	p := engine.NewPodman(f.url)
+	ctx := context.Background()
+	created, err := p.EnsureVolume(ctx, "outpost-task-1")
+	if err != nil || !created {
+		t.Fatalf("EnsureVolume of a new volume: %v, %v", created, err)
+	}
+	created, err = p.EnsureVolume(ctx, "outpost-task-1")
+	if err != nil || created {
+		t.Fatalf("EnsureVolume of an existing volume: %v, %v, want it kept", created, err)
+	}
+	want := []string{"GET /volumes/outpost-task-1/exists", "POST /volumes/create", "GET /volumes/outpost-task-1/exists"}
+	if got := f.calls(); !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v", got, want)
+	}
+}
+
+func TestPodman_ExecStreamsAndWaits(t *testing.T) {
+	f := startFakeLibpod(t)
+	p := engine.NewPodman(f.url)
+	ctx := context.Background()
+	proc, err := p.Exec(ctx, "c1", engine.ExecSpec{
+		Cmd:     []string{"sh", "-c", "cat; echo bye >&2; exit 5"},
+		Env:     map[string]string{"HOME": "/outpost/home", "A": "1"},
+		Workdir: "/outpost/repo",
+		User:    "1000:1000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(proc.Stdin(), "hello\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.Stdin().Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stderr []byte
+	done := make(chan struct{})
+	go func() { defer close(done); stderr, _ = io.ReadAll(proc.Stderr()) }()
+	stdout, _ := io.ReadAll(proc.Stdout())
+	<-done
+	if string(stdout) != "hello\n" || string(stderr) != "bye\n" {
+		t.Fatalf("standard output %q and error %q, want hello and bye", stdout, stderr)
+	}
+	code, err := proc.Wait()
+	if err != nil || code != 5 {
+		t.Fatalf("Wait: %d, %v, want the exec's exit code 5", code, err)
+	}
+
+	create, _ := f.request("POST", "/containers/c1/exec")
+	var body map[string]any
+	_ = json.Unmarshal(create.Body, &body)
+	got, _ := json.Marshal(body)
+	wantBody := `{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["setsid","sh","-c","cat; echo bye \u003e\u00262; exit 5"],` +
+		`"Env":["A=1","HOME=/outpost/home"],"Tty":false,"User":"1000:1000","WorkingDir":"/outpost/repo"}`
+	if string(got) != wantBody {
+		t.Fatalf("exec create body\n%s\nwant\n%s", got, wantBody)
+	}
+	start, _ := f.request("POST", "/exec/e1/start")
+	if err := json.Unmarshal(start.Body, &body); err != nil || body["Detach"] != false || body["Tty"] != false {
+		t.Fatalf("exec start body %s, want attached without a terminal", start.Body)
+	}
+
+	merged, err := p.Exec(ctx, "c1", engine.ExecSpec{Cmd: []string{"sh", "-c", "echo hi"}, MergeStderr: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = merged.Stdin().Close()
+	if merged.Stderr() != nil {
+		t.Fatal("a merged exec has a standard error of its own")
+	}
+	if out, _ := io.ReadAll(merged.Stdout()); string(out) != "bye\n" {
+		t.Fatalf("a merged exec's output %q, want standard error on it", out)
+	}
+	if code, _ := merged.Wait(); code != 5 {
+		t.Fatalf("a merged exec's exit code %d", code)
+	}
+}
+
+func TestPodman_ExecKillEndsTheProcessGroup(t *testing.T) {
+	f := startFakeLibpod(t)
+	f.execRun = hangExec
+	p := engine.NewPodman(f.url)
+	proc, err := p.Exec(context.Background(), "c1", engine.ExecSpec{Cmd: []string{"claude", "-p"}, User: "1000:1000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, proc.Stderr()) }()
+	out := bufio.NewReader(proc.Stdout())
+	if line, err := out.ReadString('\n'); err != nil || line != "started\n" {
+		t.Fatalf("the exec's first output %q, %v", line, err)
+	}
+	if err := proc.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, out)
+	if code, err := proc.Wait(); err != nil || code != 137 {
+		t.Fatalf("Wait after Kill: %d, %v, want 137", code, err)
+	}
+	if !slices.Contains(f.calls(), "GET /exec/e1/json") {
+		t.Fatalf("Kill did not read the exec's pid: %v", f.calls())
+	}
+	execs := f.snapshotExecs()
+	if len(execs) != 2 {
+		t.Fatalf("%d execs, want the agent's and the kill", len(execs))
+	}
+	kill, _ := json.Marshal(map[string]any{"Cmd": execs[1].body["Cmd"], "User": execs[1].body["User"]})
+	if want := `{"Cmd":["sh","-c","kill -KILL -4242"],"User":"root"}`; string(kill) != want {
+		t.Fatalf("the kill exec %s, want %s", kill, want)
+	}
+}
+
+func TestPodman_StopAndRemove(t *testing.T) {
+	f := startFakeLibpod(t)
+	f.missing["gone"] = true
+	p := engine.NewPodman(f.url)
+	ctx := context.Background()
+	if err := p.Stop(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Remove(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Remove(ctx, "gone"); err != nil {
+		t.Fatalf("removing a container that does not exist: %v, want no error", err)
+	}
+	if err := p.Stop(ctx, "gone"); err == nil || !strings.Contains(err.Error(), "no such container") {
+		t.Fatalf("stopping a container that does not exist: %v", err)
+	}
+	want := []string{"POST /containers/c1/stop", "DELETE /containers/c1", "DELETE /containers/gone", "POST /containers/gone/stop"}
+	if got := f.calls(); !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v", got, want)
+	}
+	del, _ := f.request("DELETE", "/containers/c1")
+	if !strings.Contains(del.Query, "force=true") {
+		t.Fatalf("the container was removed without force: %q", del.Query)
+	}
+	nobody := engine.NewPodman("unix://" + filepath.Join(shortTempDir(t), "nobody.sock"))
+	_, startErr := nobody.Start(ctx, engine.ContainerSpec{Name: "n", Image: "img"})
+	_, execErr := nobody.Exec(ctx, "c1", engine.ExecSpec{Cmd: []string{"true"}})
+	_, ensureErr := nobody.EnsureVolume(ctx, "v")
+	for name, err := range map[string]error{"Start": startErr, "Exec": execErr, "EnsureVolume": ensureErr, "Stop": nobody.Stop(ctx, "c1"), "Remove": nobody.Remove(ctx, "c1")} {
+		if !errors.Is(err, engine.ErrUnreachable) {
+			t.Errorf("%s of an engine nobody serves: %v, want ErrUnreachable", name, err)
+		}
 	}
 }

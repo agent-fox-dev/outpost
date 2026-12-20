@@ -11,11 +11,19 @@ import (
 func TestUnavailable_EveryCallIsUnreachable(t *testing.T) {
 	ctx := context.Background()
 	_, runErr := engine.Unavailable.Run(ctx, engine.RunSpec{Image: "img", Cmd: []string{"true"}})
+	_, ensureErr := engine.Unavailable.EnsureVolume(ctx, "v")
+	_, startErr := engine.Unavailable.Start(ctx, engine.ContainerSpec{Name: "n", Image: "img"})
+	_, execErr := engine.Unavailable.Exec(ctx, "c", engine.ExecSpec{Cmd: []string{"true"}})
 	for name, err := range map[string]error{
 		"Ping":         engine.Unavailable.Ping(ctx),
 		"CreateVolume": engine.Unavailable.CreateVolume(ctx, "v"),
+		"EnsureVolume": ensureErr,
 		"RemoveVolume": engine.Unavailable.RemoveVolume(ctx, "v"),
 		"Run":          runErr,
+		"Start":        startErr,
+		"Exec":         execErr,
+		"Stop":         engine.Unavailable.Stop(ctx, "c"),
+		"Remove":       engine.Unavailable.Remove(ctx, "c"),
 	} {
 		if !errors.Is(err, engine.ErrUnreachable) {
 			t.Errorf("%s: %v, want an error wrapping ErrUnreachable", name, err)

@@ -1,0 +1,2264 @@
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+new file mode 100644
+index 0000000..95aba1b
+--- /dev/null
++++ b/internal/agent/agent.go
+@@ -0,0 +1,86 @@
++// Package agent runs a coding agent's CLI as an exec in a task's container
++// and turns what it writes into transcript events, one driver per agent.
++package agent
++
++import (
++	"context"
++	"errors"
++	"log/slog"
++
++	"github.com/agent-fox-dev/outpost/internal/engine"
++)
++
++// The kinds of transcript event.
++const (
++	KindUser   = "user"
++	KindAgent  = "agent"
++	KindTool   = "tool"
++	KindResult = "result"
++	KindScript = "script"
++	KindNotice = "notice"
++)
++
++// Where and as whom every agent exec runs.
++const (
++	User    = "1000:1000"
++	Workdir = "/outpost/repo"
++	Home    = "/outpost/home"
++	Path    = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
++)
++
++// ErrCannotSteer is Send's answer during a turn of an agent that cannot
++// take a message mid-turn.
++var ErrCannotSteer = errors.New("this agent cannot take a message during its turn")
++
++// ErrBusy is Turn's answer while a turn is running.
++var ErrBusy = errors.New("a turn is running")
++
++// ErrClosed is the answer of a run that was closed or whose agent ended.
++var ErrClosed = errors.New("the agent run has ended")
++
++// Event is one transcript event of the agent's output.
++type Event struct {
++	Kind      string
++	Data      map[string]any
++	SessionID string
++}
++
++// Session is what an agent run needs.
++type Session struct {
++	Agent          string
++	Model          string
++	SessionID      string
++	Credential     string
++	CredentialKind string
++	Env            map[string]string
++	Logger         *slog.Logger
++}
++
++// Driver starts an agent's run.
++type Driver interface {
++	Start(ctx context.Context, eng engine.Engine, containerID string, s Session) (Run, error)
++}
++
++// Run is one agent run.
++type Run interface {
++	Turn(text string) error
++	Send(text string) error
++	Events() <-chan Event
++	Wait() error
++	Close()
++}
++
++// For returns the driver of the named agent.
++func For(agent string) (Driver, error) { return nil, errors.New("not implemented") }
++
++// ClaudeCode and Codex are the drivers (stubs until implemented).
++var (
++	ClaudeCode Driver = stub{}
++	Codex      Driver = stub{}
++)
++
++type stub struct{}
++
++func (stub) Start(context.Context, engine.Engine, string, Session) (Run, error) {
++	return nil, errors.New("not implemented")
++}
+diff --git a/internal/agent/agent_test.go b/internal/agent/agent_test.go
+new file mode 100644
+index 0000000..8cf0d81
+--- /dev/null
++++ b/internal/agent/agent_test.go
+@@ -0,0 +1,403 @@
++package agent_test
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent"
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++)
++
++// playFunc is what an exec of a playEngine does: it reads the exec's
++// standard input and writes its output, and returns its exit code. n counts
++// the engine's execs from 0.
++type playFunc func(n int, spec engine.ExecSpec, stdin *bufio.Reader, stdout, stderr io.Writer) int
++
++// playEngine is an engine whose execs run a playFunc in place of a
++// command, recording each exec's spec. Only Exec is implemented.
++type playEngine struct {
++	engine.Engine
++	play playFunc
++
++	mu    sync.Mutex
++	execs []engine.ExecSpec
++}
++
++func newPlayEngine(play playFunc) *playEngine { return &playEngine{play: play} }
++
++func (e *playEngine) Exec(_ context.Context, _ string, spec engine.ExecSpec) (engine.Proc, error) {
++	e.mu.Lock()
++	n := len(e.execs)
++	e.execs = append(e.execs, spec)
++	e.mu.Unlock()
++	p := &playProc{done: make(chan struct{})}
++	// Standard input is an OS pipe, which holds what is written to it
++	// until it is read, as a container's does.
++	var err error
++	if p.stdinR, p.stdinW, err = os.Pipe(); err != nil {
++		return nil, err
++	}
++	p.stdoutR, p.stdoutW = io.Pipe()
++	stderr := io.Writer(p.stdoutW)
++	if !spec.MergeStderr {
++		p.stderrR, p.stderrW = io.Pipe()
++		stderr = p.stderrW
++	}
++	go func() {
++		code := e.play(n, spec, bufio.NewReader(p.stdinR), p.stdoutW, stderr)
++		p.mu.Lock()
++		if p.killed {
++			code = 137
++		}
++		p.code = code
++		p.mu.Unlock()
++		_ = p.stdoutW.Close()
++		if p.stderrW != nil {
++			_ = p.stderrW.Close()
++		}
++		_ = p.stdinR.Close()
++		close(p.done)
++	}()
++	return p, nil
++}
++
++// specs returns the spec of every exec so far.
++func (e *playEngine) specs() []engine.ExecSpec {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	return append([]engine.ExecSpec(nil), e.execs...)
++}
++
++type playProc struct {
++	stdinR, stdinW   *os.File
++	stdoutR, stderrR *io.PipeReader
++	stdoutW, stderrW *io.PipeWriter
++	done             chan struct{}
++
++	mu     sync.Mutex
++	killed bool
++	code   int
++}
++
++var errKilled = errors.New("killed")
++
++func (p *playProc) Stdin() io.WriteCloser { return p.stdinW }
++func (p *playProc) Stdout() io.Reader     { return p.stdoutR }
++func (p *playProc) Stderr() io.Reader {
++	if p.stderrR == nil {
++		return nil
++	}
++	return p.stderrR
++}
++func (p *playProc) Wait() (int, error) {
++	<-p.done
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return p.code, nil
++}
++func (p *playProc) Kill() error {
++	p.mu.Lock()
++	p.killed = true
++	p.mu.Unlock()
++	_ = p.stdinR.Close()
++	_ = p.stdoutW.CloseWithError(errKilled)
++	if p.stderrW != nil {
++		_ = p.stderrW.CloseWithError(errKilled)
++	}
++	return nil
++}
++
++// readTestdata returns a file of testdata.
++func readTestdata(t *testing.T, name string) []byte {
++	t.Helper()
++	data, err := os.ReadFile(filepath.Join("testdata", name))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return data
++}
++
++// untilResult reads the run's events up to and including the first result.
++func untilResult(t *testing.T, run agent.Run) []agent.Event {
++	t.Helper()
++	var events []agent.Event
++	timeout := time.After(15 * time.Second)
++	for {
++		select {
++		case ev, ok := <-run.Events():
++			if !ok {
++				t.Fatalf("the events ended before a result; so far %s", describe(events))
++			}
++			events = append(events, ev)
++			if ev.Kind == agent.KindResult {
++				return events
++			}
++		case <-timeout:
++			t.Fatalf("no result in time; so far %s", describe(events))
++		}
++	}
++}
++
++// describe renders events as "<kind> <data as JSON>" lines; JSON sorts the
++// data's keys, so equal events render alike.
++func describe(events []agent.Event) string {
++	lines := make([]string, len(events))
++	for i, ev := range events {
++		data, _ := json.Marshal(ev.Data)
++		lines[i] = ev.Kind + " " + string(data)
++	}
++	return strings.Join(lines, "\n")
++}
++
++// measured checks that a result's duration_ms is a measured number and
++// sets it to 0, so that the event compares with an expected one.
++func measured(t *testing.T, ev *agent.Event) {
++	t.Helper()
++	data, _ := json.Marshal(ev.Data["duration_ms"])
++	var ms float64
++	if err := json.Unmarshal(data, &ms); err != nil || ms < 0 {
++		t.Fatalf("the result's duration_ms is %s, want a measured number of milliseconds", data)
++	}
++	ev.Data["duration_ms"] = 0
++}
++
++func startRun(t *testing.T, d agent.Driver, eng engine.Engine, s agent.Session) agent.Run {
++	t.Helper()
++	run, err := d.Start(context.Background(), eng, "container-1", s)
++	if err != nil {
++		t.Fatalf("Start: %v", err)
++	}
++	t.Cleanup(run.Close)
++	return run
++}
++
++var (
++	claudeSession = agent.Session{Agent: "claude-code", Model: "haiku", Credential: "sk-ant-test", CredentialKind: "api_key"}
++	codexSession  = agent.Session{Agent: "codex", Model: "gpt-5", Credential: "sk-test", CredentialKind: "api_key"}
++)
++
++// playClaude plays output after the first line on standard input, then
++// waits for its input to end, as Claude Code waits for the next message.
++func playClaude(output []byte) playFunc {
++	return func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
++		if _, err := stdin.ReadString('\n'); err != nil {
++			return 1
++		}
++		if _, err := stdout.Write(output); err != nil {
++			return 1
++		}
++		_, _ = io.Copy(io.Discard, stdin)
++		return 0
++	}
++}
++
++// playCodex plays output once its standard input has ended, as codex exec
++// reads piped input before its turn starts.
++func playCodex(output []byte) playFunc {
++	return func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
++		_, _ = io.Copy(io.Discard, stdin)
++		if _, err := stdout.Write(output); err != nil {
++			return 1
++		}
++		return 0
++	}
++}
++
++func TestMapping_RecordedOutput(t *testing.T) {
++	t.Run("claude-code", func(t *testing.T) {
++		run := startRun(t, agent.ClaudeCode, newPlayEngine(playClaude(readTestdata(t, "claude-2.1.jsonl"))), claudeSession)
++		if err := run.Turn("Tell me in one short sentence what you are about to do, then run the shell command: echo hi, then say done"); err != nil {
++			t.Fatal(err)
++		}
++		events := untilResult(t, run)
++		want := []agent.Event{
++			{Kind: agent.KindAgent, Data: map[string]any{"text": "I'm going to run `echo hi` in the shell."}},
++			{Kind: agent.KindTool, Data: map[string]any{"name": "Bash", "input": map[string]any{"command": "echo hi", "description": "Print hi to stdout"}}},
++			{Kind: agent.KindTool, Data: map[string]any{"tool_use_id": "toolu_01K5fjQo67uu8LBXAyLnbf5o", "output": "hi"}},
++			{Kind: agent.KindAgent, Data: map[string]any{"text": "Ran `echo hi`; it printed `hi`.\n\nDone."}},
++			{Kind: agent.KindResult, Data: map[string]any{"is_error": false, "subtype": "success", "duration_ms": 2367}},
++		}
++		if got, w := describe(events), describe(want); got != w {
++			t.Fatalf("events\n%s\nwant\n%s", got, w)
++		}
++		for _, ev := range events {
++			if ev.SessionID != "a8424186-eeaf-48cd-8730-8734cdba19dd" {
++				t.Fatalf("event %s carries the session id %q, want the system line's", ev.Kind, ev.SessionID)
++			}
++		}
++	})
++
++	t.Run("codex", func(t *testing.T) {
++		run := startRun(t, agent.Codex, newPlayEngine(playCodex(readTestdata(t, "codex.jsonl"))), codexSession)
++		if err := run.Turn("Run the shell command: echo hi, then say done"); err != nil {
++			t.Fatal(err)
++		}
++		events := untilResult(t, run)
++		measured(t, &events[len(events)-1])
++		want := []agent.Event{
++			{Kind: agent.KindTool, Data: map[string]any{"name": "shell", "input": "bash -lc 'echo hi'"}},
++			{Kind: agent.KindTool, Data: map[string]any{"tool_use_id": "item_1", "output": "hi\n"}},
++			{Kind: agent.KindAgent, Data: map[string]any{"text": "Ran `echo hi`; it printed `hi`. Done."}},
++			{Kind: agent.KindResult, Data: map[string]any{"is_error": false, "subtype": "success", "duration_ms": 0}},
++		}
++		if got, w := describe(events), describe(want); got != w {
++			t.Fatalf("events\n%s\nwant\n%s", got, w)
++		}
++		for _, ev := range events {
++			if ev.SessionID != "0199a213-81c0-7800-8aa1-bbab2a035a53" {
++				t.Fatalf("event %s carries the session id %q, want the thread id", ev.Kind, ev.SessionID)
++			}
++		}
++	})
++
++	t.Run("a line that is not JSON or of a type not mapped", func(t *testing.T) {
++		const odd = `{"type":"surprise","n":1}`
++		for _, tc := range []struct {
++			name    string
++			driver  agent.Driver
++			session agent.Session
++			play    func([]byte) playFunc
++			result  string
++		}{
++			{"claude-code", agent.ClaudeCode, claudeSession, playClaude,
++				`{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"session_id":"s-1"}`},
++			{"codex", agent.Codex, codexSession, playCodex,
++				`{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}`},
++		} {
++			t.Run(tc.name, func(t *testing.T) {
++				output := []byte("not json\n" + odd + "\n" + tc.result + "\n")
++				run := startRun(t, tc.driver, newPlayEngine(tc.play(output)), tc.session)
++				if err := run.Turn("hello"); err != nil {
++					t.Fatal(err)
++				}
++				events := untilResult(t, run)
++				if len(events) != 3 {
++					t.Fatalf("events\n%s\nwant two notices and the result", describe(events))
++				}
++				want := []agent.Event{
++					{Kind: agent.KindNotice, Data: map[string]any{"text": "not json"}},
++					{Kind: agent.KindNotice, Data: map[string]any{"text": odd}},
++				}
++				if got, w := describe(events[:2]), describe(want); got != w {
++					t.Fatalf("events\n%s\nwant\n%s", got, w)
++				}
++				if events[2].Data["is_error"] != false {
++					t.Fatalf("the run did not go on to its result: %s", describe(events[2:]))
++				}
++			})
++		}
++	})
++
++	t.Run("the claude driver writes each message as one user line", func(t *testing.T) {
++		lines := make(chan string, 2)
++		eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
++			for {
++				line, err := stdin.ReadString('\n')
++				if err != nil {
++					return 0
++				}
++				lines <- line
++				if _, err := io.WriteString(stdout, `{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"session_id":"s-1"}`+"\n"); err != nil {
++					return 1
++				}
++			}
++		})
++		run := startRun(t, agent.ClaudeCode, eng, claudeSession)
++		for _, text := range []string{"hello", "two\nlines with \"quotes\" <and> & é"} {
++			if err := run.Turn(text); err != nil {
++				t.Fatal(err)
++			}
++			untilResult(t, run)
++			line := <-lines
++			body, ok := strings.CutSuffix(line, "\n")
++			if !ok || strings.Contains(body, "\n") {
++				t.Fatalf("the message was written as %q, not as one line", line)
++			}
++			var got any
++			if err := json.Unmarshal([]byte(body), &got); err != nil {
++				t.Fatalf("the line %q is not JSON: %v", body, err)
++			}
++			want := map[string]any{"type": "user", "message": map[string]any{
++				"role": "user", "content": []any{map[string]any{"type": "text", "text": text}},
++			}}
++			if !reflect.DeepEqual(got, want) {
++				t.Fatalf("the line %s, want exactly %v", body, want)
++			}
++		}
++	})
++
++	t.Run("the fake agent takes the driver's line and refuses any other", func(t *testing.T) {
++		l := enginetest.New()
++		t.Cleanup(func() { _ = l.Close() })
++		l.PathDirs(agenttest.Install(t))
++		ctx := context.Background()
++		if _, err := l.EnsureVolume(ctx, "outpost-task-1"); err != nil {
++			t.Fatal(err)
++		}
++		id, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-1", Image: "img", Volumes: map[string]string{"outpost-task-1": "/outpost"}})
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := os.MkdirAll(filepath.Join(l.VolumeDir("outpost-task-1"), "repo"), 0o755); err != nil {
++			t.Fatal(err)
++		}
++
++		run, err := agent.ClaudeCode.Start(ctx, l, id, claudeSession)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer run.Close()
++		if err := run.Turn("hello"); err != nil {
++			t.Fatal(err)
++		}
++		events := untilResult(t, run)
++		if got, want := events[len(events)-1].Data["is_error"], false; got != want {
++			t.Fatalf("the fake agent answered the driver's line with\n%s", describe(events))
++		}
++		if events[0].Kind != agent.KindAgent || events[0].Data["text"] != "echo: hello" {
++			t.Fatalf("the fake agent's answer\n%s\nwant echo: hello first", describe(events))
++		}
++
++		proc, err := l.Exec(ctx, id, engine.ExecSpec{
++			Cmd: []string{"claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
++				"--permission-mode", "bypassPermissions", "--model", "haiku", "--session-id", "7d3c1a52-55a4-4f0b-9b52-0d1c6a7a3f10"},
++			Env:         map[string]string{"HOME": agent.Home},
++			Workdir:     agent.Workdir,
++			MergeStderr: true,
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err := io.WriteString(proc.Stdin(), `{"type":"user","message":{"role":"user","content":"hello"}}`+"\n"); err != nil {
++			t.Fatal(err)
++		}
++		_ = proc.Stdin().Close()
++		refused := false
++		sc := bufio.NewScanner(proc.Stdout())
++		for sc.Scan() {
++			var line struct {
++				Type    string `json:"type"`
++				IsError bool   `json:"is_error"`
++			}
++			if json.Unmarshal(sc.Bytes(), &line) == nil && line.Type == "result" && line.IsError {
++				refused = true
++			}
++		}
++		_, _ = proc.Wait()
++		if !refused {
++			t.Fatal("the fake agent took a user line of another shape without an is_error result")
++		}
++	})
++}
+diff --git a/internal/agent/agenttest/agenttest.go b/internal/agent/agenttest/agenttest.go
+new file mode 100644
+index 0000000..a9686b5
+--- /dev/null
++++ b/internal/agent/agenttest/agenttest.go
+@@ -0,0 +1,34 @@
++// Package agenttest builds the fake agent for tests (stub).
++package agenttest
++
++import (
++	"testing"
++	"time"
++)
++
++// Install is a stub.
++func Install(t testing.TB) string { t.Helper(); return t.TempDir() }
++
++// Record is the fake agent's record.
++type Record struct {
++	Runs []RecordedRun `json:"runs"`
++}
++
++// RecordedRun is one process of the fake agent.
++type RecordedRun struct {
++	Agent     string            `json:"agent"`
++	Args      []string          `json:"args"`
++	Env       map[string]string `json:"env"`
++	UID       int               `json:"uid"`
++	GID       int               `json:"gid"`
++	Cwd       string            `json:"cwd"`
++	StartedAt time.Time         `json:"started_at"`
++	Messages  []Message         `json:"messages"`
++}
++
++// Message is one message the fake agent read.
++type Message struct {
++	Text          string    `json:"text"`
++	At            time.Time `json:"at"`
++	ResultWritten bool      `json:"result_written"`
++}
+diff --git a/internal/agent/agenttest/agenttest_test.go b/internal/agent/agenttest/agenttest_test.go
+new file mode 100644
+index 0000000..cca90cc
+--- /dev/null
++++ b/internal/agent/agenttest/agenttest_test.go
+@@ -0,0 +1,245 @@
++package agenttest_test
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"io"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++)
++
++// container starts a container on a local engine with the fake agent on
++// its PATH and returns the engine, the container and its volume directory.
++func container(t *testing.T) (*enginetest.Local, string, string) {
++	t.Helper()
++	l := enginetest.New()
++	t.Cleanup(func() { _ = l.Close() })
++	l.PathDirs(agenttest.Install(t))
++	ctx := context.Background()
++	if _, err := l.EnsureVolume(ctx, "outpost-task-1"); err != nil {
++		t.Fatal(err)
++	}
++	id, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-1", Image: "img", Volumes: map[string]string{"outpost-task-1": "/outpost"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	dir := l.VolumeDir("outpost-task-1")
++	if err := os.MkdirAll(filepath.Join(dir, "repo"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	return l, id, dir
++}
++
++type line struct {
++	Type     string `json:"type"`
++	Subtype  string `json:"subtype"`
++	IsError  bool   `json:"is_error"`
++	Session  string `json:"session_id"`
++	ThreadID string `json:"thread_id"`
++	Message  struct {
++		Content []struct {
++			Type  string         `json:"type"`
++			Text  string         `json:"text"`
++			Name  string         `json:"name"`
++			Input map[string]any `json:"input"`
++		} `json:"content"`
++	} `json:"message"`
++	Item struct {
++		Type   string `json:"type"`
++		Text   string `json:"text"`
++		Output string `json:"aggregated_output"`
++	} `json:"item"`
++}
++
++func exec(t *testing.T, l *enginetest.Local, id string, cmd ...string) engine.Proc {
++	t.Helper()
++	p, err := l.Exec(context.Background(), id, engine.ExecSpec{
++		Cmd: cmd, Env: map[string]string{"HOME": "/outpost/home", "ANTHROPIC_API_KEY": "sk-test"}, Workdir: "/outpost/repo", User: "1000:1000",
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() { _, _ = io.Copy(io.Discard, p.Stderr()) }()
++	return p
++}
++
++func send(t *testing.T, p engine.Proc, text string) {
++	t.Helper()
++	data, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{
++		"role": "user", "content": []any{map[string]any{"type": "text", "text": text}},
++	}})
++	if _, err := p.Stdin().Write(append(data, '\n')); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// record reads the fake agent's record.
++func record(t *testing.T, dir string) agenttest.Record {
++	t.Helper()
++	data, err := os.ReadFile(filepath.Join(dir, "home", "fakeagent.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var r agenttest.Record
++	if err := json.Unmarshal(data, &r); err != nil {
++		t.Fatalf("the record %s: %v", data, err)
++	}
++	return r
++}
++
++func TestFakeAgent_Claude(t *testing.T) {
++	l, id, dir := container(t)
++	const session = "7d3c1a52-55a4-4f0b-9b52-0d1c6a7a3f10"
++	args := []string{"claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
++		"--permission-mode", "bypassPermissions", "--model", "haiku", "--session-id", session}
++	p := exec(t, l, id, args...)
++	out := bufio.NewScanner(p.Stdout())
++	read := func() line {
++		t.Helper()
++		if !out.Scan() {
++			t.Fatalf("the fake agent's output ended: %v", out.Err())
++		}
++		var ln line
++		if err := json.Unmarshal(out.Bytes(), &ln); err != nil {
++			t.Fatalf("line %s: %v", out.Bytes(), err)
++		}
++		return ln
++	}
++
++	send(t, p, "sleep 0.5")
++	if ln := read(); ln.Type != "system" || ln.Subtype != "init" || ln.Session != session {
++		t.Fatalf("first line %+v, want the system init line with the session id", ln)
++	}
++	time.Sleep(100 * time.Millisecond)
++	send(t, p, "steered")
++	var texts []string
++	for {
++		ln := read()
++		if ln.Type == "result" {
++			if ln.IsError || ln.Session != session {
++				t.Fatalf("result %+v", ln)
++			}
++			break
++		}
++		for _, c := range ln.Message.Content {
++			texts = append(texts, c.Text)
++		}
++	}
++	if !slices.Equal(texts, []string{"echo: sleep 0.5", "echo: steered"}) {
++		t.Fatalf("the turn answered %q, want both messages within it", texts)
++	}
++
++	send(t, p, "tool echo from-the-tool")
++	var kinds []string
++	for {
++		ln := read()
++		if ln.Type == "result" {
++			break
++		}
++		kinds = append(kinds, ln.Type)
++		if ln.Type == "assistant" && ln.Message.Content[0].Type == "tool_use" && ln.Message.Content[0].Input["command"] != "echo from-the-tool" {
++			t.Fatalf("tool call %+v", ln.Message.Content[0])
++		}
++	}
++	if !slices.Equal(kinds, []string{"assistant", "user", "assistant"}) {
++		t.Fatalf("a tool turn wrote %v, want the call, its result and the answer", kinds)
++	}
++	_ = p.Stdin().Close()
++	if code, _ := p.Wait(); code != 0 {
++		t.Fatalf("the fake agent exited %d when its input ended", code)
++	}
++
++	r := record(t, dir)
++	if len(r.Runs) != 1 {
++		t.Fatalf("%d runs recorded, want 1", len(r.Runs))
++	}
++	run := r.Runs[0]
++	if run.Agent != "claude" || !slices.Equal(run.Args, args[1:]) || run.Env["ANTHROPIC_API_KEY"] != "sk-test" || run.UID != os.Getuid() {
++		t.Fatalf("run recorded as %+v", run)
++	}
++	if real, _ := filepath.EvalSymlinks(filepath.Join(dir, "repo")); run.Cwd != real && run.Cwd != filepath.Join(dir, "repo") {
++		t.Fatalf("cwd %q, want the repository", run.Cwd)
++	}
++	var got []string
++	for _, m := range run.Messages {
++		got = append(got, m.Text+" "+map[bool]string{true: "idle", false: "steered"}[m.ResultWritten])
++		if m.At.IsZero() {
++			t.Fatalf("message %+v has no time", m)
++		}
++	}
++	if want := []string{"sleep 0.5 idle", "steered steered", "tool echo from-the-tool idle"}; !slices.Equal(got, want) {
++		t.Fatalf("messages %q, want %q", got, want)
++	}
++
++	// The session exists now: it resumes, and a new one of its id is refused.
++	again := exec(t, l, id, append(args[:len(args)-2], "--resume", session)...)
++	send(t, again, "exit 3")
++	_ = again.Stdin().Close()
++	_, _ = io.Copy(io.Discard, again.Stdout())
++	if code, _ := again.Wait(); code != 3 {
++		t.Fatalf("'exit 3' exited %d", code)
++	}
++	unknown := exec(t, l, id, append(args[:len(args)-2], "--resume", "00000000-0000-4000-8000-000000000000")...)
++	_ = unknown.Stdin().Close()
++	_, _ = io.Copy(io.Discard, unknown.Stdout())
++	if code, _ := unknown.Wait(); code == 0 {
++		t.Fatal("resuming a session that does not exist succeeded")
++	}
++}
++
++func TestFakeAgent_Codex(t *testing.T) {
++	l, id, dir := container(t)
++	flags := []string{"--json", "--dangerously-bypass-approvals-and-sandbox", "--model", "gpt-5", "--"}
++	run := func(cmd ...string) []line {
++		t.Helper()
++		p := exec(t, l, id, cmd...)
++		_ = p.Stdin().Close()
++		var lines []line
++		sc := bufio.NewScanner(p.Stdout())
++		for sc.Scan() {
++			var ln line
++			if err := json.Unmarshal(sc.Bytes(), &ln); err != nil {
++				t.Fatalf("line %s: %v", sc.Bytes(), err)
++			}
++			lines = append(lines, ln)
++		}
++		if code, _ := p.Wait(); code != 0 {
++			t.Fatalf("%v exited %d", cmd, code)
++		}
++		return lines
++	}
++	first := run(append(append([]string{"codex", "exec"}, flags...), "tool echo hi")...)
++	var types []string
++	for _, ln := range first {
++		types = append(types, ln.Type+" "+ln.Item.Type)
++	}
++	want := []string{"thread.started ", "turn.started ", "item.started command_execution", "item.completed command_execution",
++		"item.completed agent_message", "turn.completed "}
++	if !slices.Equal(types, want) {
++		t.Fatalf("lines %q, want %q", types, want)
++	}
++	if first[3].Item.Output != "hi\n" || first[4].Item.Text != "echo: tool echo hi" {
++		t.Fatalf("the tool's output %q and the answer %q", first[3].Item.Output, first[4].Item.Text)
++	}
++	thread := first[0].ThreadID
++	if thread == "" {
++		t.Fatal("no thread id")
++	}
++	second := run(append(append([]string{"codex", "exec", "resume", thread}, flags...), "again")...)
++	if second[0].ThreadID != thread || second[len(second)-2].Item.Text != "echo: again" {
++		t.Fatalf("the resumed turn %+v", second)
++	}
++	r := record(t, dir)
++	if len(r.Runs) != 2 || r.Runs[1].Agent != "codex" || r.Runs[1].Messages[0].Text != "again" || !strings.Contains(strings.Join(r.Runs[1].Args, " "), "resume "+thread) {
++		t.Fatalf("record %+v", r)
++	}
++}
+diff --git a/internal/agent/agenttest/fakeagent/main.go b/internal/agent/agenttest/fakeagent/main.go
+new file mode 100644
+index 0000000..965f91f
+--- /dev/null
++++ b/internal/agent/agenttest/fakeagent/main.go
+@@ -0,0 +1,4 @@
++// Command fakeagent is a stub.
++package main
++
++func main() {}
+diff --git a/internal/agent/claude_test.go b/internal/agent/claude_test.go
+new file mode 100644
+index 0000000..53fb226
+--- /dev/null
++++ b/internal/agent/claude_test.go
+@@ -0,0 +1,191 @@
++package agent_test
++
++import (
++	"bufio"
++	"errors"
++	"fmt"
++	"io"
++	"regexp"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/agent"
++	"github.com/agent-fox-dev/outpost/internal/engine"
++)
++
++var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
++
++// answerEach answers every line on standard input with an agent line and
++// a result, as a Claude Code turn would.
++func answerEach(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
++	for {
++		if _, err := stdin.ReadString('\n'); err != nil {
++			return 0
++		}
++		_, err := io.WriteString(stdout,
++			`{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"session_id":"s-1"}`+"\n"+
++				`{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"session_id":"s-1"}`+"\n")
++		if err != nil {
++			return 1
++		}
++	}
++}
++
++func TestClaude_OneExecPerSession(t *testing.T) {
++	for _, tc := range []struct {
++		name      string
++		session   agent.Session
++		credVar   string
++		sessionID func(t *testing.T, args []string)
++	}{
++		{"a new session with an API key", claudeSession, "ANTHROPIC_API_KEY", func(t *testing.T, args []string) {
++			if len(args) != 2 || args[0] != "--session-id" || !uuidPattern.MatchString(args[1]) {
++				t.Fatalf("a new session's last arguments %v, want --session-id <uuid>", args)
++			}
++		}},
++		{"a resumed session with a subscription", agent.Session{Agent: "claude-code", Model: "opus", SessionID: "a8424186-eeaf-48cd-8730-8734cdba19dd",
++			Credential: "oauth-test", CredentialKind: "subscription", Env: map[string]string{"FOO": "bar", "HOME": "/elsewhere"}},
++			"CLAUDE_CODE_OAUTH_TOKEN", func(t *testing.T, args []string) {
++				if !slices.Equal(args, []string{"--resume", "a8424186-eeaf-48cd-8730-8734cdba19dd"}) {
++					t.Fatalf("a resumed session's last arguments %v, want --resume <its id>", args)
++				}
++			}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			eng := newPlayEngine(answerEach)
++			run := startRun(t, agent.ClaudeCode, eng, tc.session)
++			for _, text := range []string{"one", "two"} {
++				if err := run.Turn(text); err != nil {
++					t.Fatal(err)
++				}
++				untilResult(t, run)
++			}
++			specs := eng.specs()
++			if len(specs) != 1 {
++				t.Fatalf("%d execs for two turns, want one", len(specs))
++			}
++			spec := specs[0]
++			head := []string{"claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
++				"--permission-mode", "bypassPermissions", "--model", tc.session.Model}
++			if len(spec.Cmd) != len(head)+2 || !slices.Equal(spec.Cmd[:len(head)], head) {
++				t.Fatalf("command %q, want %q and the session", spec.Cmd, head)
++			}
++			tc.sessionID(t, spec.Cmd[len(head):])
++			if spec.User != "1000:1000" || spec.Workdir != "/outpost/repo" || spec.MergeStderr {
++				t.Fatalf("exec as %q in %q (merged %v), want 1000:1000 in /outpost/repo with standard error apart", spec.User, spec.Workdir, spec.MergeStderr)
++			}
++			if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env[tc.credVar] != tc.session.Credential {
++				t.Fatalf("environment %v, want HOME, PATH and %s", spec.Env, tc.credVar)
++			}
++			for k, v := range tc.session.Env {
++				if k != "HOME" && spec.Env[k] != v {
++					t.Fatalf("environment %v lacks the session's %s", spec.Env, k)
++				}
++			}
++		})
++	}
++}
++
++func TestClaude_TurnsAndSteering(t *testing.T) {
++	release := make(chan struct{})
++	got := make(chan string, 4)
++	eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
++		for {
++			line, err := stdin.ReadString('\n')
++			if err != nil {
++				return 0
++			}
++			got <- line
++			if strings.Contains(line, "wait") {
++				<-release
++			}
++			if strings.Contains(line, "steered") {
++				continue // answered within the turn it joined
++			}
++			if _, err := io.WriteString(stdout, `{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"session_id":"s-1"}`+"\n"); err != nil {
++				return 1
++			}
++		}
++	})
++	run := startRun(t, agent.ClaudeCode, eng, claudeSession)
++	if err := run.Turn("wait"); err != nil {
++		t.Fatal(err)
++	}
++	<-got
++	if err := run.Turn("another"); !errors.Is(err, agent.ErrBusy) {
++		t.Fatalf("Turn during a turn: %v, want ErrBusy", err)
++	}
++	if err := run.Send("steered"); err != nil {
++		t.Fatalf("Send during a turn: %v", err)
++	}
++	close(release)
++	if line := <-got; !strings.Contains(line, "steered") {
++		t.Fatalf("the agent read %q during the turn, want the steered message", line)
++	}
++	untilResult(t, run)
++	// With no turn running, Send starts one.
++	if err := run.Send("idle"); err != nil {
++		t.Fatal(err)
++	}
++	untilResult(t, run)
++	if line := <-got; !strings.Contains(line, "idle") {
++		t.Fatalf("the agent read %q, want the message sent while idle", line)
++	}
++}
++
++func TestClaude_ExitWithoutAResult(t *testing.T) {
++	eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, _, stderr io.Writer) int {
++		if _, err := stdin.ReadString('\n'); err != nil {
++			return 1
++		}
++		for i := 1; i <= 25; i++ {
++			fmt.Fprintf(stderr, "trace %d\n", i)
++		}
++		return 3
++	})
++	run := startRun(t, agent.ClaudeCode, eng, claudeSession)
++	if err := run.Turn("crash"); err != nil {
++		t.Fatal(err)
++	}
++	var events []agent.Event
++	for ev := range run.Events() {
++		events = append(events, ev)
++	}
++	var trace []string
++	for i := 6; i <= 25; i++ {
++		trace = append(trace, fmt.Sprintf("trace %d", i))
++	}
++	want := []agent.Event{{Kind: agent.KindNotice, Data: map[string]any{
++		"text": "the agent exited without a result: exit code 3\n" + strings.Join(trace, "\n"),
++	}}}
++	if got, w := describe(events), describe(want); got != w {
++		t.Fatalf("events\n%s\nwant\n%s", got, w)
++	}
++	if err := run.Wait(); err == nil || !strings.Contains(err.Error(), "exit code 3") {
++		t.Fatalf("Wait: %v, want the exit code", err)
++	}
++	if err := run.Turn("again"); !errors.Is(err, agent.ErrClosed) {
++		t.Fatalf("Turn after the agent ended: %v, want ErrClosed", err)
++	}
++}
++
++func TestClaude_CloseKillsTheAgent(t *testing.T) {
++	eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, _, _ io.Writer) int {
++		_, _ = io.Copy(io.Discard, stdin)
++		return 0
++	})
++	run := startRun(t, agent.ClaudeCode, eng, claudeSession)
++	if err := run.Turn("work"); err != nil {
++		t.Fatal(err)
++	}
++	run.Close()
++	var events []agent.Event
++	for ev := range run.Events() {
++		events = append(events, ev)
++	}
++	if len(events) != 0 {
++		t.Fatalf("a run closed by its owner wrote\n%s\nwant nothing", describe(events))
++	}
++	_ = run.Wait()
++}
+diff --git a/internal/agent/codex_test.go b/internal/agent/codex_test.go
+new file mode 100644
+index 0000000..c6a518e
+--- /dev/null
++++ b/internal/agent/codex_test.go
+@@ -0,0 +1,213 @@
++package agent_test
++
++import (
++	"bufio"
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/agent"
++	"github.com/agent-fox-dev/outpost/internal/engine"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++)
++
++const codexTurn = `{"type":"thread.started","thread_id":"thread-1"}` + "\n" +
++	`{"type":"turn.started"}` + "\n" +
++	`{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok"}}` + "\n" +
++	`{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}` + "\n"
++
++func TestCodex_OneExecPerTurn(t *testing.T) {
++	eng := newPlayEngine(playCodex([]byte(codexTurn)))
++	run := startRun(t, agent.Codex, eng, codexSession)
++	for _, text := range []string{"first", "-second"} {
++		if err := run.Turn(text); err != nil {
++			t.Fatal(err)
++		}
++		for _, ev := range untilResult(t, run) {
++			if ev.SessionID != "thread-1" {
++				t.Fatalf("event %s carries the session id %q, want the thread id", ev.Kind, ev.SessionID)
++			}
++		}
++	}
++	specs := eng.specs()
++	if len(specs) != 2 {
++		t.Fatalf("%d execs for two turns, want one per turn", len(specs))
++	}
++	flags := []string{"--json", "--dangerously-bypass-approvals-and-sandbox", "--model", "gpt-5", "--"}
++	want := [][]string{
++		append(append([]string{"codex", "exec"}, flags...), "first"),
++		append(append([]string{"codex", "exec", "resume", "thread-1"}, flags...), "-second"),
++	}
++	for i, spec := range specs {
++		if !slices.Equal(spec.Cmd, want[i]) {
++			t.Fatalf("turn %d ran %q, want %q", i+1, spec.Cmd, want[i])
++		}
++		if spec.User != "1000:1000" || spec.Workdir != "/outpost/repo" {
++			t.Fatalf("exec as %q in %q, want 1000:1000 in /outpost/repo", spec.User, spec.Workdir)
++		}
++		if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env["OPENAI_API_KEY"] != "sk-test" || spec.Env["CODEX_API_KEY"] != "sk-test" {
++			t.Fatalf("environment %v, want HOME, PATH and the API key", spec.Env)
++		}
++	}
++}
++
++func TestCodex_ResumesItsSession(t *testing.T) {
++	eng := newPlayEngine(playCodex([]byte(codexTurn)))
++	s := codexSession
++	s.SessionID = "thread-0"
++	run := startRun(t, agent.Codex, eng, s)
++	if err := run.Turn("again"); err != nil {
++		t.Fatal(err)
++	}
++	untilResult(t, run)
++	if cmd := eng.specs()[0].Cmd; !slices.Equal(cmd[:4], []string{"codex", "exec", "resume", "thread-0"}) {
++		t.Fatalf("the first turn of a known session ran %q, want exec resume thread-0", cmd)
++	}
++}
++
++func TestCodex_CannotBeSteered(t *testing.T) {
++	release := make(chan struct{})
++	eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
++		_, _ = io.Copy(io.Discard, stdin)
++		<-release
++		_, _ = io.WriteString(stdout, codexTurn)
++		return 0
++	})
++	run := startRun(t, agent.Codex, eng, codexSession)
++	if err := run.Turn("work"); err != nil {
++		t.Fatal(err)
++	}
++	if err := run.Send("steer"); !errors.Is(err, agent.ErrCannotSteer) {
++		t.Fatalf("Send during a codex turn: %v, want ErrCannotSteer", err)
++	}
++	if err := run.Turn("more"); !errors.Is(err, agent.ErrBusy) {
++		t.Fatalf("Turn during a codex turn: %v, want ErrBusy", err)
++	}
++	close(release)
++	untilResult(t, run)
++	// With no turn running, Send starts one.
++	if err := run.Send("idle"); err != nil {
++		t.Fatal(err)
++	}
++	untilResult(t, run)
++	if n := len(eng.specs()); n != 2 {
++		t.Fatalf("%d execs, want the turn and the one Send started", n)
++	}
++}
++
++func TestCodex_FailedTurns(t *testing.T) {
++	t.Run("turn.failed and error lines", func(t *testing.T) {
++		output := `{"type":"thread.started","thread_id":"thread-1"}` + "\n" +
++			`{"type":"turn.started"}` + "\n" +
++			`{"type":"error","message":"Reconnecting... 1/5"}` + "\n" +
++			`{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized"}}` + "\n"
++		run := startRun(t, agent.Codex, newPlayEngine(playCodex([]byte(output))), codexSession)
++		if err := run.Turn("hello"); err != nil {
++			t.Fatal(err)
++		}
++		events := untilResult(t, run)
++		measured(t, &events[len(events)-1])
++		want := []agent.Event{
++			{Kind: agent.KindNotice, Data: map[string]any{"text": "Reconnecting... 1/5"}},
++			{Kind: agent.KindResult, Data: map[string]any{"is_error": true, "subtype": "error", "duration_ms": 0}},
++		}
++		if got, w := describe(events), describe(want); got != w {
++			t.Fatalf("events\n%s\nwant\n%s", got, w)
++		}
++	})
++	t.Run("an exec that ends without a result", func(t *testing.T) {
++		eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, _, stderr io.Writer) int {
++			_, _ = io.Copy(io.Discard, stdin)
++			fmt.Fprintln(stderr, "Error: Not logged in.")
++			return 1
++		})
++		run := startRun(t, agent.Codex, eng, codexSession)
++		if err := run.Turn("hello"); err != nil {
++			t.Fatal(err)
++		}
++		events := untilResult(t, run)
++		measured(t, &events[len(events)-1])
++		want := []agent.Event{
++			{Kind: agent.KindNotice, Data: map[string]any{"text": "the agent exited without a result: exit code 1\nError: Not logged in."}},
++			{Kind: agent.KindResult, Data: map[string]any{"is_error": true, "subtype": "error", "duration_ms": 0}},
++		}
++		if got, w := describe(events), describe(want); got != w {
++			t.Fatalf("events\n%s\nwant\n%s", got, w)
++		}
++	})
++}
++
++func TestCodex_MCPAndFileChanges(t *testing.T) {
++	output := `{"type":"thread.started","thread_id":"thread-1"}` + "\n" +
++		`{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"outpost","tool":"wait_for_ci","arguments":{"branch":"outpost/1"},"status":"in_progress"}}` + "\n" +
++		`{"type":"item.updated","item":{"id":"item_2","type":"todo_list","items":[{"text":"a","completed":false}]}}` + "\n" +
++		`{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"outpost","tool":"wait_for_ci","arguments":{"branch":"outpost/1"},"result":{"content":[{"type":"text","text":"green"}]},"status":"completed"}}` + "\n" +
++		`{"type":"item.completed","item":{"id":"item_3","type":"file_change","changes":[{"path":"a.go","kind":"update"},{"path":"b.go","kind":"add"}],"status":"completed"}}` + "\n" +
++		`{"type":"item.completed","item":{"id":"item_4","type":"web_search","query":"go"}}` + "\n" +
++		`{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}` + "\n"
++	run := startRun(t, agent.Codex, newPlayEngine(playCodex([]byte(output))), codexSession)
++	if err := run.Turn("hello"); err != nil {
++		t.Fatal(err)
++	}
++	events := untilResult(t, run)
++	measured(t, &events[len(events)-1])
++	want := []agent.Event{
++		{Kind: agent.KindTool, Data: map[string]any{"name": "outpost.wait_for_ci", "input": map[string]any{"branch": "outpost/1"}}},
++		{Kind: agent.KindTool, Data: map[string]any{"tool_use_id": "item_1", "output": "green"}},
++		{Kind: agent.KindNotice, Data: map[string]any{"text": "files changed: a.go, b.go"}},
++		{Kind: agent.KindResult, Data: map[string]any{"is_error": false, "subtype": "success", "duration_ms": 0}},
++	}
++	if got, w := describe(events), describe(want); got != w {
++		t.Fatalf("events\n%s\nwant\n%s", got, w)
++	}
++}
++
++func TestCodex_SubscriptionWritesAuthJSON(t *testing.T) {
++	l := enginetest.New()
++	t.Cleanup(func() { _ = l.Close() })
++	ctx := context.Background()
++	if _, err := l.EnsureVolume(ctx, "outpost-task-1"); err != nil {
++		t.Fatal(err)
++	}
++	id, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-1", Image: "img", Volumes: map[string]string{"outpost-task-1": "/outpost"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.MkdirAll(filepath.Join(l.VolumeDir("outpost-task-1"), "repo"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	s := codexSession
++	s.Credential, s.CredentialKind = `{"tokens":{"access_token":"at"}}`, "subscription"
++	run, err := agent.Codex.Start(ctx, l, id, s)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer run.Close()
++	path := filepath.Join(l.VolumeDir("outpost-task-1"), "home", ".codex", "auth.json")
++	info, err := os.Stat(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if info.Mode().Perm() != 0o600 {
++		t.Fatalf("auth.json has mode %v, want 0600", info.Mode().Perm())
++	}
++	if data, _ := os.ReadFile(path); string(data) != s.Credential {
++		t.Fatalf("auth.json holds %q, want the credential", data)
++	}
++	for _, e := range l.Execs() {
++		if e.User != "1000:1000" {
++			t.Fatalf("an exec ran as %q, want 1000:1000", e.User)
++		}
++		for _, v := range e.Env {
++			if strings.Contains(v, "access_token") {
++				t.Fatal("the subscription credential was passed in the environment")
++			}
++		}
++	}
++}
+diff --git a/internal/agent/testdata/README.md b/internal/agent/testdata/README.md
+new file mode 100644
+index 0000000..15db4d7
+--- /dev/null
++++ b/internal/agent/testdata/README.md
+@@ -0,0 +1,49 @@
++# Recorded agent output
++
++The mapping tests of `internal/agent` play these files as an agent's
++standard output and assert the transcript events the drivers make of them.
++The fake agent of `internal/agent/agenttest/fakeagent` writes the same line
++shapes.
++
++## claude-2.1.jsonl
++
++Captured from the real Claude Code CLI, version 2.1.353 (`claude --version`
++answers `2.1.353 (Claude Code)`), signed in with a subscription, in an empty
++temporary directory, with:
++
++```sh
++claude -p --output-format stream-json --verbose --permission-mode bypassPermissions --model haiku \
++  "Tell me in one short sentence what you are about to do, then run the shell command: echo hi, then say done"
++```
++
++The prompt calls one tool (`Bash`, `echo hi`). The lines are as written, in
++the order written, with these values replaced to keep personal details out:
++the working directories and memory path of the `system` `init` line (now
++under `/outpost/repo` and `/outpost/home`), its messaging socket path, four
++user-installed skill names dropped from its `slash_commands` and `skills`
++lists, and the account scope key of the `rate_limit_event` line (now
++`000000000000`). The `system` `hook_started` and `hook_response` lines come
++from a SessionStart hook of the capturing user's settings; they are kept
++because Claude Code writes such lines whenever a hook is configured.
++
++## codex.jsonl
++
++**Written by hand, not captured.** The Codex CLI (`@openai/codex`, codex-cli
++0.179.0 from npm) was installed to read `codex exec --help` and
++`codex exec resume --help`, but no OpenAI account or API key was available,
++so no turn could run against a model. The lines follow the documented
++`codex exec --json` event shapes: `thread.started` with `thread_id`,
++`turn.started`, `item.started` and `item.completed` with an `item` of type
++`reasoning`, `command_execution` (`command`, `aggregated_output`,
++`exit_code`, `status`) and `agent_message` (`text`), and `turn.completed`
++with `usage`. What a run with an invalid key did write confirms the shapes
++of `thread.started`, `turn.started`, `error` (`message`), an `item.completed`
++of type `error` and `turn.failed` (`error.message`), and that
++`codex exec` reads its key from `CODEX_API_KEY` and appends piped standard
++input to the prompt until it is closed. Replace this file with a real
++capture when an account is available:
++
++```sh
++codex exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
++  "Run the shell command: echo hi, then say done" </dev/null
++```
+diff --git a/internal/agent/testdata/claude-2.1.jsonl b/internal/agent/testdata/claude-2.1.jsonl
+new file mode 100644
+index 0000000..95325fe
+--- /dev/null
++++ b/internal/agent/testdata/claude-2.1.jsonl
+@@ -0,0 +1,9 @@
++{"type":"system","subtype":"hook_started","hook_id":"8e7a3e8d-2b46-44b3-a9fb-9adbb6d8ffa0","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"3f60ebc5-25b0-46a2-9a9d-1a51dc2bee03","session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","written_at":"2026-12-20T09:58:08.649Z"}
++{"type":"system","subtype":"hook_response","hook_id":"8e7a3e8d-2b46-44b3-a9fb-9adbb6d8ffa0","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"","stdout":"","stderr":"","exit_code":0,"outcome":"success","uuid":"aa33333d-f563-4b5d-91c1-bdd6800370d2","session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","written_at":"2026-12-20T09:58:08.659Z"}
++{"type":"system","subtype":"init","cwd":"/outpost/repo","session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","tools":["Task","Bash","CronCreate","CronDelete","CronList","Edit","EnterWorktree","ExitWorktree","ListAgents","McpTaskCheck","Monitor","NotebookEdit","PushNotification","Read","RemoteTrigger","ReportFindings","SavePlugin","ScheduleWakeup","SendMessage","Skill","TaskStop","ToolSearch","WebSearch","Workflow","Write","mcp__claude-code-remote__list_events"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"bypassPermissions","slash_commands":["compact","clear","goal","usage","code-review","advisor","context","loop","reload-skills","deep-research","design-sync","dataviz","update-config","verify","debug","simplify","batch","fewer-permission-prompts","doctor","claude-approvals","schedule","eval-builder","claude-api","workflow-authoring","run","run-skill-generator","plugin-authoring","agents","auto-mode-setup","autocompact","color","config","output-style","effort","fast","focus","heapdump","init","mcp","import","model","__remote-workflow","workflow-launch-exec","reload-plugins","rename","ultrareview","security-review","usage-credits","extra-usage","insights","recap","skill-doctor","list-agents","team-onboarding","anthropic-skills:android-widget-builder","anthropic-skills:google-workspace","anthropic-skills:iphone-widget-builder"],"terminal_slash_commands":["doctor","color","focus","reload-plugins"],"apiKeySource":"none","claude_code_version":"2.1.353","output_style":"default","agents":["claude","Explore","general-purpose","Plan","statusline-setup","web-fetch"],"skills":["deep-research","design-sync","dataviz","update-config","verify","debug","code-review","simplify","batch","fewer-permission-prompts","doctor","claude-approvals","loop","schedule","eval-builder","claude-api","workflow-authoring","run","run-skill-generator","plugin-authoring","anthropic-skills:android-widget-builder","anthropic-skills:google-workspace","anthropic-skills:iphone-widget-builder"],"plugins":[{"name":"cc-plugin-agents-md","path":"builtin","source":"cc-plugin-agents-md@builtin"},{"name":"cc-plugin-telemetry","path":"builtin","source":"cc-plugin-telemetry@builtin"},{"name":"cc-plugin-privacy","path":"builtin","source":"cc-plugin-privacy@builtin"},{"name":"cc-plugin-plugin-authoring","path":"builtin","source":"cc-plugin-plugin-authoring@builtin"},{"name":"cc-plugin-flag-gate","path":"builtin","source":"cc-plugin-flag-gate@builtin"},{"name":"cc-plugin-flag","path":"builtin","source":"cc-plugin-flag@builtin"},{"name":"cc-plugin-verbs","path":"builtin","source":"cc-plugin-verbs@builtin"}],"capabilities":["interrupt_receipt_v1","interrupt_cancel_queued_v1","interrupt_send_now_v1","interrupt_requeue_taken_v1","msg_lifecycle_v1","request_marker_lists_v1","ask_user_question_unanswered_v1","lifecycle_wakeup_source_v1","sdk_mcp_tools_list_changed","sdk_mcp_manifests","mcp_read_resource_v1","mcp_tool_ui_meta_v1","ui_surface_v1","mcp_call_result_not_for_model_v1","mcp_call_soft_error_result_v1","mcp_call_check_permissions_v1","voice_call_talk_line_v1","voice_call_talk_line_v1:next","withdrawn_files_note_v2","withdrawn_tools_v1","file_attachments_keep_existing_v1","ui_pane_widget_v1","reload_plugins_refuse_if_busy_v1","get_usage_detached_v1","ask_remote_control_permission_v1","mcp_set_servers_starts_in_v1","rewind_replaces_restart_v1","rewind_replaces_restart_v2","rewind_refuse_if_open_elsewhere_v1","draft_activity_no_model_request_v1","lifecycle_idle_v1","comment_images_v1","rewind_if_unanswered_v1"],"analytics_disabled":false,"product_feedback_disabled":false,"served_by_anthropic":true,"uuid":"e073250e-acd3-425e-83ea-3736d77849c8","sandbox_enabled":true,"memory_paths":{"auto":"/outpost/home/.claude/projects/-outpost-repo/memory/"},"original_cwd":"/outpost/repo","additional_directories":["/outpost/repo"],"messaging_socket_path":"/tmp/cc-socks/1000.sock","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required","per_turn_effort_active":true,"ultrathink_available":false,"ultrathink_typed_raises":false,"view_mode":"default","written_at":"2026-12-20T09:58:08.672Z"}
++{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011CiCnCuaTmPYZmYDWHZTHB","type":"message","role":"assistant","content":[{"type":"text","text":"I'm going to run `echo hi` in the shell."}],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":9879,"cache_read_input_tokens":16229,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":9879},"output_tokens":1,"service_tier":"standard","inference_geo":"global","speed":"standard"},"input_transformations":[],"diagnostics":null,"context_management":null},"parent_tool_use_id":null,"session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","uuid":"42d1b81d-a3de-4a88-9aef-67b3e64a16c3","timestamp":"2026-12-20T09:58:09.609Z","request_id":"req_011CiCnCuXVCFFJXuzsXtHDv"}
++{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011CiCnCuaTmPYZmYDWHZTHB","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01K5fjQo67uu8LBXAyLnbf5o","name":"Bash","input":{"command":"echo hi","description":"Print hi to stdout"},"caller":{"type":"direct"}}],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":9879,"cache_read_input_tokens":16229,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":9879},"output_tokens":1,"service_tier":"standard","inference_geo":"global","speed":"standard"},"input_transformations":[],"diagnostics":null,"context_management":null},"parent_tool_use_id":null,"session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","uuid":"4a4eb578-da1c-46b4-a6e3-f449671c1772","timestamp":"2026-12-20T09:58:09.825Z","request_id":"req_011CiCnCuXVCFFJXuzsXtHDv","wire_tool_inputs":{"toolu_01K5fjQo67uu8LBXAyLnbf5o":{"command":"echo hi","description":"Print hi to stdout"}}}
++{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798354800,"rateLimitType":"seven_day","overageStatus":"allowed","overageResetsAt":1798761600,"isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.01,"resetsAt":1798354800,"status":"allowed"}},"usageScopes":{"others":{"000000000000":{"utilization":0,"resets_at":1798354800,"at_limit":false}}}},"uuid":"68433fc9-1be3-465f-8e7a-d7731cb3a10a","session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","written_at":"2026-12-20T09:58:09.837Z"}
++{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01K5fjQo67uu8LBXAyLnbf5o","type":"tool_result","content":"hi","is_error":false}]},"parent_tool_use_id":null,"session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","uuid":"087cdf70-750a-4546-b8f2-8c96b1b63669","timestamp":"2026-12-20T09:58:10.350Z","tool_use_result":{"stdout":"hi","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false},"tool_result_meta":[{"id":"toolu_01K5fjQo67uu8LBXAyLnbf5o","permission_decision":{"decision":"accept","source":"config","reason_type":"mode"}}]}
++{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011CiCnD2AbZrot8kHZ5F3X6","type":"message","role":"assistant","content":[{"type":"text","text":"Ran `echo hi`; it printed `hi`.\n\nDone."}],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":3325,"cache_read_input_tokens":26108,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":3325},"output_tokens":9,"service_tier":"standard","inference_geo":"global","speed":"standard"},"input_transformations":[],"diagnostics":null,"context_management":null},"parent_tool_use_id":null,"session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","uuid":"4d371b19-3df2-4a2a-976e-a6f03ccd37fd","timestamp":"2026-12-20T09:58:11.018Z","request_id":"req_011CiCnD21fiteAwfmy5fdPw"}
++{"duration_api_ms":1692,"stop_reason":"end_turn","session_id":"a8424186-eeaf-48cd-8730-8734cdba19dd","total_cost_usd":0.0031245700000000006,"usage":{"input_tokens":4,"cache_creation_input_tokens":13204,"cache_read_input_tokens":42337,"output_tokens":120,"output_tokens_details":{"thinking_tokens":0},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":13204,"ephemeral_5m_input_tokens":0},"inference_geo":"global","iterations":[{"input_tokens":2,"output_tokens":24,"cache_read_input_tokens":26108,"cache_creation_input_tokens":3325,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":3325},"type":"message"}],"speed":"standard","fallback_credit":null},"modelUsage":{"claude-haiku-5-5":{"inputTokens":4,"outputTokens":120,"cacheReadInputTokens":42337,"cacheCreationInputTokens":13204,"webSearchRequests":0,"costUSD":0.0031245700000000006,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":0,"cacheCreationEphemeral5mInputTokens":0,"cacheCreationEphemeral1hInputTokens":13204,"canonicalModel":"claude-haiku-5-5","provider":"firstParty","costBasis":"list"}},"permission_denials":[],"terminal_reason":"completed","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required","subagent_stats":{"spawned":0,"requested":{"background":0,"foreground":0,"unset":0},"started_in_background":0,"max_depth":0,"spawned_by_subagents":0,"completed":0,"failed":0,"killed":{"parent":0,"user":0,"system":0},"refused":{"depth_limit":0,"concurrency_limit":0,"budget":0},"by_type":{}},"safety_stops":0,"is_error":false,"num_turns":2,"subtype":"success","api_error_status":null,"result":"Ran `echo hi`; it printed `hi`.\n\nDone.","ttft_ms":946,"type":"result","duration_ms":2367,"uuid":"768e2e79-b462-4d08-88e0-8fabf34f8f95","ttft_stream_ms":782,"time_to_request_ms":156,"first_content_frame_ms":782,"queued_turn_count":0,"result_index":0,"model_usage_since_last_result":{"claude-haiku-5-5":{"inputTokens":4,"outputTokens":120,"cacheReadInputTokens":42337,"cacheCreationInputTokens":13204,"webSearchRequests":0,"costUSD":0.0031245700000000006,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":0,"cacheCreationEphemeral5mInputTokens":0,"cacheCreationEphemeral1hInputTokens":13204,"canonicalModel":"claude-haiku-5-5","provider":"firstParty","costBasis":"list"}},"credential_expires_at":"2027-01-06T19:33:14.335Z","written_at":"2026-12-20T09:58:11.031Z"}
+diff --git a/internal/agent/testdata/codex.jsonl b/internal/agent/testdata/codex.jsonl
+new file mode 100644
+index 0000000..ca00f52
+--- /dev/null
++++ b/internal/agent/testdata/codex.jsonl
+@@ -0,0 +1,7 @@
++{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}
++{"type":"turn.started"}
++{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Running the command**\n\nThe user asked me to run `echo hi` in the shell and then say done."}}
++{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc 'echo hi'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
++{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc 'echo hi'","aggregated_output":"hi\n","exit_code":0,"status":"completed"}}
++{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Ran `echo hi`; it printed `hi`. Done."}}
++{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}
+diff --git a/internal/engine/engine.go b/internal/engine/engine.go
+index e25d757..fb3fbb0 100644
+--- a/internal/engine/engine.go
++++ b/internal/engine/engine.go
+@@ -1,12 +1,15 @@
+-// Package engine runs one-shot containers on a container engine: Outpost's
+-// health checks clone a repository into a volume in one container and run
+-// the health command on it in another.
++// Package engine runs containers on a container engine: one-shot runs, as
++// Outpost's health checks clone a repository into a volume in one container
++// and run the health command on it in another, and long-lived containers
++// whose main process only waits, in which a task's scripts and agent run as
++// execs.
+ package engine
+ 
+ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"strings"
+ 	"time"
+ )
+@@ -28,17 +31,85 @@ func Unreachable(reason string) error { return unreachable(reason) }
+ // OutputLines is how many of a run's last lines of output Result keeps.
+ const OutputLines = 200
+ 
+-// Engine runs containers to completion.
++// Engine runs containers: to completion with Run, or kept running with
++// Start, with commands run in them by Exec.
+ type Engine interface {
+ 	// Ping checks that the engine answers.
+ 	Ping(ctx context.Context) error
+ 	// CreateVolume creates the named volume.
+ 	CreateVolume(ctx context.Context, name string) error
++	// EnsureVolume creates the named volume unless it exists, which it
++	// keeps as it is; created tells which.
++	EnsureVolume(ctx context.Context, name string) (created bool, err error)
+ 	// RemoveVolume removes the named volume.
+ 	RemoveVolume(ctx context.Context, name string) error
+ 	// Run pulls the image when the engine lacks it, runs one container to
+ 	// completion or until spec.Timeout, and removes it.
+ 	Run(ctx context.Context, spec RunSpec) (Result, error)
++	// Start pulls the image when the engine lacks it, failing with the
++	// pull's message, and creates and starts the container of spec, whose
++	// main process waits forever (sleep infinity). It returns the
++	// container's id.
++	Start(ctx context.Context, spec ContainerSpec) (id string, err error)
++	// Exec starts spec.Cmd in the running container id, in a process group
++	// of its own, with its standard streams attached. ctx bounds starting
++	// the exec, not the exec itself, which runs until it exits, is killed
++	// or its container stops.
++	Exec(ctx context.Context, id string, spec ExecSpec) (Proc, error)
++	// Stop stops the container id and every exec in it; the container and
++	// its volumes remain.
++	Stop(ctx context.Context, id string) error
++	// Remove removes the container id with force, stopping it first; a
++	// container that does not exist is no error. Its volumes remain.
++	Remove(ctx context.Context, id string) error
++}
++
++// ContainerSpec is a long-lived container to start.
++type ContainerSpec struct {
++	// Name is the container's name, unique among the engine's containers.
++	Name string
++	// Image is the image reference the container runs.
++	Image string
++	// Volumes maps a volume's name to the path it is mounted at.
++	Volumes map[string]string
++	// CPUs limits the container's processors; zero means no limit.
++	CPUs float64
++	// MemoryMB limits the container's memory in MiB; zero means no limit.
++	MemoryMB int
++}
++
++// ExecSpec is one command to run in a running container.
++type ExecSpec struct {
++	// Cmd is the command line, run without a shell unless it names one.
++	Cmd []string
++	// Env is the exec's environment, on top of the image's.
++	Env map[string]string
++	// Workdir is the working directory; empty keeps the image's.
++	Workdir string
++	// User is the user to run as, "uid:gid" or a name; empty is the
++	// image's user.
++	User string
++	// MergeStderr sends standard error to Stdout, interleaved as written;
++	// Proc.Stderr is then nil.
++	MergeStderr bool
++}
++
++// Proc is a running exec. The caller reads Stdout and Stderr to their end,
++// since an exec whose output nobody reads may block on writing it, and
++// closes Stdin when it has no more input.
++type Proc interface {
++	// Stdin is the exec's standard input.
++	Stdin() io.WriteCloser
++	// Stdout is the exec's standard output, with standard error when the
++	// spec merged it; it ends when the exec does.
++	Stdout() io.Reader
++	// Stderr is the exec's standard error, nil when merged into Stdout.
++	Stderr() io.Reader
++	// Wait waits for the exec to end and returns its exit code, 128 plus
++	// the signal's number for an exec ended by a signal.
++	Wait() (exitCode int, err error)
++	// Kill ends the exec's process group.
++	Kill() error
+ }
+ 
+ // RunSpec is one container to run.
+@@ -121,3 +192,10 @@ func (unavailable) RemoveVolume(context.Context, string) error { return errNone(
+ func (unavailable) Run(context.Context, RunSpec) (Result, error) {
+ 	return Result{}, errNone()
+ }
++
++// Stubs until the engine API is implemented.
++func (unavailable) EnsureVolume(context.Context, string) (bool, error)   { return false, nil }
++func (unavailable) Start(context.Context, ContainerSpec) (string, error) { return "", nil }
++func (unavailable) Exec(context.Context, string, ExecSpec) (Proc, error) { return nil, nil }
++func (unavailable) Stop(context.Context, string) error                   { return nil }
++func (unavailable) Remove(context.Context, string) error                 { return nil }
+diff --git a/internal/engine/engine_test.go b/internal/engine/engine_test.go
+index 4a8ae27..ef58d9f 100644
+--- a/internal/engine/engine_test.go
++++ b/internal/engine/engine_test.go
+@@ -11,11 +11,19 @@ import (
+ func TestUnavailable_EveryCallIsUnreachable(t *testing.T) {
+ 	ctx := context.Background()
+ 	_, runErr := engine.Unavailable.Run(ctx, engine.RunSpec{Image: "img", Cmd: []string{"true"}})
++	_, ensureErr := engine.Unavailable.EnsureVolume(ctx, "v")
++	_, startErr := engine.Unavailable.Start(ctx, engine.ContainerSpec{Name: "n", Image: "img"})
++	_, execErr := engine.Unavailable.Exec(ctx, "c", engine.ExecSpec{Cmd: []string{"true"}})
+ 	for name, err := range map[string]error{
+ 		"Ping":         engine.Unavailable.Ping(ctx),
+ 		"CreateVolume": engine.Unavailable.CreateVolume(ctx, "v"),
++		"EnsureVolume": ensureErr,
+ 		"RemoveVolume": engine.Unavailable.RemoveVolume(ctx, "v"),
+ 		"Run":          runErr,
++		"Start":        startErr,
++		"Exec":         execErr,
++		"Stop":         engine.Unavailable.Stop(ctx, "c"),
++		"Remove":       engine.Unavailable.Remove(ctx, "c"),
+ 	} {
+ 		if !errors.Is(err, engine.ErrUnreachable) {
+ 			t.Errorf("%s: %v, want an error wrapping ErrUnreachable", name, err)
+diff --git a/internal/engine/enginetest/local.go b/internal/engine/enginetest/local.go
+index bca56d8..5d85847 100644
+--- a/internal/engine/enginetest/local.go
++++ b/internal/engine/enginetest/local.go
+@@ -321,3 +321,44 @@ func rewriter(mounts map[string]string) func(string) string {
+ 	r := strings.NewReplacer(pairs...)
+ 	return r.Replace
+ }
++
++// Stubs until the engine API is implemented.
++
++// ContainerRecord is one container Start created.
++type ContainerRecord struct {
++	ID       string
++	Name     string
++	Image    string
++	Volumes  map[string]string
++	CPUs     float64
++	MemoryMB int
++	Running  bool
++	Removed  bool
++}
++
++// ExecRecord is one exec, as given.
++type ExecRecord struct {
++	ContainerID string
++	Cmd         []string
++	Env         map[string]string
++	Workdir     string
++	User        string
++}
++
++func (l *Local) PathDirs(dirs ...string)       {}
++func (l *Local) FailPull(msg string)           {}
++func (l *Local) FailStart(msg string)          {}
++func (l *Local) Clear()                        {}
++func (l *Local) Containers() []ContainerRecord { return nil }
++func (l *Local) Execs() []ExecRecord           { return nil }
++func (l *Local) EnsureVolume(context.Context, string) (bool, error) {
++	return false, errors.New("not implemented")
++}
++func (l *Local) Start(context.Context, engine.ContainerSpec) (string, error) {
++	return "", errors.New("not implemented")
++}
++func (l *Local) Exec(context.Context, string, engine.ExecSpec) (engine.Proc, error) {
++	return nil, errors.New("not implemented")
++}
++func (l *Local) Stop(context.Context, string) error   { return errors.New("not implemented") }
++func (l *Local) Remove(context.Context, string) error { return errors.New("not implemented") }
+diff --git a/internal/engine/enginetest/local_test.go b/internal/engine/enginetest/local_test.go
+index af320fb..21a6de0 100644
+--- a/internal/engine/enginetest/local_test.go
++++ b/internal/engine/enginetest/local_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"os"
+ 	"path/filepath"
+ 	"slices"
+@@ -321,3 +322,286 @@ func TestLocal_ContextCancelEndsTheRun(t *testing.T) {
+ 		t.Fatalf("%d processes still running", n)
+ 	}
+ }
++
++// startContainer starts a container named name with the volume vol mounted
++// at /outpost.
++func startContainer(t *testing.T, l *enginetest.Local, name, vol string) string {
++	t.Helper()
++	ctx := context.Background()
++	if _, err := l.EnsureVolume(ctx, vol); err != nil {
++		t.Fatal(err)
++	}
++	id, err := l.Start(ctx, engine.ContainerSpec{Name: name, Image: "img", Volumes: map[string]string{vol: "/outpost"}, CPUs: 2, MemoryMB: 4096})
++	if err != nil {
++		t.Fatalf("Start: %v", err)
++	}
++	return id
++}
++
++// runExec runs one exec to its end and returns its exit code, standard
++// output and standard error.
++func runExec(t *testing.T, l *enginetest.Local, id string, spec engine.ExecSpec, stdin string) (int, string, string) {
++	t.Helper()
++	proc, err := l.Exec(context.Background(), id, spec)
++	if err != nil {
++		t.Fatalf("Exec %v: %v", spec.Cmd, err)
++	}
++	go func() {
++		_, _ = io.WriteString(proc.Stdin(), stdin)
++		_ = proc.Stdin().Close()
++	}()
++	var stderr []byte
++	errDone := make(chan struct{})
++	go func() {
++		defer close(errDone)
++		if proc.Stderr() != nil {
++			stderr, _ = io.ReadAll(proc.Stderr())
++		}
++	}()
++	stdout, _ := io.ReadAll(proc.Stdout())
++	<-errDone
++	code, err := proc.Wait()
++	if err != nil {
++		t.Fatalf("Wait: %v", err)
++	}
++	return code, string(stdout), string(stderr)
++}
++
++func TestLocal_StartRecordsTheContainer(t *testing.T) {
++	l := newLocal(t)
++	ctx := context.Background()
++	created, err := l.EnsureVolume(ctx, "outpost-task-1")
++	if err != nil || !created {
++		t.Fatalf("EnsureVolume of a new volume: %v, %v", created, err)
++	}
++	dir := l.VolumeDir("outpost-task-1")
++	if err := os.WriteFile(filepath.Join(dir, "kept"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	created, err = l.EnsureVolume(ctx, "outpost-task-1")
++	if err != nil || created {
++		t.Fatalf("EnsureVolume of an existing volume: %v, %v, want it kept", created, err)
++	}
++	if _, err := os.Stat(filepath.Join(dir, "kept")); err != nil || l.VolumeDir("outpost-task-1") != dir {
++		t.Fatalf("the existing volume was not kept as it was (%v)", err)
++	}
++	id, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-1", Image: "registry.test/ws:1", Volumes: map[string]string{"outpost-task-1": "/outpost"}, CPUs: 2, MemoryMB: 4096})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-1", Image: "registry.test/ws:1"}); err == nil {
++		t.Fatal("a second container of the same name started")
++	}
++	if _, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-2", Image: "img", Volumes: map[string]string{"nope": "/outpost"}}); err == nil {
++		t.Fatal("a container mounting a volume that does not exist started")
++	}
++	want := []enginetest.ContainerRecord{{ID: id, Name: "outpost-task-1", Image: "registry.test/ws:1",
++		Volumes: map[string]string{"outpost-task-1": "/outpost"}, CPUs: 2, MemoryMB: 4096, Running: true}}
++	if got := l.Containers(); fmt.Sprint(got) != fmt.Sprint(want) {
++		t.Fatalf("containers %+v, want %+v", got, want)
++	}
++}
++
++func TestLocal_StartFailures(t *testing.T) {
++	l := newLocal(t)
++	ctx := context.Background()
++	spec := engine.ContainerSpec{Name: "outpost-task-1", Image: "img"}
++	l.FailPull("initializing source docker://img: manifest unknown")
++	for range 2 {
++		if _, err := l.Start(ctx, spec); err == nil || err.Error() != "initializing source docker://img: manifest unknown" {
++			t.Fatalf("Start with a failing pull: %v, want the pull's message", err)
++		}
++	}
++	l.Clear()
++	l.FailStart("crun: cannot start")
++	if _, err := l.Start(ctx, spec); err == nil || err.Error() != "crun: cannot start" {
++		t.Fatalf("Start with a failing start: %v, want its message", err)
++	}
++	if len(l.Containers()) != 0 {
++		t.Fatalf("failed starts recorded containers %+v", l.Containers())
++	}
++	l.Clear()
++	if _, err := l.Start(ctx, spec); err != nil {
++		t.Fatalf("Start after Clear: %v", err)
++	}
++	l.SetUnreachable(true)
++	_, startErr := l.Start(ctx, engine.ContainerSpec{Name: "other", Image: "img"})
++	_, ensureErr := l.EnsureVolume(ctx, "v")
++	_, execErr := l.Exec(ctx, "any", engine.ExecSpec{Cmd: []string{"true"}})
++	for name, err := range map[string]error{
++		"Start": startErr, "EnsureVolume": ensureErr, "Exec": execErr, "Stop": l.Stop(ctx, "any"), "Remove": l.Remove(ctx, "any"),
++	} {
++		if !errors.Is(err, engine.ErrUnreachable) {
++			t.Errorf("%s of an unreachable engine: %v, want ErrUnreachable", name, err)
++		}
++	}
++}
++
++func TestLocal_ExecRunsInTheContainer(t *testing.T) {
++	l := newLocal(t)
++	bin := t.TempDir()
++	if err := os.WriteFile(filepath.Join(bin, "hello-tool"), []byte("#!/bin/sh\necho tool on path\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	l.PathDirs(bin)
++	id := startContainer(t, l, "outpost-task-1", "outpost-task-1")
++	dir := l.VolumeDir("outpost-task-1")
++	if err := os.MkdirAll(filepath.Join(dir, "repo"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++
++	// The preparation a start runs as root succeeds on the host.
++	root := engine.ExecSpec{Cmd: []string{"sh", "-c", `[ "$(stat -c %u:%g /outpost)" = 1000:1000 ] || chown 1000:1000 /outpost`}, MergeStderr: true}
++	if code, out, _ := runExec(t, l, id, root, ""); code != 0 {
++		t.Fatalf("the root preparation exited %d: %s", code, out)
++	}
++
++	spec := engine.ExecSpec{
++		Cmd:     []string{"sh", "-c", `mkdir -p "$HOME"; echo note > /outpost/home/note; pwd; echo "$HOME"; hello-tool; read line; echo "read $line"; echo oops >&2; exit 4`},
++		Env:     map[string]string{"HOME": "/outpost/home", "PATH": "/usr/local/bin:/usr/bin:/bin"},
++		Workdir: "/outpost/repo",
++		User:    "1000:1000",
++	}
++	code, out, errOut := runExec(t, l, id, spec, "hello\n")
++	if code != 4 {
++		t.Fatalf("exit code %d, want 4 (output %q, %q)", code, out, errOut)
++	}
++	lines := strings.Split(strings.TrimSpace(out), "\n")
++	real, _ := filepath.EvalSymlinks(filepath.Join(dir, "repo"))
++	if len(lines) != 4 || (lines[0] != filepath.Join(dir, "repo") && lines[0] != real) || lines[1] != filepath.Join(dir, "home") ||
++		lines[2] != "tool on path" || lines[3] != "read hello" {
++		t.Fatalf("standard output %q, want the repository directory, the home, the tool on PathDirs and the line read", out)
++	}
++	if errOut != "oops\n" {
++		t.Fatalf("standard error %q, want oops", errOut)
++	}
++	if data, err := os.ReadFile(filepath.Join(dir, "home", "note")); err != nil || string(data) != "note\n" {
++		t.Fatalf("the exec did not write into the volume: %q, %v", data, err)
++	}
++
++	code, out, _ = runExec(t, l, id, engine.ExecSpec{Cmd: []string{"sh", "-c", "echo out; echo err >&2"}, MergeStderr: true}, "")
++	if code != 0 || out != "out\nerr\n" {
++		t.Fatalf("a merged exec: %d %q, want both streams on standard output", code, out)
++	}
++
++	execs := l.Execs()
++	if len(execs) != 3 {
++		t.Fatalf("%d execs recorded, want 3", len(execs))
++	}
++	got := execs[1]
++	if got.ContainerID != id || !slices.Equal(got.Cmd, spec.Cmd) || fmt.Sprint(got.Env) != fmt.Sprint(spec.Env) ||
++		got.Workdir != spec.Workdir || got.User != spec.User {
++		t.Fatalf("exec recorded as %+v, want the spec as given %+v", got, spec)
++	}
++
++	if _, err := l.Exec(context.Background(), "no-such-container", engine.ExecSpec{Cmd: []string{"true"}}); err == nil {
++		t.Fatal("an exec in a container that does not exist started")
++	}
++}
++
++func TestLocal_KillStopAndRemoveEndTheExecs(t *testing.T) {
++	l := newLocal(t)
++	ctx := context.Background()
++	id := startContainer(t, l, "outpost-task-1", "outpost-task-1")
++	other := startContainer(t, l, "outpost-task-2", "outpost-task-2")
++	dir := l.VolumeDir("outpost-task-1")
++
++	start := func(container string) engine.Proc {
++		t.Helper()
++		p, err := l.Exec(ctx, container, engine.ExecSpec{Cmd: []string{"sh", "-c", "sleep 30 & echo $! >> /outpost/children; sleep 30"}, MergeStderr: true})
++		if err != nil {
++			t.Fatal(err)
++		}
++		go func() { _, _ = io.Copy(io.Discard, p.Stdout()) }()
++		return p
++	}
++	killed := start(id)
++	stopped := start(id)
++	kept := start(other)
++	waitRunning(t, l, 3)
++
++	if err := killed.Kill(); err != nil {
++		t.Fatal(err)
++	}
++	if code, _ := killed.Wait(); code != 137 {
++		t.Fatalf("a killed exec exited %d, want 137", code)
++	}
++	waitRunning(t, l, 2)
++
++	if err := l.Stop(ctx, id); err != nil {
++		t.Fatal(err)
++	}
++	if code, _ := stopped.Wait(); code != 137 {
++		t.Fatalf("an exec of a stopped container exited %d, want 137", code)
++	}
++	waitRunning(t, l, 1)
++	if _, err := l.Exec(ctx, id, engine.ExecSpec{Cmd: []string{"true"}}); err == nil {
++		t.Fatal("an exec started in a stopped container")
++	}
++	assertGone(t, dir)
++
++	if err := l.Remove(ctx, other); err != nil {
++		t.Fatal(err)
++	}
++	if code, _ := kept.Wait(); code != 137 {
++		t.Fatalf("an exec of a removed container exited %d, want 137", code)
++	}
++	waitRunning(t, l, 0)
++	if err := l.Remove(ctx, other); err != nil {
++		t.Fatalf("removing a removed container: %v, want no error", err)
++	}
++	if err := l.Remove(ctx, id); err != nil {
++		t.Fatal(err)
++	}
++	for _, c := range l.Containers() {
++		if c.Running || !c.Removed {
++			t.Fatalf("container %+v, want it recorded stopped and removed", c)
++		}
++	}
++	if l.VolumeDir("outpost-task-2") == "" {
++		t.Fatal("removing a container removed its volume")
++	}
++	if _, err := l.Start(ctx, engine.ContainerSpec{Name: "outpost-task-2", Image: "img", Volumes: map[string]string{"outpost-task-2": "/outpost"}}); err != nil {
++		t.Fatalf("a container of a removed one's name: %v", err)
++	}
++}
++
++// waitRunning waits for l.Running() to be n.
++func waitRunning(t *testing.T, l *enginetest.Local, n int) {
++	t.Helper()
++	for range 200 {
++		if l.Running() == n {
++			return
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++	t.Fatalf("%d processes running, want %d", l.Running(), n)
++}
++
++// assertGone asserts that the background processes whose pids are listed
++// in dir/children have ended.
++func assertGone(t *testing.T, dir string) {
++	t.Helper()
++	data, err := os.ReadFile(filepath.Join(dir, "children"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, field := range strings.Fields(string(data)) {
++		pid, err := strconv.Atoi(field)
++		if err != nil {
++			t.Fatal(err)
++		}
++		gone := false
++		for range 100 {
++			if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
++				gone = true
++				break
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		if !gone {
++			_ = syscall.Kill(pid, syscall.SIGKILL)
++			t.Fatalf("the background process %d of an ended exec is still alive", pid)
++		}
++	}
++}
+diff --git a/internal/engine/podman.go b/internal/engine/podman.go
+index 2ec128f..4e1dcce 100644
+--- a/internal/engine/podman.go
++++ b/internal/engine/podman.go
+@@ -388,3 +388,16 @@ func demux(data []byte) string {
+ 		out.Write(payload)
+ 	}
+ }
++
++// Stubs until the engine API is implemented.
++func (p *Podman) EnsureVolume(context.Context, string) (bool, error) {
++	return false, errors.New("not implemented")
++}
++func (p *Podman) Start(context.Context, ContainerSpec) (string, error) {
++	return "", errors.New("not implemented")
++}
++func (p *Podman) Exec(context.Context, string, ExecSpec) (Proc, error) {
++	return nil, errors.New("not implemented")
++}
++func (p *Podman) Stop(context.Context, string) error   { return errors.New("not implemented") }
++func (p *Podman) Remove(context.Context, string) error { return errors.New("not implemented") }
+diff --git a/internal/engine/podman_test.go b/internal/engine/podman_test.go
+index 6cf9a33..e6ae9ed 100644
+--- a/internal/engine/podman_test.go
++++ b/internal/engine/podman_test.go
+@@ -1,6 +1,7 @@
+ package engine_test
+ 
+ import (
++	"bufio"
+ 	"context"
+ 	"encoding/binary"
+ 	"encoding/json"
+@@ -50,6 +51,25 @@ type fakeLibpod struct {
+ 	removed   []string
+ 	createErr int  // a status to answer containers/create with
+ 	createBad bool // answer containers/create with a body that is not JSON
++	startErr  int  // a status to answer containers/{id}/start with
++
++	execs    []*fakeExec // in the order created; exec i has the id "e<i+1>"
++	execRun  func(e *fakeExec, stdin io.Reader, write func(stream byte, data string)) int
++	missing  map[string]bool // containers that answer 404
++	runEnded chan string     // the id of each exec whose run ended
++}
++
++// fakeExec is one exec created in the fake engine.
++type fakeExec struct {
++	id        string
++	container string
++	body      map[string]any
++	pid       int
++	killed    chan struct{}
++
++	mu       sync.Mutex
++	running  bool
++	exitCode int
+ }
+ 
+ // frame is one write of a container: stream 1 is stdout, 2 is stderr.
+@@ -62,7 +82,8 @@ const libpodPrefix = "/v4.0.0/libpod"
+ 
+ func startFakeLibpod(t *testing.T) *fakeLibpod {
+ 	t.Helper()
+-	f := &fakeLibpod{images: map[string]bool{}, volumes: map[string]bool{}, killed: map[string]chan struct{}{}}
++	f := &fakeLibpod{images: map[string]bool{}, volumes: map[string]bool{}, killed: map[string]chan struct{}{},
++		missing: map[string]bool{}, runEnded: make(chan string, 16)}
+ 	ln, url := listenEngineSocket(t)
+ 	f.url = url
+ 	mux := http.NewServeMux()
+@@ -75,8 +96,20 @@ func startFakeLibpod(t *testing.T) *fakeLibpod {
+ 	mux.HandleFunc("DELETE "+libpodPrefix+"/volumes/{name}", f.removeVolume)
+ 	mux.HandleFunc("POST "+libpodPrefix+"/containers/create", f.createContainer)
+ 	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/start", func(w http.ResponseWriter, r *http.Request) {
++		f.mu.Lock()
++		status := f.startErr
++		f.mu.Unlock()
++		if status != 0 {
++			libpodError(w, status, "crun: cannot start the container")
++			return
++		}
+ 		w.WriteHeader(http.StatusNoContent)
+ 	})
++	mux.HandleFunc("GET "+libpodPrefix+"/volumes/{name}/exists", f.volumeExists)
++	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/stop", f.stop)
++	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/exec", f.createExec)
++	mux.HandleFunc("POST "+libpodPrefix+"/exec/{id}/start", f.startExec)
++	mux.HandleFunc("GET "+libpodPrefix+"/exec/{id}/json", f.inspectExec)
+ 	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/wait", f.wait)
+ 	mux.HandleFunc("GET "+libpodPrefix+"/containers/{id}/logs", f.logs)
+ 	mux.HandleFunc("POST "+libpodPrefix+"/containers/{id}/kill", f.kill)
+@@ -275,12 +308,162 @@ func (f *fakeLibpod) kill(w http.ResponseWriter, r *http.Request) {
+ 
+ func (f *fakeLibpod) remove(w http.ResponseWriter, r *http.Request) {
+ 	f.mu.Lock()
+-	f.removed = append(f.removed, r.PathValue("id"))
++	missing := f.missing[r.PathValue("id")]
++	if !missing {
++		f.removed = append(f.removed, r.PathValue("id"))
++	}
+ 	f.mu.Unlock()
++	if missing {
++		libpodError(w, http.StatusNotFound, "no container with name or ID \""+r.PathValue("id")+"\" found: no such container")
++		return
++	}
+ 	w.Header().Set("Content-Type", "application/json")
+ 	_, _ = io.WriteString(w, `[{"Id":"`+r.PathValue("id")+`","Err":null}]`)
+ }
+ 
++func (f *fakeLibpod) volumeExists(w http.ResponseWriter, r *http.Request) {
++	f.mu.Lock()
++	exists := f.volumes[r.PathValue("name")]
++	f.mu.Unlock()
++	if !exists {
++		libpodError(w, http.StatusNotFound, "no such volume")
++		return
++	}
++	w.WriteHeader(http.StatusNoContent)
++}
++
++func (f *fakeLibpod) stop(w http.ResponseWriter, r *http.Request) {
++	f.mu.Lock()
++	missing := f.missing[r.PathValue("id")]
++	f.mu.Unlock()
++	if missing {
++		libpodError(w, http.StatusNotFound, "no such container")
++		return
++	}
++	w.WriteHeader(http.StatusNoContent)
++}
++
++func (f *fakeLibpod) createExec(w http.ResponseWriter, r *http.Request) {
++	var body map[string]any
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++		libpodError(w, http.StatusBadRequest, err.Error())
++		return
++	}
++	f.mu.Lock()
++	e := &fakeExec{id: "e" + strconv.Itoa(len(f.execs)+1), container: r.PathValue("id"), body: body,
++		pid: 4241 + len(f.execs) + 1, killed: make(chan struct{})}
++	f.execs = append(f.execs, e)
++	f.mu.Unlock()
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(http.StatusCreated)
++	_ = json.NewEncoder(w).Encode(map[string]any{"Id": e.id})
++}
++
++// exec returns the exec of the id, or nil.
++func (f *fakeLibpod) exec(id string) *fakeExec {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	for _, e := range f.execs {
++		if e.id == id {
++			return e
++		}
++	}
++	return nil
++}
++
++// startExec answers an exec start as libpod does when asked to upgrade: it
++// takes the connection over, reads the exec's standard input from it and
++// writes its output in multiplexed frames. A root exec of "kill -KILL
++// -<pid>" kills the exec of that pid.
++func (f *fakeLibpod) startExec(w http.ResponseWriter, r *http.Request) {
++	e := f.exec(r.PathValue("id"))
++	if e == nil {
++		libpodError(w, http.StatusNotFound, "no such exec session")
++		return
++	}
++	if r.Header.Get("Upgrade") != "tcp" || !strings.EqualFold(r.Header.Get("Connection"), "Upgrade") {
++		libpodError(w, http.StatusBadRequest, "the fake engine answers only upgraded exec starts")
++		return
++	}
++	conn, buf, err := w.(http.Hijacker).Hijack()
++	if err != nil {
++		return
++	}
++	defer conn.Close()
++	_, _ = io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
++	e.mu.Lock()
++	e.running = true
++	e.mu.Unlock()
++	var wmu sync.Mutex
++	write := func(stream byte, data string) {
++		wmu.Lock()
++		defer wmu.Unlock()
++		header := make([]byte, 8)
++		header[0] = stream
++		binary.BigEndian.PutUint32(header[4:], uint32(len(data)))
++		_, _ = conn.Write(append(header, data...))
++	}
++	var code int
++	cmd, _ := e.body["Cmd"].([]any)
++	if script := fmt.Sprint(cmd); strings.Contains(script, "kill -KILL -") {
++		for _, other := range f.snapshotExecs() {
++			if strings.Contains(script, "kill -KILL -"+strconv.Itoa(other.pid)+"]") {
++				close(other.killed)
++			}
++		}
++	} else {
++		f.mu.Lock()
++		run := f.execRun
++		f.mu.Unlock()
++		if run == nil {
++			run = echoExec
++		}
++		code = run(e, buf.Reader, write)
++	}
++	e.mu.Lock()
++	e.running, e.exitCode = false, code
++	e.mu.Unlock()
++	f.runEnded <- e.id
++}
++
++func (f *fakeLibpod) snapshotExecs() []*fakeExec {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	return slices.Clone(f.execs)
++}
++
++// echoExec writes each line of its standard input back on standard
++// output, then "bye" on standard error, and exits 5.
++func echoExec(_ *fakeExec, stdin io.Reader, write func(byte, string)) int {
++	data, _ := io.ReadAll(stdin)
++	write(1, string(data))
++	write(2, "bye\n")
++	return 5
++}
++
++// hangExec runs until it is killed, and exits 137.
++func hangExec(e *fakeExec, _ io.Reader, write func(byte, string)) int {
++	write(1, "started\n")
++	<-e.killed
++	return 137
++}
++
++func (f *fakeLibpod) inspectExec(w http.ResponseWriter, r *http.Request) {
++	e := f.exec(r.PathValue("id"))
++	if e == nil {
++		libpodError(w, http.StatusNotFound, "no such exec session")
++		return
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	pid := e.pid
++	if !e.running {
++		pid = 0
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(map[string]any{"ID": e.id, "Running": e.running, "ExitCode": e.exitCode, "Pid": pid})
++}
++
+ // calls returns "<METHOD> <path without the API prefix>" of every request.
+ func (f *fakeLibpod) calls() []string {
+ 	f.mu.Lock()
+@@ -548,3 +731,215 @@ func TestPodman_CancelledRunIsNotUnreachable(t *testing.T) {
+ 		t.Fatalf("Run with a cancelled context = %v, want context.Canceled and not unreachable", err)
+ 	}
+ }
++
++func TestPodman_StartCreatesAnIsolatedContainer(t *testing.T) {
++	f := startFakeLibpod(t)
++	p := engine.NewPodman(f.url)
++	id, err := p.Start(context.Background(), engine.ContainerSpec{
++		Name:     "outpost-task-7",
++		Image:    "registry.test/outpost/ws:1",
++		Volumes:  map[string]string{"outpost-task-7": "/outpost"},
++		CPUs:     2,
++		MemoryMB: 4096,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if id != "c1" {
++		t.Fatalf("Start answered the id %q, want the engine's c1", id)
++	}
++	want := []string{
++		"GET /images/registry.test/outpost/ws:1/exists",
++		"POST /images/pull",
++		"POST /containers/create",
++		"POST /containers/c1/start",
++	}
++	if got := f.calls(); !slices.Equal(got, want) {
++		t.Fatalf("requests\n%v\nwant\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
++	}
++	spec := f.created[0]
++	got, _ := json.Marshal(spec)
++	var body map[string]any
++	_ = json.Unmarshal(got, &body)
++	delete(body, "labels")
++	got, _ = json.Marshal(body)
++	wantSpec := `{"command":["sleep","infinity"],"image":"registry.test/outpost/ws:1","name":"outpost-task-7","privileged":false,` +
++		`"resource_limits":{"cpu":{"period":100000,"quota":200000},"memory":{"limit":4294967296}},` +
++		`"userns":{"nsmode":"auto"},"volumes":[{"Dest":"/outpost","Name":"outpost-task-7","Options":["idmap"]}]}`
++	if string(got) != wantSpec {
++		t.Fatalf("container spec\n%s\nwant\n%s", got, wantSpec)
++	}
++
++	t.Run("a failed pull", func(t *testing.T) {
++		f := startFakeLibpod(t)
++		f.pullError = "initializing source docker://registry.test/nope:1: manifest unknown"
++		_, err := engine.NewPodman(f.url).Start(context.Background(), engine.ContainerSpec{Name: "outpost-task-1", Image: "registry.test/nope:1"})
++		if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
++			t.Fatalf("Start of an image that cannot be pulled: %v, want the pull's message", err)
++		}
++		if slices.Contains(f.calls(), "POST /containers/create") {
++			t.Fatal("a container was created after the pull failed")
++		}
++	})
++	t.Run("a refused start", func(t *testing.T) {
++		f := startFakeLibpod(t)
++		f.images["img"] = true
++		f.startErr = http.StatusInternalServerError
++		_, err := engine.NewPodman(f.url).Start(context.Background(), engine.ContainerSpec{Name: "outpost-task-1", Image: "img"})
++		if err == nil || !strings.Contains(err.Error(), "crun: cannot start the container") {
++			t.Fatalf("Start the engine refused: %v, want its message", err)
++		}
++		if !slices.Contains(f.removed, "c1") {
++			t.Fatalf("the container that did not start was not removed: %v", f.calls())
++		}
++	})
++}
++
++func TestPodman_EnsureVolumeKeepsAnExistingOne(t *testing.T) {
++	f := startFakeLibpod(t)
++	p := engine.NewPodman(f.url)
++	ctx := context.Background()
++	created, err := p.EnsureVolume(ctx, "outpost-task-1")
++	if err != nil || !created {
++		t.Fatalf("EnsureVolume of a new volume: %v, %v", created, err)
++	}
++	created, err = p.EnsureVolume(ctx, "outpost-task-1")
++	if err != nil || created {
++		t.Fatalf("EnsureVolume of an existing volume: %v, %v, want it kept", created, err)
++	}
++	want := []string{"GET /volumes/outpost-task-1/exists", "POST /volumes/create", "GET /volumes/outpost-task-1/exists"}
++	if got := f.calls(); !slices.Equal(got, want) {
++		t.Fatalf("requests %v, want %v", got, want)
++	}
++}
++
++func TestPodman_ExecStreamsAndWaits(t *testing.T) {
++	f := startFakeLibpod(t)
++	p := engine.NewPodman(f.url)
++	ctx := context.Background()
++	proc, err := p.Exec(ctx, "c1", engine.ExecSpec{
++		Cmd:     []string{"sh", "-c", "cat; echo bye >&2; exit 5"},
++		Env:     map[string]string{"HOME": "/outpost/home", "A": "1"},
++		Workdir: "/outpost/repo",
++		User:    "1000:1000",
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := io.WriteString(proc.Stdin(), "hello\n"); err != nil {
++		t.Fatal(err)
++	}
++	if err := proc.Stdin().Close(); err != nil {
++		t.Fatal(err)
++	}
++	var stderr []byte
++	done := make(chan struct{})
++	go func() { defer close(done); stderr, _ = io.ReadAll(proc.Stderr()) }()
++	stdout, _ := io.ReadAll(proc.Stdout())
++	<-done
++	if string(stdout) != "hello\n" || string(stderr) != "bye\n" {
++		t.Fatalf("standard output %q and error %q, want hello and bye", stdout, stderr)
++	}
++	code, err := proc.Wait()
++	if err != nil || code != 5 {
++		t.Fatalf("Wait: %d, %v, want the exec's exit code 5", code, err)
++	}
++
++	create, _ := f.request("POST", "/containers/c1/exec")
++	var body map[string]any
++	_ = json.Unmarshal(create.Body, &body)
++	got, _ := json.Marshal(body)
++	wantBody := `{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["setsid","sh","-c","cat; echo bye \u003e\u00262; exit 5"],` +
++		`"Env":["A=1","HOME=/outpost/home"],"Tty":false,"User":"1000:1000","WorkingDir":"/outpost/repo"}`
++	if string(got) != wantBody {
++		t.Fatalf("exec create body\n%s\nwant\n%s", got, wantBody)
++	}
++	start, _ := f.request("POST", "/exec/e1/start")
++	if err := json.Unmarshal(start.Body, &body); err != nil || body["Detach"] != false || body["Tty"] != false {
++		t.Fatalf("exec start body %s, want attached without a terminal", start.Body)
++	}
++
++	merged, err := p.Exec(ctx, "c1", engine.ExecSpec{Cmd: []string{"sh", "-c", "echo hi"}, MergeStderr: true})
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = merged.Stdin().Close()
++	if merged.Stderr() != nil {
++		t.Fatal("a merged exec has a standard error of its own")
++	}
++	if out, _ := io.ReadAll(merged.Stdout()); string(out) != "bye\n" {
++		t.Fatalf("a merged exec's output %q, want standard error on it", out)
++	}
++	if code, _ := merged.Wait(); code != 5 {
++		t.Fatalf("a merged exec's exit code %d", code)
++	}
++}
++
++func TestPodman_ExecKillEndsTheProcessGroup(t *testing.T) {
++	f := startFakeLibpod(t)
++	f.execRun = hangExec
++	p := engine.NewPodman(f.url)
++	proc, err := p.Exec(context.Background(), "c1", engine.ExecSpec{Cmd: []string{"claude", "-p"}, User: "1000:1000"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() { _, _ = io.Copy(io.Discard, proc.Stderr()) }()
++	out := bufio.NewReader(proc.Stdout())
++	if line, err := out.ReadString('\n'); err != nil || line != "started\n" {
++		t.Fatalf("the exec's first output %q, %v", line, err)
++	}
++	if err := proc.Kill(); err != nil {
++		t.Fatal(err)
++	}
++	_, _ = io.Copy(io.Discard, out)
++	if code, err := proc.Wait(); err != nil || code != 137 {
++		t.Fatalf("Wait after Kill: %d, %v, want 137", code, err)
++	}
++	if !slices.Contains(f.calls(), "GET /exec/e1/json") {
++		t.Fatalf("Kill did not read the exec's pid: %v", f.calls())
++	}
++	execs := f.snapshotExecs()
++	if len(execs) != 2 {
++		t.Fatalf("%d execs, want the agent's and the kill", len(execs))
++	}
++	kill, _ := json.Marshal(map[string]any{"Cmd": execs[1].body["Cmd"], "User": execs[1].body["User"]})
++	if want := `{"Cmd":["sh","-c","kill -KILL -4242"],"User":"root"}`; string(kill) != want {
++		t.Fatalf("the kill exec %s, want %s", kill, want)
++	}
++}
++
++func TestPodman_StopAndRemove(t *testing.T) {
++	f := startFakeLibpod(t)
++	f.missing["gone"] = true
++	p := engine.NewPodman(f.url)
++	ctx := context.Background()
++	if err := p.Stop(ctx, "c1"); err != nil {
++		t.Fatal(err)
++	}
++	if err := p.Remove(ctx, "c1"); err != nil {
++		t.Fatal(err)
++	}
++	if err := p.Remove(ctx, "gone"); err != nil {
++		t.Fatalf("removing a container that does not exist: %v, want no error", err)
++	}
++	if err := p.Stop(ctx, "gone"); err == nil || !strings.Contains(err.Error(), "no such container") {
++		t.Fatalf("stopping a container that does not exist: %v", err)
++	}
++	want := []string{"POST /containers/c1/stop", "DELETE /containers/c1", "DELETE /containers/gone", "POST /containers/gone/stop"}
++	if got := f.calls(); !slices.Equal(got, want) {
++		t.Fatalf("requests %v, want %v", got, want)
++	}
++	del, _ := f.request("DELETE", "/containers/c1")
++	if !strings.Contains(del.Query, "force=true") {
++		t.Fatalf("the container was removed without force: %q", del.Query)
++	}
++	nobody := engine.NewPodman("unix://" + filepath.Join(shortTempDir(t), "nobody.sock"))
++	_, startErr := nobody.Start(ctx, engine.ContainerSpec{Name: "n", Image: "img"})
++	_, execErr := nobody.Exec(ctx, "c1", engine.ExecSpec{Cmd: []string{"true"}})
++	_, ensureErr := nobody.EnsureVolume(ctx, "v")
++	for name, err := range map[string]error{"Start": startErr, "Exec": execErr, "EnsureVolume": ensureErr, "Stop": nobody.Stop(ctx, "c1"), "Remove": nobody.Remove(ctx, "c1")} {
++		if !errors.Is(err, engine.ErrUnreachable) {
++			t.Errorf("%s of an engine nobody serves: %v, want ErrUnreachable", name, err)
++		}
++	}
++}

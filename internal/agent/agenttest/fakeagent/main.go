@@ -1,0 +1,485 @@
+// Command fakeagent is the fake coding agent of package agenttest: called
+// as claude it speaks Claude Code's stream-json, called as codex Codex's
+// exec --json. Package agenttest documents what it answers.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+)
+
+func main() {
+	switch name := filepath.Base(os.Args[0]); name {
+	case "claude":
+		os.Exit(claude(os.Args[1:]))
+	case "codex":
+		os.Exit(codex(os.Args[1:]))
+	default:
+		fmt.Fprintf(os.Stderr, "fakeagent: called as %s, want claude or codex\n", name)
+		os.Exit(2)
+	}
+}
+
+// usage reports a command line the real CLI would refuse.
+func usage(format string, args ...any) int {
+	fmt.Fprintf(os.Stderr, "fakeagent: "+format+"\n", args...)
+	return 2
+}
+
+// home is the agent's home directory, created when missing.
+func home() string {
+	h := os.Getenv("HOME")
+	if h == "" {
+		h = "."
+	}
+	_ = os.MkdirAll(h, 0o755)
+	return h
+}
+
+// sessionMark is the file that says a session or thread exists.
+func sessionMark(id string) string {
+	return filepath.Join(home(), ".fakeagent-sessions", id)
+}
+
+func markSession(id string) {
+	_ = os.MkdirAll(filepath.Dir(sessionMark(id)), 0o755)
+	_ = os.WriteFile(sessionMark(id), nil, 0o644)
+}
+
+func sessionExists(id string) bool {
+	_, err := os.Stat(sessionMark(id))
+	return err == nil
+}
+
+// recorder appends to the record in $HOME/fakeagent.json, under a lock
+// shared by every process of the fake agent, rewriting it atomically.
+type recorder struct {
+	index int
+}
+
+func (r *recorder) update(fn func(rec *agenttest.Record)) {
+	h := home()
+	lock, err := os.OpenFile(filepath.Join(h, ".fakeagent.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err == nil {
+		defer lock.Close()
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+	}
+	rec, err := agenttest.ReadRecord(h)
+	if err != nil {
+		rec = agenttest.Record{}
+	}
+	fn(&rec)
+	data, _ := json.MarshalIndent(rec, "", "  ")
+	tmp := filepath.Join(h, ".fakeagent.json.tmp")
+	if os.WriteFile(tmp, data, 0o644) == nil {
+		_ = os.Rename(tmp, filepath.Join(h, agenttest.RecordFile))
+	}
+}
+
+func newRecorder(agent string, args []string) *recorder {
+	env := map[string]string{}
+	for _, kv := range os.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	cwd, _ := os.Getwd()
+	r := &recorder{}
+	r.update(func(rec *agenttest.Record) {
+		r.index = len(rec.Runs)
+		rec.Runs = append(rec.Runs, agenttest.RecordedRun{
+			Agent: agent, Args: args, Env: env, UID: os.Getuid(), GID: os.Getgid(), Cwd: cwd, StartedAt: time.Now().UTC(),
+		})
+	})
+	return r
+}
+
+func (r *recorder) message(text string, resultWritten bool) {
+	r.update(func(rec *agenttest.Record) {
+		if r.index < len(rec.Runs) {
+			run := &rec.Runs[r.index]
+			run.Messages = append(run.Messages, agenttest.Message{Text: text, At: time.Now().UTC(), ResultWritten: resultWritten})
+		}
+	})
+}
+
+// output writes JSON lines to standard output, one writer at a time.
+type output struct {
+	mu sync.Mutex
+}
+
+func (o *output) line(v any) {
+	data, _ := json.Marshal(v)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = os.Stdout.Write(append(data, '\n'))
+}
+
+// directive is a message's instruction to the fake agent.
+type directive struct {
+	verb string // sleep, tool, say, fail, exit or "" for an echo
+	arg  string
+	n    float64
+}
+
+func parse(text string) directive {
+	verb, arg, _ := strings.Cut(strings.TrimSpace(text), " ")
+	switch verb {
+	case "sleep", "say", "exit":
+		if n, err := strconv.ParseFloat(arg, 64); err == nil && n >= 0 {
+			return directive{verb: verb, arg: arg, n: n}
+		}
+	case "tool":
+		if arg != "" {
+			return directive{verb: verb, arg: arg}
+		}
+	case "fail":
+		return directive{verb: verb}
+	}
+	return directive{}
+}
+
+// exitNow writes two lines to standard error and exits with code.
+func exitNow(code int) {
+	fmt.Fprintf(os.Stderr, "fakeagent: told to exit\nfakeagent: exiting with %d\n", code)
+	os.Exit(code)
+}
+
+// runTool runs a command with sh -c and returns its combined output and
+// exit code.
+func runTool(command string) (string, int) {
+	out, err := exec.Command("sh", "-c", command).CombinedOutput()
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		return string(out), ee.ExitCode()
+	case err != nil:
+		return err.Error(), 127
+	}
+	return string(out), 0
+}
+
+// claudeAgent is the fake Claude Code of one session.
+type claudeAgent struct {
+	out     output
+	session string
+	model   string
+	rec     *recorder
+	tools   int
+
+	mu      sync.Mutex
+	inTurn  bool
+	steered []string
+}
+
+func claude(args []string) int {
+	var print, verbose bool
+	values := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "-p", "--print":
+			print = true
+		case "--verbose":
+			verbose = true
+		case "--input-format", "--output-format", "--permission-mode", "--model", "--session-id", "--resume":
+			if i+1 >= len(args) {
+				return usage("%s needs a value", a)
+			}
+			values[a] = args[i+1]
+			i++
+		default:
+			return usage("unknown argument %q", a)
+		}
+	}
+	switch {
+	case !print || !verbose:
+		return usage("stream-json output needs -p and --verbose")
+	case values["--input-format"] != "stream-json" || values["--output-format"] != "stream-json":
+		return usage("want --input-format stream-json and --output-format stream-json")
+	case values["--model"] == "":
+		return usage("no --model")
+	case (values["--session-id"] == "") == (values["--resume"] == ""):
+		return usage("want one of --session-id and --resume")
+	}
+	session := values["--session-id"]
+	if session != "" {
+		if sessionExists(session) {
+			fmt.Fprintf(os.Stderr, "Error: Session ID %s is already in use.\n", session)
+			return 1
+		}
+		markSession(session)
+	} else {
+		session = values["--resume"]
+		if !sessionExists(session) {
+			fmt.Fprintf(os.Stderr, "No conversation found with session ID: %s\n", session)
+			return 1
+		}
+	}
+	a := &claudeAgent{session: session, model: values["--model"], rec: newRecorder("claude", args)}
+	cwd, _ := os.Getwd()
+	a.out.line(map[string]any{
+		"type": "system", "subtype": "init", "cwd": cwd, "session_id": session, "tools": []string{"Bash"},
+		"model": a.model, "permissionMode": values["--permission-mode"], "claude_code_version": "fake",
+	})
+
+	turns := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for text := range turns {
+			a.turn(text)
+		}
+	}()
+	in := bufio.NewReaderSize(os.Stdin, 1<<20)
+	for {
+		raw, err := in.ReadBytes('\n')
+		if line := strings.TrimRight(string(raw), "\r\n"); line != "" {
+			a.take(line, turns)
+		}
+		if err != nil {
+			break
+		}
+	}
+	close(turns)
+	<-done
+	return 0
+}
+
+// take handles one line of standard input: a message starts a turn when
+// none runs, else joins the running one.
+func (a *claudeAgent) take(line string, turns chan<- string) {
+	text, ok := userText(line)
+	if !ok {
+		a.out.line(map[string]any{
+			"type": "result", "subtype": "error_during_execution", "is_error": true, "duration_ms": 0,
+			"result": "fakeagent: not a stream-json user line: " + line, "session_id": a.session,
+		})
+		return
+	}
+	a.mu.Lock()
+	idle := !a.inTurn
+	if idle {
+		a.inTurn = true
+	} else {
+		a.steered = append(a.steered, text)
+	}
+	a.mu.Unlock()
+	a.rec.message(text, idle)
+	if idle {
+		turns <- text
+	}
+}
+
+// userText returns the text of the driver's user line, which must be
+// exactly {"type":"user","message":{"role":"user","content":[{"type":"text","text":<text>}]}}.
+func userText(line string) (string, bool) {
+	var v map[string]any
+	if json.Unmarshal([]byte(line), &v) != nil || len(v) != 2 || v["type"] != "user" {
+		return "", false
+	}
+	msg, ok := v["message"].(map[string]any)
+	if !ok || len(msg) != 2 || msg["role"] != "user" {
+		return "", false
+	}
+	content, ok := msg["content"].([]any)
+	if !ok || len(content) != 1 {
+		return "", false
+	}
+	block, ok := content[0].(map[string]any)
+	if !ok || len(block) != 2 || block["type"] != "text" {
+		return "", false
+	}
+	text, ok := block["text"].(string)
+	return text, ok
+}
+
+func (a *claudeAgent) say(text string) {
+	a.out.line(map[string]any{
+		"type": "assistant", "session_id": a.session, "parent_tool_use_id": nil,
+		"message": map[string]any{"type": "message", "role": "assistant", "model": a.model,
+			"content": []any{map[string]any{"type": "text", "text": text}}},
+	})
+}
+
+func (a *claudeAgent) turn(text string) {
+	start := time.Now()
+	d := parse(text)
+	answer := "echo: " + text
+	isError := false
+	switch d.verb {
+	case "sleep":
+		time.Sleep(time.Duration(d.n * float64(time.Second)))
+	case "exit":
+		exitNow(int(d.n))
+	case "fail":
+		isError = true
+	case "tool":
+		a.tools++
+		id := fmt.Sprintf("toolu_fake_%d", a.tools)
+		a.out.line(map[string]any{
+			"type": "assistant", "session_id": a.session, "parent_tool_use_id": nil,
+			"message": map[string]any{"type": "message", "role": "assistant", "model": a.model,
+				"content": []any{map[string]any{"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": d.arg}}}},
+		})
+		out, code := runTool(d.arg)
+		a.out.line(map[string]any{
+			"type": "user", "session_id": a.session, "parent_tool_use_id": nil,
+			"message": map[string]any{"role": "user", "content": []any{map[string]any{
+				"tool_use_id": id, "type": "tool_result", "content": out, "is_error": code != 0}}},
+		})
+	case "say":
+		for i := 1; i <= int(d.n); i++ {
+			a.say(fmt.Sprintf("say %d", i))
+		}
+		answer = ""
+	}
+	if answer != "" {
+		a.say(answer)
+	}
+	// The messages steered into the turn are answered before its result,
+	// and none comes between them and the result.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.steered {
+		a.say("echo: " + s)
+	}
+	a.steered = nil
+	subtype := "success"
+	if isError {
+		subtype = "error_during_execution"
+	}
+	a.out.line(map[string]any{
+		"type": "result", "subtype": subtype, "is_error": isError, "duration_ms": time.Since(start).Milliseconds(),
+		"num_turns": 1, "result": answer, "session_id": a.session,
+	})
+	a.inTurn = false
+}
+
+func codex(args []string) int {
+	if len(args) == 0 || args[0] != "exec" {
+		return usage("want codex exec")
+	}
+	rest := args[1:]
+	thread := ""
+	resume := len(rest) > 0 && rest[0] == "resume"
+	if resume {
+		rest = rest[1:]
+	}
+	var jsonOut, bypass bool
+	var model string
+	var positional []string
+	for i := 0; i < len(rest); i++ {
+		switch a := rest[i]; a {
+		case "--json":
+			jsonOut = true
+		case "--dangerously-bypass-approvals-and-sandbox":
+			bypass = true
+		case "--skip-git-repo-check":
+		case "--model", "-m":
+			if i+1 >= len(rest) {
+				return usage("%s needs a value", a)
+			}
+			model = rest[i+1]
+			i++
+		case "--":
+			positional = append(positional, rest[i+1:]...)
+			i = len(rest)
+		default:
+			if strings.HasPrefix(a, "-") {
+				return usage("unknown argument %q", a)
+			}
+			positional = append(positional, a)
+		}
+	}
+	if resume {
+		if len(positional) == 0 {
+			return usage("exec resume needs a session id")
+		}
+		thread, positional = positional[0], positional[1:]
+	}
+	switch {
+	case !jsonOut || !bypass:
+		return usage("want --json and --dangerously-bypass-approvals-and-sandbox")
+	case model == "":
+		return usage("no --model")
+	case len(positional) != 1:
+		return usage("want one prompt, got %q", positional)
+	}
+	prompt := positional[0]
+	fmt.Fprintln(os.Stderr, "Reading additional input from stdin. Close stdin to start the turn.")
+	if piped, _ := io.ReadAll(os.Stdin); len(strings.TrimSpace(string(piped))) > 0 {
+		prompt += "\n<stdin>\n" + string(piped) + "\n</stdin>"
+	}
+	if resume {
+		if !sessionExists(thread) {
+			fmt.Fprintf(os.Stderr, "Error: no rollout found for thread id %s\n", thread)
+			return 1
+		}
+	} else {
+		thread = uuid.NewString()
+		markSession(thread)
+	}
+	rec := newRecorder("codex", args)
+	rec.message(prompt, true)
+
+	var out output
+	items := 0
+	item := func(kind string, fields map[string]any) map[string]any {
+		fields["id"] = fmt.Sprintf("item_%d", items)
+		fields["type"] = kind
+		return fields
+	}
+	message := func(text string) {
+		out.line(map[string]any{"type": "item.completed", "item": item("agent_message", map[string]any{"text": text})})
+		items++
+	}
+	out.line(map[string]any{"type": "thread.started", "thread_id": thread})
+	out.line(map[string]any{"type": "turn.started"})
+	d := parse(prompt)
+	answer := "echo: " + prompt
+	switch d.verb {
+	case "sleep":
+		time.Sleep(time.Duration(d.n * float64(time.Second)))
+	case "exit":
+		exitNow(int(d.n))
+	case "fail":
+		out.line(map[string]any{"type": "turn.failed", "error": map[string]any{"message": "fakeagent: the turn failed"}})
+		return 1
+	case "tool":
+		out.line(map[string]any{"type": "item.started", "item": item("command_execution", map[string]any{
+			"command": d.arg, "aggregated_output": "", "exit_code": nil, "status": "in_progress"})})
+		output, code := runTool(d.arg)
+		status := "completed"
+		if code != 0 {
+			status = "failed"
+		}
+		out.line(map[string]any{"type": "item.completed", "item": item("command_execution", map[string]any{
+			"command": d.arg, "aggregated_output": output, "exit_code": code, "status": status})})
+		items++
+	case "say":
+		for i := 1; i <= int(d.n); i++ {
+			message(fmt.Sprintf("say %d", i))
+		}
+		answer = ""
+	}
+	if answer != "" {
+		message(answer)
+	}
+	out.line(map[string]any{"type": "turn.completed", "usage": map[string]any{"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}})
+	return 0
+}

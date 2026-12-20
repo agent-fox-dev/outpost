@@ -1,6 +1,6 @@
 // Package enginetest holds Local, an engine.Engine for tests that runs each
-// container's command on the host, in temporary directories that stand in
-// for the volumes.
+// container's command, and each exec in a started container, on the host,
+// in temporary directories that stand in for the volumes.
 package enginetest
 
 import (
@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -29,6 +30,13 @@ import (
 // directory. It records every Run for assertions, kills a run's process
 // group at its Timeout, can be told that an image lacks git, and can be set
 // unreachable. It is safe for concurrent use.
+//
+// A container Start creates is a record with no process of its own; each
+// Exec in it is a host process group, with its paths rewritten as for Run.
+// An exec runs as the test's user: ExecSpec.User is recorded, not applied,
+// and a sh -c script finds chown a no-op, so that the root preparation of
+// a task's volume succeeds on the host. Its PATH is the PathDirs, then the
+// spec's PATH, then the host's, so that the host's tools are found.
 type Local struct {
 	mu          sync.Mutex
 	unreachable bool
@@ -36,6 +44,47 @@ type Local struct {
 	volumes     map[string]string // name → directory
 	runs        []Run
 	running     int
+
+	pathDirs   []string
+	failPull   string
+	failStart  string
+	containers []*container
+	execs      []ExecRecord
+	nextID     int
+}
+
+// ContainerRecord is one container Start created, as given, and its
+// state.
+type ContainerRecord struct {
+	ID       string
+	Name     string
+	Image    string
+	Volumes  map[string]string
+	CPUs     float64
+	MemoryMB int
+	// Running is true until the container is stopped or removed.
+	Running bool
+	// Removed is true once the container was removed.
+	Removed bool
+}
+
+// ExecRecord is one exec, its spec as given, before any path was
+// rewritten.
+type ExecRecord struct {
+	ContainerID string
+	Cmd         []string
+	Env         map[string]string
+	Workdir     string
+	User        string
+}
+
+// container is a started container: its record, the directories its mount
+// paths stand for, a scratch directory and its live execs.
+type container struct {
+	rec     ContainerRecord
+	mounts  map[string]string
+	scratch string
+	procs   map[*localProc]bool
 }
 
 // Run is one recorded run: the spec as given, before any path was
@@ -320,4 +369,386 @@ func rewriter(mounts map[string]string) func(string) string {
 	}
 	r := strings.NewReplacer(pairs...)
 	return r.Replace
+}
+
+// PathDirs adds directories to the front of every later exec's PATH, in
+// the order given, after those added before.
+func (l *Local) PathDirs(dirs ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pathDirs = append(l.pathDirs, dirs...)
+}
+
+// FailPull makes every later Start fail with msg, as an image that cannot
+// be pulled, until Clear.
+func (l *Local) FailPull(msg string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failPull = msg
+}
+
+// FailStart makes every later Start fail with msg, as a container the
+// engine cannot start, until Clear.
+func (l *Local) FailStart(msg string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failStart = msg
+}
+
+// Clear undoes FailPull and FailStart.
+func (l *Local) Clear() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failPull, l.failStart = "", ""
+}
+
+// Containers returns a copy of every container started so far, in order,
+// with its state.
+func (l *Local) Containers() []ContainerRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]ContainerRecord, len(l.containers))
+	for i, c := range l.containers {
+		r := c.rec
+		r.Volumes = maps.Clone(r.Volumes)
+		out[i] = r
+	}
+	return out
+}
+
+// Execs returns a copy of every exec so far, in order.
+func (l *Local) Execs() []ExecRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]ExecRecord, len(l.execs))
+	for i, e := range l.execs {
+		e.Cmd = slices.Clone(e.Cmd)
+		e.Env = maps.Clone(e.Env)
+		out[i] = e
+	}
+	return out
+}
+
+// EnsureVolume creates the named volume unless it exists, which it keeps.
+func (l *Local) EnsureVolume(ctx context.Context, name string) (bool, error) {
+	if err := l.check(); err != nil {
+		return false, err
+	}
+	l.mu.Lock()
+	_, ok := l.volumes[name]
+	l.mu.Unlock()
+	if ok {
+		return false, nil
+	}
+	if err := l.CreateVolume(ctx, name); err != nil {
+		if l.VolumeDir(name) != "" {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// Start records a running container of spec: its volumes must exist and
+// its name must not be another running or stopped container's. It fails
+// with the message FailPull or FailStart set.
+func (l *Local) Start(_ context.Context, spec engine.ContainerSpec) (string, error) {
+	if err := l.check(); err != nil {
+		return "", err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failPull != "" {
+		return "", errors.New(l.failPull)
+	}
+	if l.failStart != "" {
+		return "", errors.New(l.failStart)
+	}
+	for _, c := range l.containers {
+		if !c.rec.Removed && c.rec.Name == spec.Name {
+			return "", fmt.Errorf("the container name %s is already in use", spec.Name)
+		}
+	}
+	mounts := map[string]string{}
+	for name, path := range spec.Volumes {
+		dir, ok := l.volumes[name]
+		if !ok {
+			return "", fmt.Errorf("no such volume %s", name)
+		}
+		mounts[path] = dir
+	}
+	scratch, err := os.MkdirTemp("", "outpost-container-")
+	if err != nil {
+		return "", err
+	}
+	l.nextID++
+	c := &container{
+		rec: ContainerRecord{
+			ID: fmt.Sprintf("local-%d", l.nextID), Name: spec.Name, Image: spec.Image,
+			Volumes: maps.Clone(spec.Volumes), CPUs: spec.CPUs, MemoryMB: spec.MemoryMB, Running: true,
+		},
+		mounts:  mounts,
+		scratch: scratch,
+		procs:   map[*localProc]bool{},
+	}
+	l.containers = append(l.containers, c)
+	return c.rec.ID, nil
+}
+
+// find returns the container of the id; l.mu is held.
+func (l *Local) find(id string) *container {
+	for _, c := range l.containers {
+		if c.rec.ID == id && !c.rec.Removed {
+			return c
+		}
+	}
+	return nil
+}
+
+// Stop kills the process group of every exec of the container id and marks
+// it stopped.
+func (l *Local) Stop(_ context.Context, id string) error {
+	if err := l.check(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	c := l.find(id)
+	if c == nil {
+		l.mu.Unlock()
+		return fmt.Errorf("no such container %s", id)
+	}
+	c.rec.Running = false
+	procs := slices.Collect(maps.Keys(c.procs))
+	l.mu.Unlock()
+	for _, p := range procs {
+		_ = p.Kill()
+		_, _ = p.Wait()
+	}
+	return nil
+}
+
+// Remove stops the container id and marks it removed; its volumes stay. A
+// container that does not exist is no error.
+func (l *Local) Remove(ctx context.Context, id string) error {
+	if err := l.check(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	c := l.find(id)
+	l.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	if err := l.Stop(ctx, id); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	c.rec.Removed = true
+	l.mu.Unlock()
+	return os.RemoveAll(c.scratch)
+}
+
+// noChown makes chown a no-op in a sh -c script: the test's user cannot
+// give files away.
+const noChown = "chown() { :; }; "
+
+// Exec starts spec.Cmd on the host in a process group of its own, as
+// described on Local, and records it.
+func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine.Proc, error) {
+	if err := l.check(); err != nil {
+		return nil, err
+	}
+	if len(spec.Cmd) == 0 {
+		return nil, errors.New("no command to run")
+	}
+	l.mu.Lock()
+	c := l.find(id)
+	if c == nil || !c.rec.Running {
+		l.mu.Unlock()
+		return nil, fmt.Errorf("no running container %s", id)
+	}
+	noGit := l.noGit[c.rec.Image]
+	pathDirs := slices.Clone(l.pathDirs)
+	l.execs = append(l.execs, ExecRecord{
+		ContainerID: id, Cmd: slices.Clone(spec.Cmd), Env: maps.Clone(spec.Env), Workdir: spec.Workdir, User: spec.User,
+	})
+	l.mu.Unlock()
+
+	rewrite := rewriter(c.mounts)
+	args := make([]string, len(spec.Cmd))
+	for i, a := range spec.Cmd {
+		args[i] = rewrite(a)
+	}
+	if filepath.Base(args[0]) == "sh" && len(args) >= 3 && args[1] == "-c" {
+		args[2] = noChown + args[2]
+		if noGit {
+			args[2] = `git() { echo "` + gitMissing + `" >&2; return 127; }; ` + args[2]
+		}
+	}
+	workdir := rewrite(spec.Workdir)
+	if workdir == "" {
+		workdir = c.scratch
+	}
+	env := map[string]string{
+		"HOME": c.scratch, "TMPDIR": os.TempDir(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+	}
+	for k, v := range spec.Env {
+		env[k] = rewrite(v)
+	}
+	path := slices.Clone(pathDirs)
+	if p := spec.Env["PATH"]; p != "" {
+		path = append(path, p)
+	}
+	env["PATH"] = strings.Join(append(path, os.Getenv("PATH")), string(os.PathListSeparator))
+
+	// The command is looked up on the exec's PATH, not the test's.
+	name, err := lookPath(args[0], env["PATH"])
+	if err != nil {
+		return nil, fmt.Errorf("exec %s: %w", spec.Cmd[0], err)
+	}
+	cmd := exec.Command(name, args[1:]...)
+	cmd.Dir = workdir
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		cmd.Env = append(cmd.Env, k+"="+env[k])
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The exec's streams are OS pipes the caller reads to their end,
+	// independently of when the process is reaped.
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		stdinR.Close()
+		stdinW.Close()
+		return nil, err
+	}
+	files := []*os.File{stdinR, stdoutW}
+	var stderrR, stderrW *os.File
+	if spec.MergeStderr {
+		cmd.Stderr = stdoutW
+	} else {
+		if stderrR, stderrW, err = os.Pipe(); err != nil {
+			for _, f := range append(files, stdinW, stdoutR) {
+				f.Close()
+			}
+			return nil, err
+		}
+		files = append(files, stderrW)
+		cmd.Stderr = stderrW
+	}
+	cmd.Stdin, cmd.Stdout = stdinR, stdoutW
+
+	p := &localProc{stdin: stdinW, stdout: &closeAtEOF{f: stdoutR}, done: make(chan struct{})}
+	if stderrR != nil {
+		p.stderr = &closeAtEOF{f: stderrR}
+	}
+	startErr := cmd.Start()
+	// The child holds its ends now; the parent's copies would keep the
+	// output from ending.
+	for _, f := range files {
+		f.Close()
+	}
+	if startErr != nil {
+		stdinW.Close()
+		stdoutR.Close()
+		if stderrR != nil {
+			stderrR.Close()
+		}
+		if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("exec %s: command not found", spec.Cmd[0])
+		}
+		return nil, startErr
+	}
+	p.pgid = cmd.Process.Pid
+
+	l.mu.Lock()
+	c.procs[p] = true
+	l.running++
+	l.mu.Unlock()
+	go func() {
+		_ = cmd.Wait()
+		p.code = exitCode(cmd.ProcessState)
+		_ = stdinW.Close()
+		l.mu.Lock()
+		delete(c.procs, p)
+		l.running--
+		l.mu.Unlock()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+// lookPath finds the executable file name in the directories of path,
+// as a shell would; a name with a slash is taken as it is.
+func lookPath(name, path string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			continue
+		}
+		file := filepath.Join(dir, name)
+		if info, err := os.Stat(file); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return file, nil
+		}
+	}
+	return "", errors.New("command not found")
+}
+
+// exitCode is a process's exit code, 128 plus the signal's number for one
+// a signal ended, as a container engine reports it.
+func exitCode(st *os.ProcessState) int {
+	if ws, ok := st.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return st.ExitCode()
+}
+
+// localProc is an exec of a Local engine.
+type localProc struct {
+	pgid   int
+	stdin  *os.File
+	stdout *closeAtEOF
+	stderr *closeAtEOF
+	done   chan struct{}
+	code   int
+}
+
+func (p *localProc) Stdin() io.WriteCloser { return p.stdin }
+func (p *localProc) Stdout() io.Reader     { return p.stdout }
+func (p *localProc) Stderr() io.Reader {
+	if p.stderr == nil {
+		return nil
+	}
+	return p.stderr
+}
+
+// Wait waits for the exec's process to end; what it left running in its
+// group goes on until the group is killed.
+func (p *localProc) Wait() (int, error) {
+	<-p.done
+	return p.code, nil
+}
+
+// Kill kills the exec's process group.
+func (p *localProc) Kill() error {
+	err := syscall.Kill(-p.pgid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
+}
+
+// closeAtEOF reads a pipe and closes it at its end.
+type closeAtEOF struct{ f *os.File }
+
+func (c *closeAtEOF) Read(b []byte) (int, error) {
+	n, err := c.f.Read(b)
+	if err == io.EOF {
+		c.f.Close()
+	}
+	return n, err
 }

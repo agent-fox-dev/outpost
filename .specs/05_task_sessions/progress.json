@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "task_sessions",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T10:20:39Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
@@ -15,7 +15,95 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/agent:TestMapping_RecordedOutput",
+              "failed": {
+                "at": "2026-12-20T10:10:12Z",
+                "tree": "0dcdbcb92f87709705d912f2ec8856595e474b82",
+                "commit": "a897d839ca0ae0c04931aac31c57a04731cf8363",
+                "patch": "457badacc2d7b182ca560af4c0cc008d3632629003f64956589ccb6233e193f2"
+              },
+              "passed": {
+                "at": "2026-12-20T10:20:39Z",
+                "tree": "a3ab17fbf6845846a81ccc96ed4f7f808d025817"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/agent/agent_test.go",
+              "red": "289cc28f9e03d74c5c77089f618690deb7a8467442352bcc876f40748c4a5eeb"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "sha256": "84543ab06179bb94076a12140f2540d34011866015eb597cd022b6a521740092"
+        },
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "ac9c8d3da9630e2bc328336afc5240c1e6a46fa8ba179b8566d4a97904961d70"
+        },
+        {
+          "path": "internal/agent/agent_test.go",
+          "sha256": "289cc28f9e03d74c5c77089f618690deb7a8467442352bcc876f40748c4a5eeb"
+        },
+        {
+          "path": "internal/agent/agenttest/agenttest.go",
+          "sha256": "dc651d812b39497f58bdcd38e9a4d91b8d3f501065c65f5d65322c86b06f1529"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "a9d69a2f6575ac615631821e18f294b728e1041c6698f8d057a4baf35ad9b9c6"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/codex.go",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/testdata/README.md",
+          "sha256": "011ebe531b4672683a17d0cc8263f4b314117ec21f3f8faa650469fc73a21db9"
+        },
+        {
+          "path": "internal/agent/testdata/claude-2.1.jsonl",
+          "sha256": "d71313079664e874574df15840be2151912e6a2702f4817000e3b01d01d4c543"
+        },
+        {
+          "path": "internal/agent/testdata/codex.jsonl",
+          "sha256": "4cbf2f08dda646f628376739f9bb292394f42f858db71298ffce37bc1cd805af"
+        },
+        {
+          "path": "internal/engine/engine.go",
+          "sha256": "1704444e31224c2282907fe8e92bef86168bbfbf61191b9e52d36965b48da882"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "86f8c3345deef875f735dbb5d4f7643b8a45d42f7e6276309d169670dfa754ad"
+        },
+        {
+          "path": "internal/engine/enginetest/local_test.go",
+          "sha256": "ae747cebefe4e686a7cc0b59c04f6dfc3f7e93134248e478ed1e3a15cfa2e4a0"
+        },
+        {
+          "path": "internal/engine/podman.go",
+          "sha256": "77f678246e1a39da682485614350ad93867bb1d446ae69289a4a3067c9cf197c"
+        },
+        {
+          "path": "internal/engine/podman_test.go",
+          "sha256": "73123d1c87fb3b1bd4089922bad11e14a60469ae38fb184db9f295c224348713"
+        }
+      ]
     },
     {
       "id": 2,
