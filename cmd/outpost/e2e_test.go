@@ -1339,3 +1339,103 @@ func TestE2E_WriteAllowed(t *testing.T) {
 		t.Fatalf("the note holds %q (%v), want x", b, err)
 	}
 }
+
+// driverServing is taskServing with b a member holding a claude-code API
+// key account of their own, and mia's task 1, idle, shared with b as
+// Driver. It returns the team, the volumes' directory, b's id and key and
+// the id of b's account.
+func driverServing(t *testing.T, extraEnv ...string) (*joinedTeam, string, string, string, string) {
+	t.Helper()
+	j, volumes := taskServing(t, extraEnv...)
+	bID, bKey := joinAnother(t, j, "b")
+	var account struct {
+		ID string `json:"id"`
+	}
+	cliJSON(t, j, bKey, "credential-b\n", &account, "accounts", "add", "--agent", "claude-code", "--kind", "api_key", "--name", "b's")
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet", "--prompt", "hello")
+	waitTask(t, j, j.memberKey, 1, "idle")
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "grant", "1", "b", "--role", "driver")
+	return j, volumes, bID, bKey, account.ID
+}
+
+func TestE2E_DriveAndNote(t *testing.T) {
+	j, _, bID, bKey, bAccount := driverServing(t, "OUTPOST_SLEEP_CHECK_EVERY=50ms", "OUTPOST_IDLE_SCALE=0.01")
+
+	cliJSON(t, j, bKey, "", nil, "tasks", "send", "1", "from b")
+	awaitStored(t, "b's turn's answer", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE kind = 'agent' AND data LIKE '%echo: from b%' LIMIT 1`) != ""
+	})
+	cliJSON(t, j, bKey, "", nil, "tasks", "note", "1", "use tabs")
+	awaitStored(t, "the task asleep", func() bool { return storedState(t, j, 1) == "asleep" })
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "send", "1", "go")
+	awaitStored(t, "the woken turn's answer", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE kind = 'agent' AND data LIKE '%echo: go%' LIMIT 1`) != ""
+	})
+
+	events := taskTranscript(t, j, j.memberKey, 1)
+	byB, fromB := -1, at(events, "user", "from b")
+	for i, e := range events {
+		by, _ := e.Data["by"].(map[string]any)
+		account, _ := e.Data["account"].(map[string]any)
+		if e.Kind == "turn" && by["id"] == bID && by["username"] == "b" && account["id"] == bAccount && byB < 0 {
+			byB = i
+		}
+	}
+	if byB < 0 || fromB < byB || events[fromB].Author == nil || *events[fromB].Author != bID {
+		t.Fatalf("the transcript holds b's turn at %d and b's message at %d, want the turn on b's account, then b's message: %+v", byB, fromB, events)
+	}
+	notes, gone := -1, at(events, "user", "go")
+	for i, e := range events {
+		text := fmt.Sprint(e.Data["text"])
+		if e.Kind == "user" && strings.HasPrefix(text, "Notes for this session; follow them:") && strings.Contains(text, "\n- b: use tabs") {
+			notes = i
+		}
+	}
+	if notes < 0 || gone < notes || notes < at(events, "notice", "woken by a message") {
+		t.Fatalf("the transcript holds the notes at %d and go at %d, want the notes first in the woken session: %+v", notes, gone, events)
+	}
+}
+
+func TestE2E_TakeoverAndResume(t *testing.T) {
+	j, volumes, _, bKey, _ := driverServing(t)
+
+	var taken struct {
+		Branch string `json:"branch"`
+		Remote string `json:"remote"`
+		Head   string `json:"head"`
+	}
+	cliJSON(t, j, bKey, "", &taken, "tasks", "takeover", "1")
+	waitTask(t, j, bKey, 1, "held")
+
+	clone := filepath.Join(t.TempDir(), "clone")
+	gitIn := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=b", "GIT_AUTHOR_EMAIL=b@example.com", "GIT_COMMITTER_NAME=b", "GIT_COMMITTER_EMAIL=b@example.com")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitIn(".", "clone", "-q", "--branch", taken.Branch, taken.Remote, clone)
+	if head := gitIn(clone, "rev-parse", "HEAD"); head != taken.Head {
+		t.Fatalf("the branch is at %s after the takeover, want %s", head, taken.Head)
+	}
+	if err := os.WriteFile(filepath.Join(clone, "by-hand.txt"), []byte("by hand\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(clone, "add", "by-hand.txt")
+	gitIn(clone, "commit", "-q", "-m", "By hand")
+	pushed := gitIn(clone, "rev-parse", "HEAD")
+	gitIn(clone, "push", "-q", taken.Remote, "HEAD:"+taken.Branch)
+
+	cliJSON(t, j, bKey, "", nil, "tasks", "resume", "1")
+	waitTask(t, j, bKey, 1, "idle")
+	if head := gitIn(filepath.Join(taskVolume(t, volumes), "repo"), "rev-parse", "HEAD"); head != pushed {
+		t.Fatalf("the volume's repository is at %s after the resume, want the pushed %s", head, pushed)
+	}
+	if events := taskTranscript(t, j, j.memberKey, 1); at(events, "notice", "resumed by b at "+pushed[:7]) < 0 {
+		t.Fatalf("the transcript lacks \"resumed by b at %s\": %+v", pushed[:7], events)
+	}
+}
