@@ -33,6 +33,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--task-network` | `OUTPOST_TASK_NETWORK` | The container network every task's container joins, created when missing; the server reaches the tasks' services on it (default `outpost`). |
 | `--notify-command` | `OUTPOST_NOTIFY_COMMAND` | A command run with `sh -c` for each workspace turning red or held and each decision, the event as one JSON line on its standard input (default none). |
 | `--egress-addr` | `OUTPOST_EGRESS_ADDR` | The address of the egress proxy the tasks' programs reach the network through (default `:3128`). An address that cannot be bound is logged as `egress proxy: <error>; auto sessions get no network` and the server starts without it. |
+| `--proxy-gitlab-host` | `OUTPOST_PROXY_GITLAB_HOSTS` (comma-separated) | A self-managed GitLab host the egress proxy gives `GITLAB_TOKEN` to besides `gitlab.com`; the flag repeats (default none). |
 
 An empty flag or variable counts as unset.
 
@@ -54,8 +55,8 @@ under `/api/v1`, whatever `mount_point` says. Sign-in providers are
 The first start also creates the **secret key** `secret.key`: 32 random
 bytes beside `config.toml`, readable by its owner only (mode 0600). Every
 agent credential and secret value is stored encrypted with it (AES-256-GCM).
-Keep it with the database (a webhook's signing secret is encrypted with it
-too): a start that finds encrypted values but no key file exits 1 with `secret key missing: <path>`, and a key file that is not
+Keep it with the database (a webhook's signing secret and the egress
+proxy's CA key are encrypted with it too): a start that finds encrypted values but no key file exits 1 with `secret key missing: <path>`, and a key file that is not
 32 bytes exits 1 with `secret key <path> is not 32 bytes`, before anything
 listens. The server never rewrites an existing key file.
 
@@ -357,7 +358,9 @@ member with no role on it is answered 404 `task not found`.
   run) with
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`; Codex as `codex exec
   --json --dangerously-bypass-approvals-and-sandbox --model <model>` with
-  `OPENAI_API_KEY` (and `CODEX_API_KEY`) or `$HOME/.codex/auth.json`.
+  `OPENAI_API_KEY` (and `CODEX_API_KEY`) or `$HOME/.codex/auth.json`. Each
+  holds a placeholder, never the credential (see
+  [Credentials and the proxy](#credentials-and-the-proxy)).
 - **States.** `queued`, `starting`, `working`, `idle`, `asleep`, `failed`
   or `archived`. While as many tasks are starting, working or idle as
   `--max-awake`, a new task waits `queued` and starts, lowest number first,
@@ -597,10 +600,11 @@ task's mode decides is whether its **risky actions** wait for a check.
   with `the task ended`; when it sleeps, its agent's run ends on its own
   or the server restarts, with `the session ended`; their requests are
   cancelled.
-- **The egress proxy.** Every Claude Code session gets `HTTP_PROXY`,
+- **The egress proxy.** Every session's agent, `.agents/resume`, services
+  and terminal get `HTTP_PROXY`,
   `HTTPS_PROXY` (and their lower-case forms) set to
   `http://t<n>:<secret>@<session host>:<egress port>` and `NO_PROXY`
-  `localhost,127.0.0.1`. The proxy takes `CONNECT` and absolute-URI
+  `localhost,127.0.0.1`; `.agents/setup` and the clone get none. The proxy takes `CONNECT` and absolute-URI
   requests. It answers 407 with `Proxy-Authenticate: Basic
   realm="outpost"`, and passes nothing, for missing or wrong credentials
   or those of an archived task. In `full` every host passes. In `auto` a
@@ -623,6 +627,73 @@ task's mode decides is whether its **risky actions** wait for a check.
   `allowed_hosts`, up to 100 host names or `*.domain` entries (400
   `allowed host <h> must be a host name or *.domain`, `at most 100 allowed
   hosts`), and the workspace view answers them.
+
+## Credentials and the proxy
+
+The agent's credential and the provider secrets stay on the server. A
+session gets a placeholder, `outpost:credential:<NAME>`, in their
+variables, and the egress proxy puts the value in when a request carries
+the placeholder to a host the variable is bound to.
+
+- **Bound hosts.** `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` (and the
+  reviewer's `REVIEWER_` forms) at `api.anthropic.com`, in `X-Api-Key` or
+  `Authorization`; `OPENAI_API_KEY`, `CODEX_API_KEY` and
+  `CODEX_ACCESS_TOKEN` at `api.openai.com` and `chatgpt.com`;
+  `GEMINI_API_KEY` and `GOOGLE_API_KEY` at
+  `generativelanguage.googleapis.com` (`X-Goog-Api-Key` or
+  `Authorization`); `OPENROUTER_API_KEY` at `openrouter.ai`; `GH_TOKEN`
+  and `GITHUB_TOKEN` at `github.com`, `api.github.com` and
+  `uploads.github.com`; `GITLAB_TOKEN` at `gitlab.com` and each
+  `--proxy-gitlab-host` (`Private-Token` or `Authorization`). Only port
+  443 is intercepted.
+- **The interception.** A `CONNECT` to a bound host that passes the permission mode's
+  host check is answered 200 only once the proxy has reached the host and
+  verified its certificate (502 `upstream <host>: <reason>` otherwise).
+  The proxy then serves TLS with a certificate of its own CA for the host,
+  and replaces a placeholder that is a header's whole value, the
+  credential of a `Bearer` or `token` value, or a `Basic` password. A
+  placeholder in a header bound elsewhere, or one the task's session does
+  not hold, is answered 403 `credential <NAME> is not for <host>` and not
+  sent. Every other host is tunnelled untouched, so a placeholder sent
+  there leaves as it is. A failed or archived task's placeholders are
+  answered with nothing. The proxy logs no value, placeholder or header.
+- **The CA.** The first start makes the proxy's CA (ECDSA P-256, ten
+  years) and stores it in the database, its key encrypted under the
+  secret key. Each session gets `$HOME/.outpost/ca.pem` and
+  `$HOME/.outpost/ca-bundle.pem` (the image's own bundle, from
+  `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`
+  or `/etc/ssl/cert.pem`, with the CA appended), named by
+  `NODE_EXTRA_CA_CERTS` and by `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO`, before any script runs. An image
+  with no bundle gets the notice `the image has no CA bundle; only
+  Outpost's CA is trusted`.
+- **The agent's credential.** Claude Code gets `ANTHROPIC_API_KEY` or
+  `CLAUDE_CODE_OAUTH_TOKEN`, a Codex API key `OPENAI_API_KEY` and
+  `CODEX_API_KEY`, each as its placeholder. The proxy answers them with
+  the account the current turn runs on, so a Driver's turn goes out on the
+  Driver's account.
+- **Codex's ChatGPT login.** A Codex subscription's credential is the
+  `auth.json` of a ChatGPT login. The container gets an `auth.json` with
+  the placeholder of `CODEX_ACCESS_TOKEN`, no refresh token, the login's
+  account id and an unsigned id token holding the login's email and plan
+  claims. The server refreshes the login at
+  `https://auth.openai.com/oauth/token` when its access token has less
+  than 5 minutes left, once at a time per account, and stores the new
+  tokens. A refresh that fails (an answer other than 200, or none within
+  10 seconds) goes on with the old token and tells the task, at most once
+  an hour: `the ChatGPT login of account <id> could not be refreshed:
+  <reason>; reconnect the account`. A stored login that lacks
+  `tokens.access_token`, `tokens.refresh_token` or `tokens.account_id`
+  fails the start with `codex login: auth.json lacks <field>`.
+- **Provider secrets.** A secret named `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+  `OPENROUTER_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN` or `GITLAB_TOKEN`
+  reaches `.agents/resume` and the agent as its placeholder; every other
+  secret as its value. Each is audited as `secret.use` as before.
+- **The reviewer.** The reviewer runs with `ANTHROPIC_API_KEY` or
+  `CLAUDE_CODE_OAUTH_TOKEN` set to
+  `outpost:credential:REVIEWER_<variable>` and the proxy and CA
+  variables; the proxy answers it with the owner's own claude-code
+  credential.
 
 ## Requests, decisions and notifications
 
