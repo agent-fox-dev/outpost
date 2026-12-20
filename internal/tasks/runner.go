@@ -91,6 +91,12 @@ type Runner struct {
 	locks    map[int64]*sync.Mutex
 	sessions map[int64]*session
 	procs    map[*trackedProc]struct{}
+	// holds counts the holds open on each task (Hold), scripts the
+	// workspace scripts running for it.
+	holds   map[int64]int
+	scripts map[int64]int
+	// services are the services started in each task's container.
+	services map[int64]*serviceSet
 	shutdown sync.Once
 }
 
@@ -129,6 +135,7 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.WithDefaults(), log: slog.Default(),
 		base: ctx, cancel: cancel,
 		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
+		holds: map[int64]int{}, scripts: map[int64]int{}, services: map[int64]*serviceSet{},
 	}
 }
 
@@ -370,7 +377,7 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	}
 	id, err := eng.Start(ctx, engine.ContainerSpec{
 		Name: name, Image: ws.Image, Volumes: map[string]string{name: VolumeMount},
-		CPUs: r.opts.CPUs, MemoryMB: r.opts.MemoryMB,
+		CPUs: r.opts.CPUs, MemoryMB: r.opts.MemoryMB, Network: r.opts.TaskNetwork,
 	})
 	if err != nil {
 		return failed("%s", err.Error())
@@ -413,10 +420,7 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := r.runScripts(ctx, t, id, given); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
+	if err := r.resumeWork(ctx, t, id, given); err != nil {
 		return err
 	}
 	if t.promptSent {
@@ -435,6 +439,33 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 		unlock()
 	}
 	return r.startAgent(ctx, t, id, given)
+}
+
+// resumeWork runs the workspace's scripts and services in the started
+// container and, for a woken task, appends what woke it, before the agent
+// gets anything.
+func (r *Runner) resumeWork(ctx context.Context, t *task, id string, given map[string]string) error {
+	if err := r.runScripts(ctx, t, id, given); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.startServices(ctx, t, id, given); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.wokenBy != "" {
+		// What woke the task is told once it runs again, before what
+		// woke it is delivered.
+		r.notice(ctx, t, "woken by "+t.wokenBy)
+		if err := r.exec(ctx, `UPDATE outpost_tasks SET woken_by = '' WHERE id = ?`, t.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // prepare gives the volume to the agent's user, makes HOME, and, when the
@@ -531,6 +562,29 @@ func reservedName(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(name, "OUTPOST_")
+}
+
+// sessionSecrets answers the secrets of task t's latest start, or, when
+// this runner did not start it (a server restarted since), the secrets
+// read again and kept for the session.
+func (r *Runner) sessionSecrets(ctx context.Context, t *task) (map[string]string, error) {
+	r.mu.Lock()
+	var given map[string]string
+	if s, ok := r.sessions[t.number]; ok {
+		given = s.given
+	}
+	r.mu.Unlock()
+	if given != nil {
+		return given, nil
+	}
+	given, err := r.secretsFor(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.session(t.number).given = given
+	r.mu.Unlock()
+	return given, nil
 }
 
 // secretsFor reads the secrets the session receives, leaves out each one
@@ -880,20 +934,9 @@ func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
 	if t.containerID == "" {
 		return nil, errors.New("the task has no container")
 	}
-	r.mu.Lock()
-	var given map[string]string
-	if s, ok := r.sessions[t.number]; ok {
-		given = s.given
-	}
-	r.mu.Unlock()
-	if given == nil {
-		var err error
-		if given, err = r.secretsFor(ctx, t); err != nil {
-			return nil, err
-		}
-		r.mu.Lock()
-		r.session(t.number).given = given
-		r.mu.Unlock()
+	given, err := r.sessionSecrets(ctx, t)
+	if err != nil {
+		return nil, err
 	}
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()
@@ -1099,12 +1142,20 @@ func setState(ctx context.Context, tx *sql.Tx, n int64, to, failure string, from
 
 // moveState runs setState in a transaction of its own, through the
 // runner's write.
+// A task that becomes idle has its last turn end at Options.Now: the
+// result of a turn, or the end of a start, which the idle timeout counts
+// from.
 func (r *Runner) moveState(ctx context.Context, n int64, to, failure string, from ...string) (bool, error) {
 	var changed bool
 	err := r.write(func() error {
 		return events.WithTx(context.WithoutCancel(ctx), r.db, func(tx *sql.Tx) error {
 			var err error
 			changed, err = setState(context.WithoutCancel(ctx), tx, n, to, failure, from...)
+			if err != nil || !changed || to != StateIdle {
+				return err
+			}
+			_, err = tx.ExecContext(context.WithoutCancel(ctx),
+				`UPDATE outpost_tasks SET last_turn_end_at = ? WHERE number = ?`, r.stamp(), n)
 			return err
 		})
 	})

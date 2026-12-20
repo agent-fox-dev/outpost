@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1005,5 +1006,164 @@ func TestE2E_ServeEndsOpenStreamsWhenItStops(t *testing.T) {
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("outpost serve took %v to stop with a stream open, want under 5 s", took)
+	}
+}
+
+// storedState reads task n's state from the install's SQLite file,
+// read-only: through the API it would be a client action.
+func storedState(t *testing.T, j *joinedTeam, n int) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(j.d.data, "apikit.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var state string
+	if err := db.QueryRow(`SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&state); err != nil {
+		return ""
+	}
+	return state
+}
+
+// storedQuery runs a query of one text value on the install's SQLite
+// file, read-only; "" when it answers nothing.
+func storedQuery(t *testing.T, j *joinedTeam, query string, args ...any) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(j.d.data, "apikit.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var v string
+	if err := db.QueryRow(query, args...).Scan(&v); err != nil {
+		return ""
+	}
+	return v
+}
+
+// awaitStored polls cond every 100 ms, failing the test after 30 s.
+func awaitStored(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not after 30 s", what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// at answers the index of the first event of the kind whose text is text,
+// -1 when there is none.
+func at(events []transcriptEvent, kind, text string) int {
+	for i, e := range events {
+		if e.Kind == kind && fmt.Sprint(e.Data["text"]) == text {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestE2E_SleepAndWake(t *testing.T) {
+	root := t.TempDir()
+	j, _ := taskServing(t, "OUTPOST_LOCAL_VOLUME_ROOT="+root,
+		"OUTPOST_SLEEP_CHECK_EVERY=50ms", "OUTPOST_IDLE_SCALE=0.001")
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+	port := freePort(t)
+	repo := gitrepo.New(t)
+	repo.Commit(t, "main", map[string]string{
+		".agents/services.yaml": fmt.Sprintf("services:\n  - name: web\n    command: fakeweb %d\n    port: %d\n", port, port),
+	}, "Declare the web service")
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+	cliJSON(t, j, adminKey, "", nil, "workspaces", "register", "svc",
+		"--hub", "git", "--repo", srv.RepoURL(), "--default-branch", "main",
+		"--health", "test -f README.md", "--image", "outpost-test-git")
+
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "svc",
+		"--agent", "claude-code", "--model", "sonnet", "--prompt", "hello")
+	home := filepath.Join(root, "outpost-task-1", "home")
+	var token []byte
+	awaitStored(t, "the first turn and the session token", func() bool {
+		var err error
+		token, err = os.ReadFile(filepath.Join(home, ".outpost", "token"))
+		return err == nil && len(token) > 0 && storedQuery(t, j, `SELECT last_turn_end_at FROM outpost_tasks WHERE number = 1`) != ""
+	})
+	awaitStored(t, "the task asleep", func() bool { return storedState(t, j, 1) == "asleep" })
+
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "tasks", "send", "1", "again"); code != 0 {
+		t.Fatalf("outpost tasks send: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	awaitStored(t, "the woken turn's answer", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE kind = 'agent' AND data LIKE '%echo: again%' LIMIT 1`) != ""
+	})
+
+	events := taskTranscript(t, j, j.memberKey, 1)
+	asleep, woken := at(events, "notice", "asleep after 5 minutes idle"), at(events, "notice", "woken by a message")
+	user, answer := at(events, "user", "again"), at(events, "agent", "echo: again")
+	if asleep < 0 || woken < asleep || user < woken || answer < user {
+		t.Fatalf("the transcript holds asleep at %d, woken at %d, the message at %d and the answer at %d, want them in that order: %+v",
+			asleep, woken, user, answer, events)
+	}
+	rec, err := agenttest.ReadRecord(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := false
+	for _, run := range rec.Runs {
+		for _, m := range run.Messages {
+			answered = answered || (m.Text == "again" && m.Ports[port])
+		}
+	}
+	if !answered {
+		t.Fatalf("the web service did not answer before the woken task's message: %+v", rec.Runs)
+	}
+	req, _ := http.NewRequest(http.MethodGet, j.s.url+"/api/v1/tasks/1", nil)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the first session's token answers %d after the wake, want 401", resp.StatusCode)
+	}
+}
+
+func TestE2E_WaitForCI(t *testing.T) {
+	g := fakegithub.New(t)
+	repo := g.AddRepo(t, "acme/gh")
+	sha := repo.Commit(t, "outpost/1", map[string]string{"work.txt": "done\n"}, "The task's work")
+	port := freePort(t)
+	j, _ := taskServingOn(t, port, []string{"--session-url", fmt.Sprintf("http://127.0.0.1:%d", port)},
+		"OUTPOST_LOCAL_VOLUME_ROOT="+t.TempDir(), "OUTPOST_CI_POLL_EVERY=50ms", "OUTPOST_SLEEP_CHECK_EVERY=50ms", "OUTPOST_IDLE_SCALE=0.001")
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+	cliJSON(t, j, adminKey, g.Token()+"\n", nil, "workspaces", "register", "gh",
+		"--hub", "github", "--repo", "acme/gh", "--hub-url", g.URL(), "--default-branch", "main",
+		"--health", "test -f README.md", "--image", "outpost-test-git")
+
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "gh", "--agent", "claude-code", "--model", "sonnet",
+		"--prompt", `mcp wait_for_ci {"number":1,"ref":"outpost/1"}`)
+	awaitStored(t, "the wait", func() bool {
+		return storedQuery(t, j, `SELECT state FROM outpost_ci_waits WHERE task_number = 1 AND sha = ?`, sha) == "waiting"
+	})
+	awaitStored(t, "the task asleep while CI runs", func() bool { return storedState(t, j, 1) == "asleep" })
+	g.SetCheckRuns("acme/gh", sha, []fakegithub.CheckRun{{Name: "test", Status: "completed", Conclusion: "success"}})
+
+	want := "CI for outpost/1 at " + sha[:7] + ": passed"
+	awaitStored(t, "the CI result delivered", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE kind = 'agent' AND data LIKE ? LIMIT 1`, "%echo: "+want+"%") != ""
+	})
+	events := taskTranscript(t, j, j.memberKey, 1)
+	woken, user := at(events, "notice", "woken by a CI result"), -1
+	for i, e := range events {
+		if e.Kind == "user" && strings.HasPrefix(fmt.Sprint(e.Data["text"]), want) && e.Author != nil && *e.Author == "outpost" {
+			user = i
+		}
+	}
+	if woken < 0 || user < woken {
+		t.Fatalf("the notice woken by a CI result is at %d and the CI message by outpost at %d, want the notice first: %+v", woken, user, events)
+	}
+	if got := storedQuery(t, j, `SELECT state FROM outpost_ci_waits WHERE task_number = 1 AND sha = ?`, sha); got != "passed" {
+		t.Fatalf("the wait is %q, want passed", got)
 	}
 }

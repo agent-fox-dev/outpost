@@ -276,3 +276,55 @@ func TestPodman_ExecKillEndsTheExecAndItsChildren(t *testing.T) {
 		}
 	}
 }
+
+// A container started on a task network is reached at its address on it.
+func TestPodman_AddressOnTaskNetwork(t *testing.T) {
+	p := realPodman(t)
+	ctx := context.Background()
+	network := fmt.Sprintf("outpost-test-net-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _ = exec.Command("podman", "network", "rm", "-f", network).Run() })
+	id, err := p.Start(ctx, engine.ContainerSpec{Name: fmt.Sprintf("outpost-test-addr-%d", time.Now().UnixNano()), Image: podmanImage, Network: network})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Remove(context.Background(), id) })
+
+	got, err := p.Address(ctx, id, 8080)
+	if err != nil {
+		t.Fatalf("Address: %v", err)
+	}
+	out, err := exec.Command("podman", "inspect", "-f", fmt.Sprintf(`{{(index .NetworkSettings.Networks %q).IPAddress}}`, network), id).Output()
+	if err != nil {
+		t.Fatalf("podman inspect: %v", err)
+	}
+	ip := strings.TrimSpace(string(out))
+	if ip == "" || got != net.JoinHostPort(ip, "8080") {
+		t.Fatalf("Address answered %q, want %s:8080 on %s", got, ip, network)
+	}
+}
+
+// A terminal exec is resized while it runs.
+func TestPodman_ExecTTYResize(t *testing.T) {
+	p := realPodman(t)
+	ctx := context.Background()
+	id, err := p.Start(ctx, engine.ContainerSpec{Name: fmt.Sprintf("outpost-test-tty-%d", time.Now().UnixNano()), Image: podmanImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Remove(context.Background(), id) })
+
+	proc, err := p.Exec(ctx, id, engine.ExecSpec{Cmd: []string{"sh", "-c", "sleep 1; stty size"}, TTY: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.Resize(120, 40); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	out, _ := io.ReadAll(proc.Stdout())
+	if _, err := proc.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "40 120" {
+		t.Fatalf("stty size answered %q, want 40 120", got)
+	}
+}

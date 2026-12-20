@@ -62,6 +62,9 @@ type Engine interface {
 	// Remove removes the container id with force, stopping it first; a
 	// container that does not exist is no error. Its volumes remain.
 	Remove(ctx context.Context, id string) error
+	// Address answers the host:port at which the server reaches port of
+	// the running container id.
+	Address(ctx context.Context, id string, port int) (string, error)
 }
 
 // ContainerSpec is a long-lived container to start.
@@ -76,6 +79,9 @@ type ContainerSpec struct {
 	CPUs float64
 	// MemoryMB limits the container's memory in MiB; zero means no limit.
 	MemoryMB int
+	// Network is the network the container joins; empty is the engine's
+	// default.
+	Network string
 }
 
 // ExecSpec is one command to run in a running container.
@@ -92,6 +98,10 @@ type ExecSpec struct {
 	// MergeStderr sends standard error to Stdout, interleaved as written;
 	// Proc.Stderr is then nil.
 	MergeStderr bool
+	// TTY runs the exec on a terminal, its standard streams all on it:
+	// Stdout carries everything it writes, Stderr is nil, and Proc.Resize
+	// sets its size.
+	TTY bool
 }
 
 // Proc is a running exec. The caller reads Stdout and Stderr to their end,
@@ -110,6 +120,9 @@ type Proc interface {
 	Wait() (exitCode int, err error)
 	// Kill ends the exec's process group.
 	Kill() error
+	// Resize sets the size of the exec's terminal; an exec without one
+	// answers an error.
+	Resize(cols, rows int) error
 }
 
 // RunSpec is one container to run.
@@ -198,3 +211,4 @@ func (unavailable) Start(context.Context, ContainerSpec) (string, error) { retur
 func (unavailable) Exec(context.Context, string, ExecSpec) (Proc, error) { return nil, errNone() }
 func (unavailable) Stop(context.Context, string) error                   { return errNone() }
 func (unavailable) Remove(context.Context, string) error                 { return errNone() }
+func (unavailable) Address(context.Context, string, int) (string, error) { return "", errNone() }

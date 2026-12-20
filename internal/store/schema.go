@@ -138,8 +138,9 @@ var schema = []string{
 )`,
 	// outpost_tasks holds the members' agent tasks. number is one sequence
 	// for the install, so the branch outpost/<number> never collides across
-	// workspaces. state is queued, starting, working, idle or failed;
-	// failure is the message of a failed start, NULL otherwise. prompt is
+	// workspaces. state is queued, starting, working, idle, asleep, failed
+	// or archived; failure is the message of a failed start, NULL
+	// otherwise. prompt is
 	// the first message, sent once (prompt_sent 1). session_id is Claude
 	// Code's session id and agent_session_id Codex's thread id, '' until the
 	// agent reported one. account_id is the agent account or team key the
@@ -246,6 +247,60 @@ var schema = []string{
 	revoked_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_session_tokens_task ON outpost_session_tokens (task_number)`,
+	// outpost_checkins holds the check-ins scheduled for tasks: at next_at
+	// the message "Check-in: <note>" is sent to task task_number. A
+	// repeating check-in has every_minutes and until, the last time it may
+	// fall due; a single one has neither. state is scheduled until it is
+	// delivered for the last time (done) or cancelled, by its task's owner,
+	// its agent or the task's archive. created_by is the user id of the
+	// credential that scheduled it. Times are RFC 3339 UTC with
+	// milliseconds, on the server's clock of the task rules.
+	`CREATE TABLE IF NOT EXISTS outpost_checkins (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_number INTEGER NOT NULL,
+	next_at TEXT NOT NULL,
+	every_minutes INTEGER,
+	until TEXT,
+	note TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('scheduled', 'done', 'cancelled')),
+	created_at TEXT NOT NULL,
+	created_by TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_checkins_task ON outpost_checkins (task_number, state)`,
+	`CREATE INDEX IF NOT EXISTS outpost_checkins_due ON outpost_checkins (state, next_at)`,
+	// outpost_ci_waits holds the waits for CI of task task_number: the
+	// commit sha the branch ref pointed at when the wait started. state is
+	// waiting until the hub reports every check completed (passed or
+	// failed), 60 minutes pass (timed_out) or the ref moves to another
+	// commit (replaced, by a new wait on it), with finished_at. Times are
+	// RFC 3339 UTC with milliseconds, on the server's clock of the task
+	// rules.
+	`CREATE TABLE IF NOT EXISTS outpost_ci_waits (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_number INTEGER NOT NULL,
+	ref TEXT NOT NULL,
+	sha TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('waiting', 'passed', 'failed', 'timed_out', 'replaced')),
+	started_at TEXT NOT NULL,
+	finished_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_ci_waits_state ON outpost_ci_waits (state, id)`,
+	// outpost_tickets holds the tickets of previews and terminals, each
+	// stored as the hex SHA-256 of the ticket, never the ticket: kind,
+	// task_number, the user it was minted for, the port of a preview (NULL
+	// for a terminal), expires_at and, for a terminal, used_at once used.
+	// Times are RFC 3339 UTC with milliseconds, on the clock of the task
+	// rules.
+	`CREATE TABLE IF NOT EXISTS outpost_tickets (
+	ticket_hash TEXT PRIMARY KEY,
+	kind TEXT NOT NULL CHECK (kind IN ('preview', 'terminal')),
+	task_number INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	port INTEGER,
+	expires_at TEXT NOT NULL,
+	used_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_tickets_expiry ON outpost_tickets (expires_at)`,
 }
 
 // columns are the columns added to tables that released databases already
@@ -255,6 +310,21 @@ var columns = []struct{ table, column, decl string }{
 	// workspaces a team secret is limited to; [] gives it to every
 	// workspace. A personal secret's is always [].
 	{"outpost_secrets", "workspaces", `TEXT NOT NULL DEFAULT '[]'`},
+	// outpost_tasks.idle_timeout_m is how many minutes after its last turn
+	// an idle task may sleep: 5, 10, 15 or 30. last_turn_end_at is when
+	// the task last became idle, last_client_at when a person last acted
+	// on it (its creation at first); both are on the server's clock of the
+	// task rules. woken_by is the reason of a wake whose start has not yet
+	// appended its notice, '' otherwise. A task asleep (state asleep) has
+	// no container: container_id is ''.
+	{"outpost_tasks", "idle_timeout_m", `INTEGER NOT NULL DEFAULT 5`},
+	{"outpost_tasks", "last_turn_end_at", `TEXT`},
+	{"outpost_tasks", "last_client_at", `TEXT`},
+	{"outpost_tasks", "woken_by", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_tasks.services is the JSON array of the services
+	// .agents/services.yaml declared at the task's last start,
+	// [{name, command, port}], port 0 for none.
+	{"outpost_tasks", "services", `TEXT NOT NULL DEFAULT '[]'`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

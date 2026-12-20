@@ -34,6 +34,13 @@ import (
 // archived long ago.
 const SweepEvery = 24 * time.Hour
 
+// The defaults of the task rules' timers.
+const (
+	SleepCheckEvery = time.Minute
+	CheckinTick     = 30 * time.Second
+	CIPollEvery     = 60 * time.Second
+)
+
 // The defaults of Options.
 const (
 	DefaultCPUs     = 2
@@ -52,7 +59,31 @@ type Options struct {
 	// SweepEvery is how often the volumes of tasks archived long ago are
 	// deleted.
 	SweepEvery time.Duration
+	// Now is the clock every time of the task rules is read from: the end
+	// of the last turn, the last client action, check-ins, CI waits and
+	// tickets.
+	Now func() time.Time
+	// IdleScale multiplies the idle timeout, the 15 minutes without a
+	// client and the 60 minutes of a CI wait; the notices keep their
+	// minutes.
+	IdleScale float64
+	// SleepCheckEvery, CheckinTick and CIPollEvery are how often the idle
+	// tasks are checked for sleep, the due check-ins delivered and the CI
+	// waits polled.
+	SleepCheckEvery time.Duration
+	CheckinTick     time.Duration
+	CIPollEvery     time.Duration
+	// TaskNetwork is the network every task's container joins, on which
+	// the server reaches its services.
+	TaskNetwork string
+	// PreviewWait and TerminalWait bound how long a preview request waits
+	// for its port and a terminal for its task's container.
+	PreviewWait  time.Duration
+	TerminalWait time.Duration
 }
+
+// DefaultTaskNetwork is the network task containers join by default.
+const DefaultTaskNetwork = "outpost"
 
 // WithDefaults fills the zero fields with their defaults.
 func (o Options) WithDefaults() Options {
@@ -67,6 +98,30 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.SweepEvery <= 0 {
 		o.SweepEvery = SweepEvery
+	}
+	if o.TaskNetwork == "" {
+		o.TaskNetwork = DefaultTaskNetwork
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.IdleScale <= 0 {
+		o.IdleScale = 1
+	}
+	if o.SleepCheckEvery <= 0 {
+		o.SleepCheckEvery = SleepCheckEvery
+	}
+	if o.CheckinTick <= 0 {
+		o.CheckinTick = CheckinTick
+	}
+	if o.CIPollEvery <= 0 {
+		o.CIPollEvery = CIPollEvery
+	}
+	if o.PreviewWait <= 0 {
+		o.PreviewWait = PreviewWait
+	}
+	if o.TerminalWait <= 0 {
+		o.TerminalWait = TerminalWait
 	}
 	return o
 }
@@ -89,6 +144,8 @@ const (
 	MsgBadTitle      = "title must be 1 to 200 characters"
 	MsgBadBaseBranch = "base_branch must be a branch name"
 	MsgNotRunning    = "task is not idle or working"
+	MsgAsleep        = "task is asleep; send it a message to wake it"
+	MsgBadIdle       = "idle_timeout_m must be 5, 10, 15 or 30"
 )
 
 // msgNoBranch is the refusal of a base branch the repository lacks.
@@ -117,10 +174,11 @@ type Handlers struct {
 // token, writes tasks:drive. Every route of a task answers anyone but its
 // owner 404 MsgTaskNotFound.
 func (h *Handlers) Register(api *echo.Group) {
-	g := api.Group("/tasks", team.RequireMember(h.DB.SqlDB, h.TeamID))
+	g := api.Group("/tasks", team.RequireMember(h.DB.SqlDB, h.TeamID), h.clientAction)
 	g.POST("", h.drive(h.create))
 	g.GET("", h.read(h.list))
 	g.GET("/:n", h.read(h.get))
+	g.PATCH("/:n", h.drive(h.patch))
 	g.GET("/:n/transcript", h.read(h.transcript))
 	g.POST("/:n/setup", h.drive(h.setup))
 	g.POST("/:n/messages", h.drive(h.sendMessage))
@@ -128,6 +186,13 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.DELETE("/:n/messages/:id", h.drive(h.withdraw))
 	g.POST("/:n/retry", h.drive(h.retry))
 	g.POST("/:n/archive", h.drive(h.archive))
+	g.POST("/:n/checkins", h.drive(h.scheduleCheckin))
+	g.GET("/:n/checkins", h.read(h.listCheckins))
+	g.DELETE("/:n/checkins/:id", h.drive(h.cancelCheckin))
+	g.POST("/:n/ci-waits", h.drive(h.startCIWait))
+	g.GET("/:n/services", h.read(h.listServices))
+	g.POST("/:n/previews", h.drive(h.openPreview))
+	g.POST("/:n/terminal", h.drive(h.openTerminal))
 }
 
 // read wraps a reading handler with the scope check tasks:read.
@@ -187,6 +252,9 @@ type View struct {
 	CreatedAt      string       `json:"created_at"`
 	ArchivedAt     *string      `json:"archived_at"`
 	FilesDeletedAt *string      `json:"files_deleted_at"`
+	// IdleTimeoutM is how many minutes after its last turn the idle task
+	// may sleep.
+	IdleTimeoutM int `json:"idle_timeout_m"`
 }
 
 // task is a stored task.
@@ -215,6 +283,9 @@ type task struct {
 	archivedAt     sql.NullString
 	filesDeletedAt sql.NullString
 	createdAt      string
+	idleTimeoutM   int
+	wokenBy        string
+	services       string
 }
 
 // taskColumns are the columns a task is read from, in the order scanTask
@@ -222,7 +293,8 @@ type task struct {
 // outpost_workspaces w.
 const taskColumns = `t.id, t.number, t.title, t.workspace_id, w.name, t.base_branch, t.branch, t.agent, t.model,
 	t.prompt, t.session_id, t.agent_session_id, t.owner_id, t.account_id, t.state, t.failure, t.scripts,
-	t.container_id, t.fork_url, t.setup_done, t.prompt_sent, t.archived_at, t.files_deleted_at, t.created_at`
+	t.container_id, t.fork_url, t.setup_done, t.prompt_sent, t.archived_at, t.files_deleted_at, t.created_at,
+	t.idle_timeout_m, t.woken_by, t.services`
 
 const taskFrom = ` FROM outpost_tasks t JOIN outpost_workspaces w ON w.id = t.workspace_id`
 
@@ -233,7 +305,7 @@ func scanTask(row scanner) (*task, error) {
 	err := row.Scan(&t.id, &t.number, &t.title, &t.workspaceID, &t.workspaceName, &t.baseBranch, &t.branch,
 		&t.agent, &t.model, &t.prompt, &t.sessionID, &t.agentSessionID, &t.ownerID, &t.accountID, &t.state,
 		&t.failure, &t.scripts, &t.containerID, &t.forkURL, &t.setupDone, &t.promptSent, &t.archivedAt,
-		&t.filesDeletedAt, &t.createdAt)
+		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +329,7 @@ func (t *task) view() View {
 	v := View{
 		Number: t.number, Title: t.title, Workspace: WorkspaceRef{ID: t.workspaceID, Name: t.workspaceName},
 		BaseBranch: t.baseBranch, Branch: t.branch, Agent: t.agent, Model: t.model, Owner: t.ownerID,
-		State: t.state, Scripts: []ScriptRun{}, CreatedAt: t.createdAt,
+		State: t.state, Scripts: []ScriptRun{}, CreatedAt: t.createdAt, IdleTimeoutM: t.idleTimeoutM,
 	}
 	if t.failure.Valid {
 		v.Failure = &t.failure.String
@@ -451,10 +523,10 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
-		   owner_id, account_id, state, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   owner_id, account_id, state, created_at, last_client_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uuid.NewString(), n, title, r.ws.ID, r.baseBranch, Branch(n), r.agent, r.model, r.prompt,
-		ownerID, r.account.ID, StateQueued, time.Now().UTC().Format(audit.TimeLayout)); err != nil {
+		ownerID, r.account.ID, StateQueued, time.Now().UTC().Format(audit.TimeLayout), h.Runner.stamp()); err != nil {
 		return 0, fmt.Errorf("storing the task: %w", err)
 	}
 	if _, err := events.Publish(ctx, tx, events.Task(events.TaskCreated, n, ownerID, map[string]any{
@@ -510,6 +582,9 @@ func (h *Handlers) setup(c echo.Context) error {
 	t, err := h.owned(c)
 	if err != nil {
 		return err
+	}
+	if t.state == StateAsleep {
+		return echo.NewHTTPError(http.StatusConflict, MsgAsleep)
 	}
 	if t.state != StateIdle && t.state != StateWorking {
 		return echo.NewHTTPError(http.StatusConflict, MsgNotRunning)

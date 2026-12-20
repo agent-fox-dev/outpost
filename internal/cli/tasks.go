@@ -76,6 +76,7 @@ func newTasksCmd() *cobra.Command {
 		},
 		newTranscriptCmd(),
 	)
+	tasks.AddCommand(newWaitCmds()...)
 	return tasks
 }
 

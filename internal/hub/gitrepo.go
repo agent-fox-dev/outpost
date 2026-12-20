@@ -177,3 +177,14 @@ func (g *git) Guarantee() string { return GuaranteeGit }
 
 // Name is the repository URL.
 func (g *git) Name() string { return g.spec.Repo }
+
+// ResolveRef answers a *CapabilityError: plain Git reports no CI, and a
+// CI wait is all a ref is resolved for.
+func (g *git) ResolveRef(context.Context, string, string) (string, error) {
+	return "", &CapabilityError{Name: CapCI, Reason: ReasonNoCI}
+}
+
+// CIStatus answers a *CapabilityError: plain Git reports no CI.
+func (g *git) CIStatus(context.Context, CIRef) (CIResult, error) {
+	return CIResult{}, &CapabilityError{Name: CapCI, Reason: ReasonNoCI}
+}

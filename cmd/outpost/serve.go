@@ -22,7 +22,7 @@ const enginePingTimeout = 5 * time.Second
 // the annotation auth=none so that apikit's credential resolution, which
 // every client command runs, does not run for it.
 func newServeCmd() *cobra.Command {
-	var adminEmail, teamName, engineSocket, sessionURL string
+	var adminEmail, teamName, engineSocket, sessionURL, taskNetwork string
 	var taskCPUs float64
 	var taskMemoryMB, maxAwake int
 	cmd := &cobra.Command{
@@ -39,7 +39,7 @@ func newServeCmd() *cobra.Command {
 			if eng == nil {
 				eng = engine.NewPodman(engine.ResolveSocket(engineSocket, os.Getenv))
 			}
-			s, err := server.New(cmd.Context(), server.Options{
+			opts := server.Options{
 				AdminEmail:   firstSet(adminEmail, os.Getenv("OUTPOST_ADMIN_EMAIL")),
 				TeamName:     firstSet(teamName, os.Getenv("OUTPOST_TEAM_NAME"), "team"),
 				Stdout:       cmd.OutOrStdout(),
@@ -48,7 +48,10 @@ func newServeCmd() *cobra.Command {
 				TaskMemoryMB: limits.memoryMB,
 				MaxAwake:     limits.maxAwake,
 				SessionURL:   sessionURL,
-			})
+				TaskNetwork:  firstSet(taskNetwork, os.Getenv("OUTPOST_TASK_NETWORK"), "outpost"),
+			}
+			testOptions(&opts)
+			s, err := server.New(cmd.Context(), opts)
 			if err != nil {
 				return err
 			}
@@ -62,6 +65,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().Float64Var(&taskCPUs, "task-cpus", 0, "CPUs of each task's container (env OUTPOST_TASK_CPUS, default 2)")
 	cmd.Flags().IntVar(&taskMemoryMB, "task-memory-mb", 0, "memory of each task's container in MiB (env OUTPOST_TASK_MEMORY_MB, default 4096)")
 	cmd.Flags().IntVar(&maxAwake, "max-awake", 0, "how many tasks may have a running container at once (env OUTPOST_MAX_AWAKE, default 40)")
+	cmd.Flags().StringVar(&taskNetwork, "task-network", "", "the container network task containers join, on which the server reaches their services (env OUTPOST_TASK_NETWORK, default outpost)")
 	cmd.Flags().StringVar(&engineSocket, "engine-socket", "", "the container engine's socket, unix:///path or tcp://host:port (env OUTPOST_ENGINE_SOCKET, else CONTAINER_HOST, default "+engine.DefaultSocket+")")
 	return cmd
 }

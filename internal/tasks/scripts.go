@@ -49,11 +49,14 @@ func (r *Runner) runScript(ctx context.Context, t *task, id, name string, env ma
 	if err != nil || code != 0 {
 		return ScriptRun{}, false, err
 	}
-	// An executable script runs itself, any other is run by sh.
+	// An executable script runs itself, any other is run by sh. A task
+	// does not sleep while one runs.
+	done := r.scriptStarted(t.number)
 	code, out, err := r.runExec(ctx, id, engine.ExecSpec{
 		Cmd: []string{"sh", "-c", `if [ -x "$0" ]; then exec "$0"; else exec sh "$0"; fi`, path},
 		Env: baseEnv(env), Workdir: agent.Workdir, User: agent.User,
 	}, scriptTimeout)
+	done()
 	if err != nil {
 		return ScriptRun{}, false, err
 	}
@@ -105,11 +108,19 @@ func (r *Runner) RerunSetup(n int64) error {
 	if err != nil {
 		return err
 	}
-	return r.goTask(func(ctx context.Context) {
+	// The script counts as running from the request on, so that the task
+	// does not sleep before its goroutine reaches it.
+	done := r.scriptStarted(n)
+	err = r.goTask(func(ctx context.Context) {
+		defer done()
 		if _, _, err := r.runScript(ctx, t, t.containerID, ScriptSetup, nil); err != nil {
 			r.log.Warn("running setup again", "task", n, "error", err)
 		}
 	})
+	if err != nil {
+		done()
+	}
+	return err
 }
 
 // runExec runs an exec to its end with its standard error merged into its

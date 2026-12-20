@@ -37,6 +37,9 @@ const (
 	RoutePutPolicy = "PUT /api/v1/workspaces/{slug}/policy"
 	RouteIssues    = "GET /api/v1/workspaces/{slug}/issues"
 	RouteForks     = "POST /api/v1/workspaces/{slug}/forks"
+	RouteRef       = "GET /api/v1/workspaces/{slug}/scm/refs/{name...}"
+	RouteChanges   = "GET /api/v1/workspaces/{slug}/changes"
+	RouteChecks    = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
 	// RouteGit is every request of git over HTTP, under /git/.
 	RouteGit = "git"
 )
@@ -127,6 +130,25 @@ type workspace struct {
 	revision  int
 	updatedAt string
 	puts      []PolicyPut
+	changes   []Change
+	checks    map[string][]CheckResult // "<number>/<version>" → its check results
+}
+
+// Change is a change of a workspace: its number, state, source (the
+// workspace and branch it lands from) and current version with its head.
+type Change struct {
+	Number          int
+	State           string // draft, open or landed
+	SourceWorkspace string
+	SourceBranch    string
+	Version         int
+	HeadSHA         string
+}
+
+// CheckResult is a check's result on a version of a change.
+type CheckResult struct {
+	Name   string
+	Status string // pending, passed or failed
 }
 
 // Hub is a running fake Parley hub.
@@ -378,6 +400,9 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RoutePutPolicy, h.route(RoutePutPolicy, h.putPolicy))
 	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
 	mux.HandleFunc(RouteForks, h.route(RouteForks, h.createFork))
+	mux.HandleFunc(RouteRef, h.route(RouteRef, h.getRef))
+	mux.HandleFunc(RouteChanges, h.route(RouteChanges, h.listChanges))
+	mux.HandleFunc(RouteChecks, h.route(RouteChecks, h.listChecks))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -807,6 +832,157 @@ func (h *Hub) listIssues(w http.ResponseWriter, r *http.Request) {
 		next = strconv.Itoa(end)
 	}
 	answer(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+}
+
+// Repo answers the repository of the workspace slug, a task fork's
+// included; nil when the hub holds none.
+func (h *Hub) Repo(slug string) *gitrepo.Repo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ws, ok := h.workspaces[slug]; ok {
+		return ws.repo
+	}
+	return nil
+}
+
+// AddChange adds a change to the workspace slug, or replaces the one of
+// the same number.
+func (h *Hub) AddChange(slug string, c Change) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ws := h.workspace(slug)
+	for i := range ws.changes {
+		if ws.changes[i].Number == c.Number {
+			ws.changes[i] = c
+			return
+		}
+	}
+	ws.changes = append(ws.changes, c)
+}
+
+// SetChangeChecks sets the check results of the version of the change
+// number of the workspace slug.
+func (h *Hub) SetChangeChecks(slug string, number, version int, results []CheckResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ws := h.workspace(slug)
+	if ws.checks == nil {
+		ws.checks = map[string][]CheckResult{}
+	}
+	ws.checks[fmt.Sprintf("%d/%d", number, version)] = append([]CheckResult(nil), results...)
+}
+
+// getRef answers the ref object of a branch, named short or in full; a
+// branch the repository lacks is 404 ref_not_found.
+func (h *Hub) getRef(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	branch := strings.TrimPrefix(r.PathValue("name"), "refs/heads/")
+	sha := ws.repo.Head(branch)
+	if sha == "" {
+		fail(w, http.StatusNotFound, "ref_not_found", "ref "+r.PathValue("name")+" not found")
+		return
+	}
+	answer(w, http.StatusOK, map[string]any{
+		"name": "refs/heads/" + branch, "kind": "branch", "sha": sha, "protected": false, "tracking": false, "change": nil,
+	})
+}
+
+// page answers the items from the cursor's offset as one page of a list
+// with the hub's page size.
+func (h *Hub) page(w http.ResponseWriter, r *http.Request, items []map[string]any) {
+	offset := 0
+	if c := r.URL.Query().Get("cursor"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil || n < 0 {
+			fail(w, http.StatusBadRequest, "invalid_request", "cursor is not one the hub gave")
+			return
+		}
+		offset = n
+	}
+	h.mu.Lock()
+	size := h.pageSize
+	h.mu.Unlock()
+	end := min(offset+size, len(items))
+	var next any
+	if end < len(items) {
+		next = strconv.Itoa(end)
+	}
+	out := append([]map[string]any{}, items[min(offset, len(items)):end]...)
+	answer(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next})
+}
+
+// listChanges answers the workspace's changes in the states asked (draft
+// and open by default) whose source is in source_workspace when given.
+func (h *Hub) listChanges(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	states := q["state"]
+	if len(states) == 0 {
+		states = []string{"draft", "open"}
+	}
+	source := q.Get("source_workspace")
+	h.mu.Lock()
+	changes := append([]Change(nil), ws.changes...)
+	h.mu.Unlock()
+	items := []map[string]any{}
+	for _, c := range changes {
+		if !slices.Contains(states, c.State) || (source != "" && c.SourceWorkspace != source) {
+			continue
+		}
+		items = append(items, map[string]any{
+			"workspace_slug": ws.slug, "number": c.Number, "ref": fmt.Sprintf("%s#%d", ws.slug, c.Number),
+			"state": c.State, "target_branch": gitrepo.DefaultBranch,
+			"source":  map[string]any{"workspace_slug": c.SourceWorkspace, "branch": c.SourceBranch},
+			"version": c.Version, "head_sha": c.HeadSHA,
+		})
+	}
+	h.page(w, r, items)
+}
+
+// listChecks answers the check results of the change's version (its
+// current one by default), ordered by name.
+func (h *Hub) listChecks(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, err := strconv.Atoi(r.PathValue("number"))
+	if err != nil {
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	}
+	h.mu.Lock()
+	var change *Change
+	for i := range ws.changes {
+		if ws.changes[i].Number == number {
+			change = &ws.changes[i]
+		}
+	}
+	version := 0
+	if change != nil {
+		version = change.Version
+	}
+	if v := r.URL.Query().Get("version"); v != "" {
+		version, _ = strconv.Atoi(v)
+	}
+	results := append([]CheckResult(nil), ws.checks[fmt.Sprintf("%d/%d", number, version)]...)
+	h.mu.Unlock()
+	if change == nil {
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	}
+	slices.SortFunc(results, func(a, b CheckResult) int { return strings.Compare(a.Name, b.Name) })
+	items := []map[string]any{}
+	for _, c := range results {
+		items = append(items, map[string]any{"name": c.Name, "change": number, "version": version, "status": c.Status})
+	}
+	h.page(w, r, items)
 }
 
 // git serves /git/<org>/<slug>.git/... with HTTP Basic: the password is the

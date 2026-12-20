@@ -1,0 +1,817 @@
+diff --git a/internal/agent/agenttest/agenttest.go b/internal/agent/agenttest/agenttest.go
+index f1adefc..60dc618 100644
+--- a/internal/agent/agenttest/agenttest.go
++++ b/internal/agent/agenttest/agenttest.go
+@@ -40,8 +40,15 @@
+ //	           "mcp: " and the answers' bodies
+ //
+ // Every process appends a run to the record $HOME/fakeagent.json (Record),
+-// and each message it reads to that run, with the time and whether the
+-// agent was idle (every turn so far had written its result) when it came.
++// and each message it reads to that run, with the time, whether the agent
++// was idle (every turn so far had written its result) when it came, and
++// which ports of .agents/services.yaml accepted a connection.
++//
++// Called as fakeweb PORT it is a web service for a task's services: it
++// listens on PORT of every interface and answers a request with status
++// 200 (or N for a path /status/N, after N seconds for a path /sleep/N),
++// the header X-Fake-Web: PORT and the body "<method> <path and query>\n"
++// followed by the request's body.
+ package agenttest
+ 
+ import (
+@@ -103,6 +110,10 @@ type Message struct {
+ 	// ResultWritten is true when no turn was running as the message came,
+ 	// false for a message steered into a running turn.
+ 	ResultWritten bool `json:"result_written"`
++	// Ports are the ports .agents/services.yaml, in the agent's working
++	// directory, declares when the message came, each with whether it
++	// accepted a TCP connection on the loopback interface.
++	Ports map[int]bool `json:"ports,omitempty"`
+ }
+ 
+ // ReadRecord reads the record in the fake agent's home directory; a home
+@@ -126,7 +137,8 @@ var (
+ 	installErr  error
+ )
+ 
+-// Install returns a directory holding the fake agent as claude and codex.
++// Install returns a directory holding the fake agent as claude and codex,
++// and as fakeweb.
+ // It is built once per test process, into a directory of the system's
+ // temporary directory named after its source, which later processes reuse
+ // until the source changes.
+@@ -170,8 +182,10 @@ func build() (string, error) {
+ 	if out, err := cmd.CombinedOutput(); err != nil {
+ 		return "", fmt.Errorf("go build: %v\n%s", err, out)
+ 	}
+-	if err := copyFile(claude, filepath.Join(tmp, "codex")); err != nil {
+-		return "", err
++	for _, name := range []string{"codex", "fakeweb"} {
++		if err := copyFile(claude, filepath.Join(tmp, name)); err != nil {
++			return "", err
++		}
+ 	}
+ 	// Another process may have built it meanwhile; either copy will do.
+ 	if err := os.Rename(tmp, dir); err != nil && !installed(dir) {
+@@ -181,7 +195,7 @@ func build() (string, error) {
+ }
+ 
+ func installed(dir string) bool {
+-	for _, name := range []string{"claude", "codex"} {
++	for _, name := range []string{"claude", "codex", "fakeweb"} {
+ 		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode()&0o111 == 0 {
+ 			return false
+ 		}
+diff --git a/internal/agent/agenttest/fakeagent/main.go b/internal/agent/agenttest/fakeagent/main.go
+index a00eb05..50c887a 100644
+--- a/internal/agent/agenttest/fakeagent/main.go
++++ b/internal/agent/agenttest/fakeagent/main.go
+@@ -10,6 +10,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+@@ -21,6 +22,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/google/uuid"
++	"go.yaml.in/yaml/v4"
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+ )
+@@ -31,8 +33,10 @@ func main() {
+ 		os.Exit(claude(os.Args[1:]))
+ 	case "codex":
+ 		os.Exit(codex(os.Args[1:]))
++	case "fakeweb":
++		os.Exit(fakeweb(os.Args[1:]))
+ 	default:
+-		fmt.Fprintf(os.Stderr, "fakeagent: called as %s, want claude or codex\n", name)
++		fmt.Fprintf(os.Stderr, "fakeagent: called as %s, want claude, codex or fakeweb\n", name)
+ 		os.Exit(2)
+ 	}
+ }
+@@ -121,14 +125,81 @@ func (r *recorder) mcp(call agenttest.MCPCall) {
+ }
+ 
+ func (r *recorder) message(text string, resultWritten bool) {
++	ports := servicePorts()
+ 	r.update(func(rec *agenttest.Record) {
+ 		if r.index < len(rec.Runs) {
+ 			run := &rec.Runs[r.index]
+-			run.Messages = append(run.Messages, agenttest.Message{Text: text, At: time.Now().UTC(), ResultWritten: resultWritten})
++			run.Messages = append(run.Messages, agenttest.Message{Text: text, At: time.Now().UTC(), ResultWritten: resultWritten, Ports: ports})
+ 		}
+ 	})
+ }
+ 
++// servicePorts answers the ports .agents/services.yaml declares, each with
++// whether it accepts a connection on the loopback interface; nil without
++// the file or a port.
++func servicePorts() map[int]bool {
++	data, err := os.ReadFile(filepath.Join(".agents", "services.yaml"))
++	if err != nil {
++		return nil
++	}
++	var file struct {
++		Services []struct {
++			Port int `yaml:"port"`
++		} `yaml:"services"`
++	}
++	if yaml.Unmarshal(data, &file) != nil {
++		return nil
++	}
++	var ports map[int]bool
++	for _, s := range file.Services {
++		if s.Port == 0 {
++			continue
++		}
++		if ports == nil {
++			ports = map[int]bool{}
++		}
++		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port)), time.Second)
++		if err == nil {
++			conn.Close()
++		}
++		ports[s.Port] = err == nil
++	}
++	return ports
++}
++
++// fakeweb serves HTTP on the port of its argument, as the package
++// documents.
++func fakeweb(args []string) int {
++	if len(args) != 1 {
++		return usage("fakeweb takes a port")
++	}
++	port := args[0]
++	fmt.Println("fakeweb listening on", port)
++	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		status := http.StatusOK
++		if v, ok := strings.CutPrefix(r.URL.Path, "/status/"); ok {
++			if n, err := strconv.Atoi(v); err == nil {
++				status = n
++			}
++		}
++		if v, ok := strings.CutPrefix(r.URL.Path, "/sleep/"); ok {
++			if n, err := strconv.ParseFloat(v, 64); err == nil {
++				time.Sleep(time.Duration(n * float64(time.Second)))
++			}
++		}
++		body, _ := io.ReadAll(r.Body)
++		w.Header().Set("X-Fake-Web", port)
++		w.Header().Set("Content-Type", "text/plain")
++		w.WriteHeader(status)
++		fmt.Fprintf(w, "%s %s\n%s", r.Method, r.URL.RequestURI(), body)
++	})
++	if err := http.ListenAndServe(":"+port, handler); err != nil {
++		fmt.Fprintln(os.Stderr, "fakeweb:", err)
++		return 1
++	}
++	return 0
++}
++
+ // output writes JSON lines to standard output, one writer at a time.
+ type output struct {
+ 	mu sync.Mutex
+diff --git a/internal/engine/engine.go b/internal/engine/engine.go
+index f5a0df5..7ccef26 100644
+--- a/internal/engine/engine.go
++++ b/internal/engine/engine.go
+@@ -62,6 +62,9 @@ type Engine interface {
+ 	// Remove removes the container id with force, stopping it first; a
+ 	// container that does not exist is no error. Its volumes remain.
+ 	Remove(ctx context.Context, id string) error
++	// Address answers the host:port at which the server reaches port of
++	// the running container id.
++	Address(ctx context.Context, id string, port int) (string, error)
+ }
+ 
+ // ContainerSpec is a long-lived container to start.
+@@ -76,6 +79,9 @@ type ContainerSpec struct {
+ 	CPUs float64
+ 	// MemoryMB limits the container's memory in MiB; zero means no limit.
+ 	MemoryMB int
++	// Network is the network the container joins; empty is the engine's
++	// default.
++	Network string
+ }
+ 
+ // ExecSpec is one command to run in a running container.
+@@ -198,3 +204,4 @@ func (unavailable) Start(context.Context, ContainerSpec) (string, error) { retur
+ func (unavailable) Exec(context.Context, string, ExecSpec) (Proc, error) { return nil, errNone() }
+ func (unavailable) Stop(context.Context, string) error                   { return errNone() }
+ func (unavailable) Remove(context.Context, string) error                 { return errNone() }
++func (unavailable) Address(context.Context, string, int) (string, error) { return "", errNone() }
+diff --git a/internal/engine/enginetest/local.go b/internal/engine/enginetest/local.go
+index ba17838..1b20487 100644
+--- a/internal/engine/enginetest/local.go
++++ b/internal/engine/enginetest/local.go
+@@ -781,3 +781,8 @@ func (c *closeAtEOF) Read(b []byte) (int, error) {
+ 	}
+ 	return n, err
+ }
++
++// Address is not implemented yet.
++func (l *Local) Address(context.Context, string, int) (string, error) {
++	return "", errors.New("not implemented")
++}
+diff --git a/internal/engine/podman.go b/internal/engine/podman.go
+index 576033a..e896b88 100644
+--- a/internal/engine/podman.go
++++ b/internal/engine/podman.go
+@@ -839,3 +839,8 @@ func (c *connStdin) Close() error {
+ 	}
+ 	return nil
+ }
++
++// Address is not implemented yet.
++func (p *Podman) Address(context.Context, string, int) (string, error) {
++	return "", errors.New("not implemented")
++}
+diff --git a/internal/engine/podman_integration_test.go b/internal/engine/podman_integration_test.go
+index ae80a4f..fdc7b83 100644
+--- a/internal/engine/podman_integration_test.go
++++ b/internal/engine/podman_integration_test.go
+@@ -276,3 +276,29 @@ func TestPodman_ExecKillEndsTheExecAndItsChildren(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A container started on a task network is reached at its address on it.
++func TestPodman_AddressOnTaskNetwork(t *testing.T) {
++	p := realPodman(t)
++	ctx := context.Background()
++	network := fmt.Sprintf("outpost-test-net-%d", time.Now().UnixNano())
++	t.Cleanup(func() { _ = exec.Command("podman", "network", "rm", "-f", network).Run() })
++	id, err := p.Start(ctx, engine.ContainerSpec{Name: fmt.Sprintf("outpost-test-addr-%d", time.Now().UnixNano()), Image: podmanImage, Network: network})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = p.Remove(context.Background(), id) })
++
++	got, err := p.Address(ctx, id, 8080)
++	if err != nil {
++		t.Fatalf("Address: %v", err)
++	}
++	out, err := exec.Command("podman", "inspect", "-f", fmt.Sprintf(`{{(index .NetworkSettings.Networks %q).IPAddress}}`, network), id).Output()
++	if err != nil {
++		t.Fatalf("podman inspect: %v", err)
++	}
++	ip := strings.TrimSpace(string(out))
++	if ip == "" || got != net.JoinHostPort(ip, "8080") {
++		t.Fatalf("Address answered %q, want %s:8080 on %s", got, ip, network)
++	}
++}
+diff --git a/internal/tasks/preview_test.go b/internal/tasks/preview_test.go
+new file mode 100644
+index 0000000..2111da6
+--- /dev/null
++++ b/internal/tasks/preview_test.go
+@@ -0,0 +1,250 @@
++package tasks_test
++
++import (
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/hex"
++	"fmt"
++	"io"
++	"net/http"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// preview is a preview as POST /tasks/{n}/previews answers it.
++type preview struct {
++	URL       string `json:"url"`
++	Port      int    `json:"port"`
++	ExpiresAt string `json:"expires_at"`
++}
++
++// openPreview asks for a preview of port of task n with the credential.
++func (f *fixture) openPreview(t *testing.T, credential string, n int64, port int) *servertest.Response {
++	t.Helper()
++	return f.s.Do(t, http.MethodPost, taskPath(n, "previews"), credential, map[string]any{"port": port})
++}
++
++// previewOf opens a preview of port of task n with the member's key,
++// failing the test on anything but 201.
++func (f *fixture) previewOf(t *testing.T, n int64, port int) preview {
++	t.Helper()
++	r := f.openPreview(t, f.memberKey, n, port)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("opening a preview of port %d: status %d: %s", port, r.Status, r.Body)
++	}
++	var p preview
++	r.JSON(t, &p)
++	return p
++}
++
++// proxied is an answer under /p/.
++type proxied struct {
++	status int
++	header http.Header
++	body   string
++}
++
++// through sends a request without a credential to the path under the
++// preview URL u.
++func (f *fixture) through(t *testing.T, method, u, path, body string) proxied {
++	t.Helper()
++	var in io.Reader
++	if body != "" {
++		in = strings.NewReader(body)
++	}
++	req, err := http.NewRequest(method, f.s.URL+strings.TrimSuffix(u, "/")+path, in)
++	if err != nil {
++		t.Fatal(err)
++	}
++	client := &http.Client{Timeout: 90 * time.Second}
++	resp, err := client.Do(req)
++	if err != nil {
++		t.Fatalf("%s %s%s: %v", method, u, path, err)
++	}
++	defer resp.Body.Close()
++	b, _ := io.ReadAll(resp.Body)
++	return proxied{status: resp.StatusCode, header: resp.Header, body: string(b)}
++}
++
++// errorOf is the error message of an answer, "" when it holds none.
++func (p proxied) errorOf() string {
++	r := servertest.Response{Status: p.status, Header: p.header, Body: []byte(p.body)}
++	return r.ErrorMessage()
++}
++
++// webTask creates a task of a workspace whose services.yaml declares web
++// on a free port, waits for its first turn, and answers it and the port.
++func (f *fixture) webTask(t *testing.T, ws string, extra string) (int64, int) {
++	t.Helper()
++	port := freePort(t)
++	f.gitWorkspace(t, ws, map[string]string{servicesPath: "services:\n" + webService("web", port) + extra})
++	n := f.create(t, f.memberKey, taskBody(ws, "hello", nil)).Number
++	f.waitState(t, n, "idle")
++	return n, port
++}
++
++func TestPreview_Open(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++	n, port := f.webTask(t, "web", "")
++
++	r := f.openPreview(t, f.memberKey, n, port)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("opening a preview: status %d: %s", r.Status, r.Body)
++	}
++	var fields map[string]any
++	r.JSON(t, &fields)
++	if got := sortedKeys(fields); strings.Join(got, ",") != "expires_at,port,url" {
++		t.Fatalf("a preview has the fields %v", got)
++	}
++	var p preview
++	r.JSON(t, &p)
++	ticket, ok := strings.CutPrefix(p.URL, "/p/")
++	if !ok || !strings.HasSuffix(ticket, "/") || p.Port != port || !at(t, p.ExpiresAt).Equal(clock.Now().Add(8*time.Hour)) {
++		t.Fatalf("the preview is %+v, want /p/<ticket>/ of port %d until %v", p, port, clock.Now().Add(8*time.Hour))
++	}
++	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(ticket, "/"))
++	if err != nil || len(raw) < 16 {
++		t.Fatalf("the ticket %q holds %d bytes (%v), want at least 16", ticket, len(raw), err)
++	}
++
++	_, otherKey := f.s.MakeMember(t, "other")
++	if r := f.openPreview(t, otherKey, n, port); r.Status != http.StatusNotFound || r.ErrorMessage() != "task not found" {
++		t.Fatalf("another member: status %d %q, want 404 task not found", r.Status, r.ErrorMessage())
++	}
++	if r := f.openPreview(t, f.memberKey, n, 9999); r.Status != http.StatusBadRequest || r.ErrorMessage() != "port 9999 is not a service of this task" {
++		t.Fatalf("an undeclared port: status %d %q", r.Status, r.ErrorMessage())
++	}
++
++	// An asleep task answers from the services of its last start, without
++	// waking.
++	f.putToSleep(t, clock, n)
++	asleep := f.previewOf(t, n, port)
++	if r := f.openPreview(t, f.memberKey, n, 9999); r.Status != http.StatusBadRequest {
++		t.Fatalf("an undeclared port of an asleep task: status %d", r.Status)
++	}
++	time.Sleep(300 * time.Millisecond)
++	f.wantState(t, n, "asleep", "after a preview was opened")
++
++	// A ticket is honoured only while its user may still open the task.
++	if r := f.s.Do(t, http.MethodDelete, "/api/v1/team/members/"+f.memberID, f.adminKey, nil); r.Status != http.StatusNoContent {
++		t.Fatalf("removing the member: status %d: %s", r.Status, r.Body)
++	}
++	for _, u := range []string{p.URL, asleep.URL} {
++		if got := f.through(t, http.MethodGet, u, "/", ""); got.status != http.StatusNotFound || got.errorOf() != "preview not found" {
++			t.Fatalf("a removed member's preview: status %d %q, want 404 preview not found", got.status, got.errorOf())
++		}
++	}
++	f.wantState(t, n, "asleep", "after a removed member's preview")
++}
++
++func TestPreview_Proxy(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++
++	t.Run("not listening", func(t *testing.T) {
++		t.Parallel()
++		idle := freePort(t)
++		m, _ := f.webTask(t, "quiet", fmt.Sprintf("  - name: idle\n    command: sleep 600\n    port: %d\n", idle))
++		q := f.previewOf(t, m, idle)
++		start := time.Now()
++		got := f.through(t, http.MethodGet, q.URL, "/", "")
++		took := time.Since(start)
++		if got.status != http.StatusBadGateway || !strings.HasPrefix(got.errorOf(), "preview unreachable: ") {
++			t.Fatalf("a port nothing listens on: status %d %q, want 502 preview unreachable", got.status, got.errorOf())
++		}
++		if took < 29*time.Second || took > 45*time.Second {
++			t.Fatalf("the 502 came after %v, want about 30 s", took)
++		}
++	})
++
++	t.Run("service", func(t *testing.T) {
++		t.Parallel()
++		n, port := f.webTask(t, "web", "")
++		p := f.previewOf(t, n, port)
++		got := f.through(t, http.MethodGet, p.URL, "/hello?x=1", "")
++		if got.status != http.StatusOK || got.header.Get("X-Fake-Web") != fmt.Sprint(port) || got.body != "GET /hello?x=1\n" {
++			t.Fatalf("GET through the preview: %d %v %q", got.status, got.header, got.body)
++		}
++		if got := f.through(t, http.MethodGet, p.URL, "/status/418", ""); got.status != http.StatusTeapot {
++			t.Fatalf("the service's status was not passed through: %d", got.status)
++		}
++		if got := f.through(t, http.MethodPost, p.URL, "/echo", "payload"); got.status != http.StatusOK || got.body != "POST /echo\npayload" {
++			t.Fatalf("POST through the preview: %d %q", got.status, got.body)
++		}
++
++		// A request in flight holds the task awake.
++		done := make(chan proxied, 1)
++		go func() { done <- f.through(t, http.MethodGet, p.URL, "/sleep/3", "") }()
++		time.Sleep(time.Second)
++		clock.Advance(31 * time.Minute)
++		f.sleepCheck(t)
++		f.wantState(t, n, "idle", "while a preview request is in flight")
++		if got := <-done; got.status != http.StatusOK {
++			t.Fatalf("the slow request: status %d", got.status)
++		}
++
++		// A request wakes an asleep task and counts as a client action.
++		f.putToSleep(t, clock, n)
++		start := time.Now()
++		got = f.through(t, http.MethodGet, p.URL, "/after", "")
++		if got.status != http.StatusOK || got.body != "GET /after\n" || time.Since(start) > 30*time.Second {
++			t.Fatalf("a preview of the asleep task: %d %q after %v", got.status, got.body, time.Since(start))
++		}
++		if !f.storedTime(t, n, "last_client_at").Equal(clock.Now()) {
++			t.Fatalf("the last client action is %v, want %v", f.storedTime(t, n, "last_client_at"), clock.Now())
++		}
++		if indexOf(f.storedEvents(t, n), "notice", "woken by a preview") < 0 {
++			t.Fatalf("no notice %q: %v", "woken by a preview", noticesOf(f.storedEvents(t, n)))
++		}
++	})
++}
++
++// ticketHash is how a ticket is stored.
++func ticketHash(ticket string) string {
++	sum := sha256.Sum256([]byte(ticket))
++	return hex.EncodeToString(sum[:])
++}
++
++func TestPreview_BadTickets(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++	n, port := f.webTask(t, "web", "")
++	archived, archivedPort := f.webTask(t, "other", "")
++
++	notFound := func(what, u string) {
++		t.Helper()
++		got := f.through(t, http.MethodGet, u, "/", "")
++		if got.status != http.StatusNotFound || got.errorOf() != "preview not found" || got.header.Get("X-Fake-Web") != "" {
++			t.Fatalf("%s: status %d %q, want 404 preview not found", what, got.status, got.errorOf())
++		}
++	}
++	notFound("an unknown ticket", "/p/"+base64.RawURLEncoding.EncodeToString(make([]byte, 32))+"/")
++
++	gone := f.previewOf(t, archived, archivedPort)
++	if r := f.archive(t, archived); r.Status != http.StatusOK {
++		t.Fatalf("archiving: status %d: %s", r.Status, r.Body)
++	}
++	notFound("a ticket of an archived task", gone.URL)
++
++	terminal := base64.RawURLEncoding.EncodeToString([]byte("a terminal ticket of thirty-two!"))
++	if _, err := f.s.DB().SqlDB.Exec(
++		`INSERT INTO outpost_tickets (ticket_hash, kind, task_number, user_id, port, expires_at) VALUES (?, 'terminal', ?, ?, NULL, ?)`,
++		ticketHash(terminal), n, f.memberID, rfc(clock.Now().Add(5*time.Minute)),
++	); err != nil {
++		t.Fatal(err)
++	}
++	notFound("a terminal ticket", "/p/"+terminal+"/")
++
++	p := f.previewOf(t, n, port)
++	opened := clock.Now()
++	clock.Set(opened.Add(8*time.Hour - time.Second))
++	if got := f.through(t, http.MethodGet, p.URL, "/", ""); got.status != http.StatusOK {
++		t.Fatalf("a ticket a second before its expiry: status %d %q", got.status, got.body)
++	}
++	clock.Set(opened.Add(8*time.Hour + time.Second))
++	notFound("an expired ticket", p.URL)
++}
+diff --git a/internal/tasks/services_test.go b/internal/tasks/services_test.go
+new file mode 100644
+index 0000000..1cf22ff
+--- /dev/null
++++ b/internal/tasks/services_test.go
+@@ -0,0 +1,251 @@
++package tasks_test
++
++import (
++	"fmt"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++)
++
++// servicesPath is where a repository declares its services.
++const servicesPath = ".agents/services.yaml"
++
++// freePort answers a TCP port of the loopback interface that nothing
++// listens on.
++func freePort(t *testing.T) int {
++	t.Helper()
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	return l.Addr().(*net.TCPAddr).Port
++}
++
++// webService is a services.yaml entry serving HTTP on port with the fake
++// web service.
++func webService(name string, port int) string {
++	return fmt.Sprintf("  - name: %s\n    command: fakeweb %d\n    port: %d\n", name, port, port)
++}
++
++// service is a service as GET /tasks/{n}/services answers it.
++type service struct {
++	Name    string `json:"name"`
++	Port    *int   `json:"port"`
++	Running bool   `json:"running"`
++}
++
++// services reads task n's services with the member's key.
++func (f *fixture) services(t *testing.T, n int64) []service {
++	t.Helper()
++	r := f.s.Do(t, http.MethodGet, taskPath(n, "services"), f.memberKey, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("listing the services of task %d: status %d: %s", n, r.Status, r.Body)
++	}
++	var body struct {
++		Services []service `json:"services"`
++	}
++	r.JSON(t, &body)
++	return body.Services
++}
++
++// serviceExecs are the execs that started task n's service name, its
++// output written to its log.
++func (f *fixture) serviceExecs(n int64, name string) []enginetest.ExecRecord {
++	var out []enginetest.ExecRecord
++	for _, e := range f.execsOf(n) {
++		if strings.Contains(strings.Join(e.Cmd, " "), homeDir+"/.outpost/services/"+name+".log") {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// portOf answers a service's port as text, "null" for none.
++func portOf(s service) string {
++	if s.Port == nil {
++		return "null"
++	}
++	return fmt.Sprint(*s.Port)
++}
++
++// describe answers the services as name:port:running, in order.
++func describe(svcs []service) []string {
++	out := []string{}
++	for _, s := range svcs {
++		out = append(out, fmt.Sprintf("%s:%s:%t", s.Name, portOf(s), s.Running))
++	}
++	return out
++}
++
++func TestServices_StartOnEveryStart(t *testing.T) {
++	t.Parallel()
++	f, clock := newClockFixture(t)
++	port := freePort(t)
++	yaml := "services:\n" + webService("web", port) + "  - name: worker\n    command: sleep 600\n"
++	f.gitWorkspace(t, "web", map[string]string{servicesPath: yaml})
++	f.sealSecret(t, "member", f.memberID, "SERVICE_TOKEN", "s3cret", nil)
++	n := f.create(t, f.memberKey, taskBody("web", "hello", nil)).Number
++	f.waitState(t, n, "idle")
++
++	msgs := f.received(t, n)
++	if len(msgs) == 0 || !msgs[0].Ports[port] {
++		t.Fatalf("the web service did not accept a connection before the first turn: %+v", msgs)
++	}
++	for _, name := range []string{"web", "worker"} {
++		execs := f.serviceExecs(n, name)
++		if len(execs) != 1 {
++			t.Fatalf("service %s started %d times, want once", name, len(execs))
++		}
++		e := execs[0]
++		if e.User != agentUser || e.Workdir != repoDir || e.Env["SERVICE_TOKEN"] != "s3cret" {
++			t.Fatalf("service %s ran as %q in %q with SERVICE_TOKEN %q, want %s in %s with the secret",
++				name, e.User, e.Workdir, e.Env["SERVICE_TOKEN"], agentUser, repoDir)
++		}
++		for _, v := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"} {
++			if _, ok := e.Env[v]; ok {
++				t.Fatalf("service %s was given the agent's credential variable %s", name, v)
++			}
++		}
++		log := filepath.Join(f.eng.VolumeDir(containerName(n)), "home/.outpost/services", name+".log")
++		if _, err := os.Stat(log); err != nil {
++			t.Fatalf("service %s has no log: %v", name, err)
++		}
++	}
++	want := []string{fmt.Sprintf("web:%d:true", port), "worker:null:true"}
++	if got := describe(f.services(t, n)); !slices.Equal(got, want) {
++		t.Fatalf("the services are %v, want %v", got, want)
++	}
++
++	f.putToSleep(t, clock, n)
++	want = []string{fmt.Sprintf("web:%d:false", port), "worker:null:false"}
++	if got := describe(f.services(t, n)); !slices.Equal(got, want) {
++		t.Fatalf("the services of the asleep task are %v, want %v", got, want)
++	}
++
++	f.sendMessage(t, n, "again", "")
++	eventually(t, "the woken turn", func() bool { return hasAgentText(f.storedEvents(t, n), "echo: again") && f.state(t, n) == "idle" })
++	if !f.lastMessage(t, n, "again").Ports[port] {
++		t.Fatal("the web service did not accept a connection before the woken task's message")
++	}
++	for _, name := range []string{"web", "worker"} {
++		if got := len(f.serviceExecs(n, name)); got != 2 {
++			t.Fatalf("service %s started %d times after the wake, want twice", name, got)
++		}
++	}
++	want = []string{fmt.Sprintf("web:%d:true", port), "worker:null:true"}
++	if got := describe(f.services(t, n)); !slices.Equal(got, want) {
++		t.Fatalf("the services after the wake are %v, want %v", got, want)
++	}
++
++	// The list is the one of the last start.
++	file := filepath.Join(f.eng.VolumeDir(containerName(n)), "repo", servicesPath)
++	if err := os.WriteFile(file, []byte("services:\n"+webService("web", port)), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	f.putToSleep(t, clock, n)
++	f.sendMessage(t, n, "once more", "")
++	eventually(t, "the second woken turn", func() bool {
++		return hasAgentText(f.storedEvents(t, n), "echo: once more") && f.state(t, n) == "idle"
++	})
++	want = []string{fmt.Sprintf("web:%d:true", port)}
++	if got := describe(f.services(t, n)); !slices.Equal(got, want) {
++		t.Fatalf("the services after services.yaml changed are %v, want %v", got, want)
++	}
++	if got := len(f.serviceExecs(n, "worker")); got != 2 {
++		t.Fatalf("the worker no longer declared started again: %d starts", got)
++	}
++}
++
++// lastMessage answers the last message the fake agent received of task n
++// with the text.
++func (f *fixture) lastMessage(t *testing.T, n int64, text string) agenttest.Message {
++	t.Helper()
++	msgs := f.received(t, n)
++	for i := len(msgs) - 1; i >= 0; i-- {
++		if msgs[i].Text == text {
++			return msgs[i]
++		}
++	}
++	t.Fatalf("the agent of task %d never received %q", n, text)
++	return agenttest.Message{}
++}
++
++func TestServices_InvalidFile(t *testing.T) {
++	t.Parallel()
++	f, _ := newClockFixture(t)
++	name32, name33 := strings.Repeat("a", 32), strings.Repeat("a", 33)
++	cases := []struct {
++		name   string
++		file   string // services.yaml; "" for none
++		notice string // the notice; "" for none
++		prefix bool   // notice is a prefix
++		starts []string
++	}{
++		{name: "not yaml", file: "services: [web\n", notice: "services.yaml: cannot read: ", prefix: true},
++		{name: "uppercase name", file: "services:\n  - name: Web\n    command: sleep 600\n",
++			notice: "services.yaml: service name Web must match ^[a-z0-9-]{1,32}$"},
++		{name: "port 0", file: "services:\n  - name: web\n    command: sleep 600\n    port: 0\n",
++			notice: "services.yaml: port must be 1 to 65535"},
++		{name: "port 65536", file: "services:\n  - name: web\n    command: sleep 600\n    port: 65536\n",
++			notice: "services.yaml: port must be 1 to 65535"},
++		{name: "twice", file: "services:\n  - name: web\n    command: sleep 600\n  - name: web\n    command: sleep 601\n",
++			notice: "services.yaml: service web is declared twice"},
++		{name: "no command", file: "services:\n  - name: web\n    command: ''\n",
++			notice: "services.yaml: service web has no command"},
++		{name: "name of 33", file: "services:\n  - name: " + name33 + "\n    command: sleep 600\n",
++			notice: "services.yaml: service name " + name33 + " must match ^[a-z0-9-]{1,32}$"},
++		{name: "port 1", file: "services:\n  - name: web\n    command: sleep 600\n    port: 1\n", starts: []string{"web:1:true"}},
++		{name: "port 65535", file: "services:\n  - name: web\n    command: sleep 600\n    port: 65535\n", starts: []string{"web:65535:true"}},
++		{name: "name of 32", file: "services:\n  - name: " + name32 + "\n    command: sleep 600\n", starts: []string{name32 + ":null:true"}},
++		{name: "no file"},
++	}
++	for i, tc := range cases {
++		files := map[string]string{}
++		if tc.file != "" {
++			files[servicesPath] = tc.file
++		}
++		ws := fmt.Sprintf("ws%d", i)
++		f.gitWorkspace(t, ws, files)
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			n := f.create(t, f.memberKey, taskBody(ws, "hello", nil)).Number
++			eventually(t, "the first turn", func() bool { return hasAgentText(f.storedEvents(t, n), "echo: hello") && f.state(t, n) == "idle" })
++			var notices []string
++			for _, nt := range noticesOf(f.storedEvents(t, n)) {
++				if strings.HasPrefix(nt, "services.yaml") {
++					notices = append(notices, nt)
++				}
++			}
++			switch {
++			case tc.notice == "" && len(notices) > 0:
++				t.Fatalf("notices %q, want none", notices)
++			case tc.notice != "" && (len(notices) != 1 || (tc.prefix && !strings.HasPrefix(notices[0], tc.notice)) || (!tc.prefix && notices[0] != tc.notice)):
++				t.Fatalf("notices %q, want %q", notices, tc.notice)
++			}
++			want := tc.starts
++			if want == nil {
++				want = []string{}
++			}
++			if got := describe(f.services(t, n)); !slices.Equal(got, want) {
++				t.Fatalf("the services are %v, want %v", got, want)
++			}
++			started := 0
++			for _, e := range f.execsOf(n) {
++				if strings.Contains(strings.Join(e.Cmd, " "), "/.outpost/services/") {
++					started++
++				}
++			}
++			if started != len(tc.starts) {
++				t.Fatalf("%d services started, want %d", started, len(tc.starts))
++			}
++		})
++	}
++}
+diff --git a/test/compose/install_test.go b/test/compose/install_test.go
+index 74b692a..3543992 100644
+--- a/test/compose/install_test.go
++++ b/test/compose/install_test.go
+@@ -41,6 +41,7 @@ type composeService struct {
+ 	Restart     string            `yaml:"restart"`
+ 	User        string            `yaml:"user"`
+ 	SecurityOpt []string          `yaml:"security_opt"`
++	Networks    []string          `yaml:"networks"`
+ }
+ 
+ // engineSocketMount is where compose mounts the host's Podman socket: the
+@@ -205,10 +206,22 @@ func TestComposeFile_DeclaresTheInstall(t *testing.T) {
+ 	var file struct {
+ 		Services map[string]composeService `yaml:"services"`
+ 		Volumes  map[string]any            `yaml:"volumes"`
++		Networks map[string]struct {
++			Name string `yaml:"name"`
++		} `yaml:"networks"`
+ 	}
+ 	if err := yaml.Unmarshal(raw, &file); err != nil {
+ 		t.Fatalf("compose.yaml: %v", err)
+ 	}
++	// Task containers join the network outpost, on which the server
++	// reaches their services: compose declares it by that name and joins
++	// the outpost service to it.
++	if net, ok := file.Networks["outpost"]; !ok || net.Name != "outpost" {
++		t.Errorf("compose.yaml declares the networks %+v, want outpost named outpost", file.Networks)
++	}
++	if svc := file.Services["outpost"]; !slices.Contains(svc.Networks, "outpost") {
++		t.Errorf("the outpost service joins the networks %v, want outpost", svc.Networks)
++	}
+ 	svc, ok := file.Services["outpost"]
+ 	if !ok {
+ 		t.Fatal("compose.yaml has no outpost service")

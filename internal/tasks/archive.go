@@ -24,7 +24,8 @@ const StateArchived = "archived"
 const VolumeRetention = 30 * 24 * time.Hour
 
 // Archive archives task n: under the task's lock it sets the task archived
-// with archived_at, cancels its queued messages and cancels the start
+// with archived_at, cancels its queued messages and its scheduled
+// check-ins, and cancels the start
 // running for it; then, once that start has ended, it stops the agent,
 // marked expected, and removes the task's container. The volume stays.
 // The task's place under the awake limit goes to the oldest queued task.
@@ -62,6 +63,11 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 				if err := publishMessage(ctx, tx, t.number, t.ownerID, id, MessageCancelled); err != nil {
 					return err
 				}
+			}
+			// Its check-ins are never delivered.
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_checkins SET state = ? WHERE task_number = ? AND state = ?`,
+				CheckinCancelled, t.number, CheckinScheduled); err != nil {
+				return err
 			}
 			_, err = events.Publish(ctx, tx, events.Task(events.TaskArchived, t.number, t.ownerID,
 				map[string]any{"number": t.number, "from": from}))

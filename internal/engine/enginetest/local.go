@@ -10,15 +10,19 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/creack/pty"
 
 	"github.com/agent-fox-dev/outpost/internal/engine"
 )
@@ -50,6 +54,7 @@ type Local struct {
 	pathDirs   []string
 	failPull   string
 	failStart  string
+	removeHold *removeHold // holds the next Remove, see HoldRemove
 	containers []*container
 	execs      []ExecRecord
 	nextID     int
@@ -64,6 +69,9 @@ type ContainerRecord struct {
 	Volumes  map[string]string
 	CPUs     float64
 	MemoryMB int
+	// Network is the network the container was to join; the local engine
+	// joins none.
+	Network string
 	// Running is true until the container is stopped or removed.
 	Running bool
 	// Removed is true once the container was removed.
@@ -78,6 +86,7 @@ type ExecRecord struct {
 	Env         map[string]string
 	Workdir     string
 	User        string
+	TTY         bool
 }
 
 // container is a started container: its record, the directories its mount
@@ -424,6 +433,23 @@ func (l *Local) FailStart(msg string) {
 	l.failStart = msg
 }
 
+// removeHold is a Remove held by HoldRemove.
+type removeHold struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+// HoldRemove makes the next Remove wait, before it does anything, until
+// release is called; started is closed when that Remove begins to wait.
+func (l *Local) HoldRemove() (started <-chan struct{}, release func()) {
+	h := &removeHold{started: make(chan struct{}), release: make(chan struct{})}
+	l.mu.Lock()
+	l.removeHold = h
+	l.mu.Unlock()
+	var once sync.Once
+	return h.started, func() { once.Do(func() { close(h.release) }) }
+}
+
 // Clear undoes FailPull and FailStart.
 func (l *Local) Clear() {
 	l.mu.Lock()
@@ -514,7 +540,7 @@ func (l *Local) Start(_ context.Context, spec engine.ContainerSpec) (string, err
 	c := &container{
 		rec: ContainerRecord{
 			ID: fmt.Sprintf("local-%d", l.nextID), Name: spec.Name, Image: spec.Image,
-			Volumes: maps.Clone(spec.Volumes), CPUs: spec.CPUs, MemoryMB: spec.MemoryMB, Running: true,
+			Volumes: maps.Clone(spec.Volumes), CPUs: spec.CPUs, MemoryMB: spec.MemoryMB, Network: spec.Network, Running: true,
 		},
 		mounts:  mounts,
 		scratch: scratch,
@@ -563,6 +589,14 @@ func (l *Local) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	l.mu.Lock()
+	h := l.removeHold
+	l.removeHold = nil
+	l.mu.Unlock()
+	if h != nil {
+		close(h.started)
+		<-h.release
+	}
+	l.mu.Lock()
 	c := l.find(id)
 	l.mu.Unlock()
 	if c == nil {
@@ -599,7 +633,7 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
 	noGit := l.noGit[c.rec.Image]
 	pathDirs := slices.Clone(l.pathDirs)
 	l.execs = append(l.execs, ExecRecord{
-		ContainerID: id, Cmd: slices.Clone(spec.Cmd), Env: maps.Clone(spec.Env), Workdir: spec.Workdir, User: spec.User,
+		ContainerID: id, Cmd: slices.Clone(spec.Cmd), Env: maps.Clone(spec.Env), Workdir: spec.Workdir, User: spec.User, TTY: spec.TTY,
 	})
 	l.mu.Unlock()
 
@@ -639,6 +673,9 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
 	cmd.Dir = workdir
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		cmd.Env = append(cmd.Env, k+"="+env[k])
+	}
+	if spec.TTY {
+		return l.startTTY(c, cmd, spec)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// The exec's streams are OS pipes the caller reads to their end,
@@ -709,6 +746,41 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
 	return p, nil
 }
 
+// startTTY starts cmd on a new pseudo-terminal, the leader of a session of
+// its own whose controlling terminal it is.
+func (l *Local) startTTY(c *container, cmd *exec.Cmd, spec engine.ExecSpec) (engine.Proc, error) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	startErr := cmd.Start()
+	tty.Close()
+	if startErr != nil {
+		ptmx.Close()
+		if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("exec %s: command not found", spec.Cmd[0])
+		}
+		return nil, startErr
+	}
+	p := &localProc{pgid: cmd.Process.Pid, tty: ptmx, ttyIn: ttyStdin{f: ptmx}, ttyOut: ttyOutput{f: ptmx}, done: make(chan struct{})}
+	l.mu.Lock()
+	c.procs[p] = true
+	l.running++
+	l.mu.Unlock()
+	go func() {
+		_ = cmd.Wait()
+		p.code = exitCode(cmd.ProcessState)
+		l.mu.Lock()
+		delete(c.procs, p)
+		l.running--
+		l.mu.Unlock()
+		close(p.done)
+	}()
+	return p, nil
+}
+
 // lookPath finds the executable file name in the directories of path,
 // as a shell would; a name with a slash is taken as it is.
 func lookPath(name, path string) (string, error) {
@@ -742,12 +814,29 @@ type localProc struct {
 	stdin  *os.File
 	stdout *closeAtEOF
 	stderr *closeAtEOF
+	// tty is the pseudo-terminal of an exec on one, which ttyIn and
+	// ttyOut write and read.
+	tty    *os.File
+	ttyIn  ttyStdin
+	ttyOut ttyOutput
 	done   chan struct{}
 	code   int
 }
 
-func (p *localProc) Stdin() io.WriteCloser { return p.stdin }
-func (p *localProc) Stdout() io.Reader     { return p.stdout }
+func (p *localProc) Stdin() io.WriteCloser {
+	if p.tty != nil {
+		return p.ttyIn
+	}
+	return p.stdin
+}
+
+func (p *localProc) Stdout() io.Reader {
+	if p.tty != nil {
+		return p.ttyOut
+	}
+	return p.stdout
+}
+
 func (p *localProc) Stderr() io.Reader {
 	if p.stderr == nil {
 		return nil
@@ -780,4 +869,48 @@ func (c *closeAtEOF) Read(b []byte) (int, error) {
 		c.f.Close()
 	}
 	return n, err
+}
+
+// Address answers 127.0.0.1:<port>: an exec of a container is a host
+// process, listening on the host's interfaces. A container that is not
+// running answers an error.
+func (l *Local) Address(_ context.Context, id string, port int) (string, error) {
+	if err := l.check(); err != nil {
+		return "", err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c := l.find(id); c == nil || !c.rec.Running {
+		return "", fmt.Errorf("container %s is not running", id)
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+}
+
+// Resize sets the size of the exec's pseudo-terminal.
+func (p *localProc) Resize(cols, rows int) error {
+	if p.tty == nil {
+		return errors.New("the exec has no terminal")
+	}
+	return pty.Setsize(p.tty, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+}
+
+// ttyStdin writes to an exec's pseudo-terminal; closing it leaves the
+// terminal open for the output, which ends with the exec.
+type ttyStdin struct{ f *os.File }
+
+func (s ttyStdin) Write(b []byte) (int, error) { return s.f.Write(b) }
+func (s ttyStdin) Close() error                { return nil }
+
+// ttyOutput reads an exec's pseudo-terminal and ends, closing it, when
+// the terminal does: once no process holds it, the read fails (EIO on
+// Linux).
+type ttyOutput struct{ f *os.File }
+
+func (o ttyOutput) Read(b []byte) (int, error) {
+	n, err := o.f.Read(b)
+	if err != nil {
+		o.f.Close()
+		return n, io.EOF
+	}
+	return n, nil
 }

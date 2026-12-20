@@ -453,6 +453,13 @@ func (p *Podman) Start(ctx context.Context, spec ContainerSpec) (string, error) 
 		"userns":     map[string]any{"nsmode": "auto"},
 		"privileged": false,
 	}
+	if spec.Network != "" {
+		if err := p.ensureNetwork(ctx, spec.Network); err != nil {
+			return "", err
+		}
+		body["netns"] = map[string]any{"nsmode": "bridge"}
+		body["Networks"] = map[string]any{spec.Network: map[string]any{}}
+	}
 	if len(spec.Volumes) > 0 {
 		vols := make([]namedVolume, 0, len(spec.Volumes))
 		for _, name := range slices.Sorted(maps.Keys(spec.Volumes)) {
@@ -539,7 +546,7 @@ func (p *Podman) exec(ctx context.Context, id string, spec ExecSpec) (*podmanPro
 		"AttachStdin":  true,
 		"AttachStdout": true,
 		"AttachStderr": true,
-		"Tty":          false,
+		"Tty":          spec.TTY,
 		"Cmd":          spec.Cmd,
 	}
 	if len(spec.Env) > 0 {
@@ -567,11 +574,11 @@ func (p *Podman) exec(ctx context.Context, id string, spec ExecSpec) (*podmanPro
 	if err != nil || created.ID == "" {
 		return nil, fmt.Errorf("creating the exec: the engine answered no id (%v)", err)
 	}
-	conn, stream, err := p.upgrade(ctx, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{"Detach": false, "Tty": false})
+	conn, stream, err := p.upgrade(ctx, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{"Detach": false, "Tty": spec.TTY})
 	if err != nil {
 		return nil, fmt.Errorf("starting the exec: %w", err)
 	}
-	return newPodmanProc(p, id, created.ID, conn, stream, spec.MergeStderr), nil
+	return newPodmanProc(p, id, created.ID, conn, stream, spec.MergeStderr, spec.TTY), nil
 }
 
 // upgrade sends a request asking the engine to take the connection over,
@@ -662,6 +669,7 @@ type podmanProc struct {
 	stdin     *connStdin
 	stdout    *io.PipeReader
 	stderr    *io.PipeReader
+	tty       bool          // the exec runs on a terminal: its stream is raw
 	ended     chan struct{} // closed when the stream ended
 
 	waitOnce sync.Once
@@ -669,10 +677,24 @@ type podmanProc struct {
 	err      error
 }
 
-func newPodmanProc(p *Podman, container, id string, conn net.Conn, stream io.Reader, merge bool) *podmanProc {
-	proc := &podmanProc{p: p, container: container, id: id, conn: conn, stdin: &connStdin{conn: conn}, ended: make(chan struct{})}
+func newPodmanProc(p *Podman, container, id string, conn net.Conn, stream io.Reader, merge, tty bool) *podmanProc {
+	proc := &podmanProc{p: p, container: container, id: id, conn: conn, stdin: &connStdin{conn: conn}, tty: tty, ended: make(chan struct{})}
 	outR, outW := io.Pipe()
 	proc.stdout = outR
+	if tty {
+		// A terminal's stream is not multiplexed: it is the terminal's
+		// output as written.
+		go func() {
+			defer close(proc.ended)
+			_, err := io.Copy(unread{outW}, stream)
+			if errors.Is(err, net.ErrClosed) {
+				err = nil
+			}
+			_ = outW.CloseWithError(err)
+			conn.Close()
+		}()
+		return proc
+	}
 	errW := outW
 	if !merge {
 		var errR *io.PipeReader
@@ -836,6 +858,74 @@ func (c *connStdin) Write(p []byte) (int, error) { return c.conn.Write(p) }
 func (c *connStdin) Close() error {
 	if cw, ok := c.conn.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// ensureNetwork creates the network name unless it exists.
+func (p *Podman) ensureNetwork(ctx context.Context, name string) error {
+	err := p.call(ctx, http.MethodGet, "/networks/"+url.PathEscape(name)+"/exists", nil, nil)
+	var ae *apiError
+	if err == nil {
+		return nil
+	}
+	if !errors.As(err, &ae) || ae.status != http.StatusNotFound {
+		return fmt.Errorf("finding the network %s: %w", name, err)
+	}
+	err = p.call(ctx, http.MethodPost, "/networks/create", nil, map[string]any{"name": name})
+	if errors.As(err, &ae) && ae.status == http.StatusConflict {
+		// Created meanwhile by another start.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("creating the network %s: %w", name, err)
+	}
+	return nil
+}
+
+// Address answers the container's address on its network, with the port:
+// the address of its one network with an address, the first by name when
+// it has several.
+func (p *Podman) Address(ctx context.Context, id string, port int) (string, error) {
+	resp, err := p.do(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil, nil)
+	if err != nil {
+		return "", fmt.Errorf("inspecting the container: %w", err)
+	}
+	defer resp.Body.Close()
+	var inspect struct {
+		State struct {
+			Running bool `json:"Running"`
+		} `json:"State"`
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&inspect); err != nil {
+		return "", fmt.Errorf("inspecting the container: %w", err)
+	}
+	if !inspect.State.Running {
+		return "", fmt.Errorf("container %s is not running", id)
+	}
+	for _, name := range slices.Sorted(maps.Keys(inspect.NetworkSettings.Networks)) {
+		if ip := inspect.NetworkSettings.Networks[name].IPAddress; ip != "" {
+			return net.JoinHostPort(ip, strconv.Itoa(port)), nil
+		}
+	}
+	return "", fmt.Errorf("container %s has no address on a network", id)
+}
+
+// Resize sets the size of the exec's terminal through the engine.
+func (pp *podmanProc) Resize(cols, rows int) error {
+	if !pp.tty {
+		return errors.New("the exec has no terminal")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	q := url.Values{"w": {strconv.Itoa(cols)}, "h": {strconv.Itoa(rows)}}
+	if err := pp.p.call(ctx, http.MethodPost, "/exec/"+url.PathEscape(pp.id)+"/resize", q, nil); err != nil {
+		return fmt.Errorf("resizing the exec's terminal: %w", err)
 	}
 	return nil
 }

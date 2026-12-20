@@ -996,6 +996,35 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateTask
+      summary: Set the task's idle timeout
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. An idle task
+        sleeps once its last turn ended idle_timeout_m minutes ago and no
+        client acted on it for 15 minutes. A value other than 5, 10, 15
+        and 30 answers 400 "idle_timeout_m must be 5, 10, 15 or 30".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idle_timeout_m]
+              properties:
+                idle_timeout_m: { type: integer, enum: [5, 10, 15, 30] }
+      responses:
+        "200":
+          description: The task, with its idle timeout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /tasks/{n}/transcript:
     parameters:
@@ -1044,8 +1073,9 @@ paths:
         found". A personal access token needs `tasks:drive`. For a task
         idle or working, .agents/setup runs again in its running container,
         beside a turn that runs, and its outcome is appended to the
-        transcript as a script event; any other state answers 409 "task is
-        not idle or working".
+        transcript as a script event; an asleep task answers 409 "task is
+        asleep; send it a message to wake it", any other state 409 "task
+        is not idle or working".
       responses:
         "202": { description: The setup started }
         "401": { $ref: "#/components/responses/Error" }
@@ -1089,7 +1119,8 @@ paths:
         volume is kept until 30 days after the archive, when it is deleted
         and files_deleted_at set; the task and its transcript stay
         readable. Its place under the awake limit goes to the oldest
-        queued task. An archived task answers 409 "task is archived".
+        queued task. Its scheduled check-ins are cancelled. An archived
+        task answers 409 "task is archived".
       responses:
         "200":
           description: The task, archived
@@ -1097,6 +1128,286 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Task"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/checkins:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: scheduleCheckin
+      summary: Schedule a check-in
+      description: |
+        The task's owner only, or its agent with the session token;
+        anyone else is answered 404 "task not found". A personal access
+        token needs `tasks:drive`. When the check-in falls due, the message
+        "Check-in: <note>", authored by outpost, is delivered to the task
+        as a queued message: at once to an idle task, after the current
+        turn to a working one, and waking an asleep one. The body is
+        checked in this order, and nothing is stored for a refused one:
+        exactly one of at and in_minutes (400 "give either at or
+        in_minutes"), in_minutes at least 1 (400 "in_minutes must be at
+        least 1"), until only with every_minutes (400 "until applies to a
+        repeating check-in"), the note of 1 to 2000 characters (400 "note
+        must be 1 to 2000 characters"); then the first time in the future
+        (400 "a check-in must be in the future") and at most 7 days ahead
+        (400 "a check-in can be at most 7 days ahead"), every_minutes at
+        least 5 (400 "a check-in can repeat at most every 5 minutes"),
+        until at most 7 days from now (400 "a check-in can repeat for at
+        most 7 days") and not before the first time (400 "until must be
+        after the first time"). A repeating check-in's until is 7 days
+        after its creation when absent. An archived task answers 409 "task
+        is archived". Sleeping keeps a task's check-ins; archiving cancels
+        them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                at: { type: string, format: date-time }
+                in_minutes: { type: integer, minimum: 1 }
+                every_minutes: { type: integer, minimum: 5 }
+                until: { type: string, format: date-time }
+                note: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "201":
+          description: The check-in, scheduled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkin"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listCheckins
+      summary: The task's check-ins
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:read`. The scheduled
+        check-ins, or with all=true every one, by next_at, then id.
+      parameters:
+        - name: all
+          in: query
+          required: false
+          description: true lists the check-ins done and cancelled too.
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The check-ins
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkins]
+                properties:
+                  checkins:
+                    type: array
+                    items: { $ref: "#/components/schemas/Checkin" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/checkins/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - name: id
+        in: path
+        required: true
+        description: The check-in's id.
+        schema: { type: integer }
+    delete:
+      operationId: cancelCheckin
+      summary: Cancel a check-in
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. A scheduled
+        check-in is cancelled and never delivered. An id that names no
+        check-in of the task answers 404 "check-in not found".
+      responses:
+        "204": { description: The check-in is cancelled }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/ci-waits:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: waitForCI
+      summary: Wait for the CI of a branch's head
+      description: |
+        The task's owner only, or its agent with the session token;
+        anyone else is answered 404 "task not found". A personal access
+        token needs `tasks:drive`. The ref's head commit is read on the
+        workspace's hub (on Parley in the task's fork) and Outpost asks the
+        hub for its CI every minute; the task may sleep meanwhile. When
+        every check of the commit completed, the wait is passed (each
+        concluded success, neutral or skipped, and one success) or failed,
+        and "CI for <ref> at <sha7>: passed|failed" with one line
+        "<check>: <conclusion>" per check, by name, is delivered to the
+        task as a message by outpost, waking it when asleep; after 60
+        minutes without a result, "No CI result for <ref> at <sha7> after
+        60 minutes". When the ref's head moves while waiting, the wait is
+        replaced by one on the new head, whose 60 minutes start again, with
+        a notice. In this order, nothing stored for a refused wait: no ref
+        answers 400 "ref is required", a hub without CI 409 "capability ci
+        unavailable: plain Git reports no CI", a hub that does not answer
+        503 "hub <name> unreachable: <reason>", a ref the hub does not know
+        400 "ref <ref> not found". An archived task answers 409 "task is
+        archived".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { type: string, description: "The branch, such as outpost/<number>." }
+      responses:
+        "201":
+          description: The wait
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CIWait"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/services:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: listTaskServices
+      summary: List the task's services
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". The services `.agents/services.yaml` declared at the
+        task's last start, in the file's order: each started after
+        `.agents/resume` on every start and wake, in the background as uid
+        1000 in `/outpost/repo` with resume's environment, its output in
+        `/outpost/home/.outpost/services/<name>.log`. `running` is true
+        while the task is awake and the service's process lives; an asleep
+        task lists its services not running. A file that cannot be read
+        or breaks a rule (a name not `^[a-z0-9-]{1,32}$`, a port outside
+        1–65535, a name declared twice, no command) starts none, with a
+        notice "services.yaml: <problem>", and lists none.
+      responses:
+        "200":
+          description: The services
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [services]
+                properties:
+                  services:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, port, running]
+                      properties:
+                        name: { type: string }
+                        port: { type: [integer, "null"] }
+                        running: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/previews:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: openPreview
+      summary: Open a preview of a service's port
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. Answers a URL
+        `/p/<ticket>/`, valid 8 hours and bound to the caller, the task and
+        the port, under which every request is proxied to that port in the
+        task's container without a credential, waking the task when asleep
+        and holding it awake while in flight. The port must be one a
+        service of the task's last start declares: else 400 "port <p> is
+        not a service of this task". An asleep task is not woken by the
+        call. A ticket is valid up to and including `expires_at`. A ticket
+        that is unknown, expired, of an archived task, of a user who may no
+        longer open the task or not a preview ticket answers 404 "preview
+        not found" under /p/; a port that does not answer within 30 s answers
+        502 "preview unreachable: <reason>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [port]
+              properties:
+                port: { type: integer }
+      responses:
+        "201":
+          description: The preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, port, expires_at]
+                properties:
+                  url: { type: string, description: "/p/<ticket>/" }
+                  port: { type: integer }
+                  expires_at: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/terminal:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: openTerminal
+      summary: Open a terminal in the task's container
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. Answers a URL
+        `/t/<ticket>`, usable once within 5 minutes (up to and including
+        `expires_at`), bound to the caller and the task; an asleep task is
+        woken ("woken by the terminal") and the answer does not wait for
+        it. A WebSocket opened on the URL waits up to 60 s for the task's
+        container to run (else HTTP 502 "terminal unavailable: <reason>"),
+        then runs a login shell (`sh -lc 'exec ${SHELL:-sh} -l'`) as uid
+        1000 in `/outpost/repo` on a terminal, with TERM=xterm-256color,
+        HOME=/outpost/home and the session's secrets, never the agent's
+        credential. Binary frames carry input and output; a text frame
+        `{"resize": {"cols", "rows"}}` sets the terminal's size. The
+        connection keeps the task awake; closing it ends the shell, and the
+        shell's end closes it. A used, expired, unknown or non-terminal
+        ticket, one of an archived task or of a user who may no longer
+        open the task, answers HTTP 404 "terminal not found".
+      responses:
+        "201":
+          description: The terminal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url: { type: string, description: "/t/<ticket>" }
+                  expires_at: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -1120,8 +1431,12 @@ paths:
         session, when it is not running. To a task queued or starting, or
         working with mode queue, the message is stored queued and delivered
         after the current turn's result, one per turn, in the order sent;
-        its user event is appended when it is delivered. With mode steer to
-        a working Claude Code task its user event is appended and the
+        its user event is appended when it is delivered. To an asleep task
+        the message is stored queued and the task woken: it is admitted
+        like a new start, runs .agents/resume and its services, appends the
+        notice "woken by a message", and then takes the message as its next
+        turn. With mode steer to a working Claude Code task its user event
+        is appended and the
         message is written to the agent during the current turn; a working
         Codex task answers 409 "codex takes messages between turns; send it
         queued". A refused message is not stored.
@@ -2380,7 +2695,7 @@ components:
     Task:
       type: object
       required: [number, title, workspace, base_branch, branch, agent, model, owner, state, failure, scripts,
-        created_at, archived_at, files_deleted_at]
+        created_at, archived_at, files_deleted_at, idle_timeout_m]
       properties:
         number: { type: integer }
         title: { type: string }
@@ -2397,10 +2712,13 @@ components:
         owner: { type: string, description: "The owner's user id." }
         state:
           type: string
-          enum: [queued, starting, working, idle, failed, archived]
+          enum: [queued, starting, working, idle, asleep, failed, archived]
           description: |
             queued while as many tasks are awake (starting, working or
-            idle) as the awake limit allows; failed when a start failed.
+            idle) as the awake limit allows; asleep when its container was
+            removed for idleness, its volume kept, until a message, a
+            preview, the terminal, a check-in or a CI result wakes it;
+            failed when a start failed.
         failure:
           type: [string, "null"]
           description: Why the last start failed; null unless failed.
@@ -2414,6 +2732,35 @@ components:
           type: [string, "null"]
           format: date-time
           description: When the volume of the task, archived more than 30 days before, was deleted.
+        idle_timeout_m:
+          type: integer
+          enum: [5, 10, 15, 30]
+          description: Minutes after its last turn the idle task may sleep; 5 for a new task.
+
+    Checkin:
+      type: object
+      required: [id, next_at, every_minutes, until, note, state, created_at]
+      properties:
+        id: { type: integer }
+        next_at: { type: string, format: date-time, description: "When it falls due next." }
+        every_minutes: { type: [integer, "null"], description: "The repeat; null for a single check-in." }
+        until:
+          type: [string, "null"]
+          format: date-time
+          description: The last time a repeating check-in may fall due; null for a single one.
+        note: { type: string }
+        state: { type: string, enum: [scheduled, done, cancelled] }
+        created_at: { type: string, format: date-time }
+
+    CIWait:
+      type: object
+      required: [id, ref, sha, state, started_at]
+      properties:
+        id: { type: integer }
+        ref: { type: string }
+        sha: { type: string, description: "The commit whose CI is waited for." }
+        state: { type: string, enum: [waiting, passed, failed, timed_out, replaced] }
+        started_at: { type: string, format: date-time }
 
     TaskScript:
       type: object

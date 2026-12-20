@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "sleep_wake_and_waiting",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T16:42:04Z",
   "activation": {
     "profile": "full",
     "intent_hash": "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c",
@@ -15,31 +15,1180 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestSleep_AfterIdleAndNoClient",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/sleep_test.go",
+              "red": "cc98a183c7832a8e9e70747c5ba2ada0f20b8dd3301b8084f0832c47408ceaa3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestIdleTimeout_Set",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/sleep_test.go",
+              "red": "cc98a183c7832a8e9e70747c5ba2ada0f20b8dd3301b8084f0832c47408ceaa3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestSleep_Rule",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/sleep_test.go",
+              "red": "cc98a183c7832a8e9e70747c5ba2ada0f20b8dd3301b8084f0832c47408ceaa3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestSleep_FreesASlot",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/sleep_test.go",
+              "red": "cc98a183c7832a8e9e70747c5ba2ada0f20b8dd3301b8084f0832c47408ceaa3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestSleep_NotWhileBusy",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/sleep_test.go",
+              "red": "cc98a183c7832a8e9e70747c5ba2ada0f20b8dd3301b8084f0832c47408ceaa3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestWake_OnMessage",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/wake_test.go",
+              "red": "897c969723c48421b3ac4e89a03aa06572844a07bc0bde863b5a2c1b4bd0788f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestWake_Triggers",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/wake_test.go",
+              "red": "897c969723c48421b3ac4e89a03aa06572844a07bc0bde863b5a2c1b4bd0788f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestWake_AtTheLimit",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/wake_test.go",
+              "red": "897c969723c48421b3ac4e89a03aa06572844a07bc0bde863b5a2c1b4bd0788f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestWake_NotArchivedOrFailed",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/wake_test.go",
+              "red": "897c969723c48421b3ac4e89a03aa06572844a07bc0bde863b5a2c1b4bd0788f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestWake_NewSessionToken",
+              "failed": {
+                "at": "2026-12-20T15:51:46Z",
+                "tree": "b7e7c95cf74bf9e51d14628dcd4fa1009e514284",
+                "commit": "ffe40f0f7576c6d9670bfd2255d1b1ba44d02b68",
+                "patch": "48149db4eefda74cd09871b15f4e2ffc85032cb6b08c0c1f6db21ef9e2240e7e"
+              },
+              "passed": {
+                "at": "2026-12-20T15:56:33Z",
+                "tree": "40953732bfd8e7bdde8d2e7c3db975d585ec6988"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/wake_test.go",
+              "red": "897c969723c48421b3ac4e89a03aa06572844a07bc0bde863b5a2c1b4bd0788f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "220ed75ee70d08cdc6ef84da563e7026ae725f687451f660ad060cfe77e78f03"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "sha256": "220d6f59a2eeec26bbc359d074712d5be504ce6c421f9c11c5d25d202dd47868"
+        },
+        {
+          "path": "cmd/outpost/engine_podman.go",
+          "sha256": "9af50c59893d10652917e969861ea33a442189745ed9e5c7b9e7bf33bb3322ff"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "1014b6fdfa6f49815ef05356a84034531d0cdc6a3f794b1c075437f230bc3523"
+        },
+        {
+          "path": "internal/events/hooks.go",
+          "absent": true
+        },
+        {
+          "path": "internal/events/stream.go",
+          "sha256": "424e4e216d56be75c2e492f985e5b915de496e20069bb64df4cbee471183f30b"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "f1e7eea68496fa9f2de32f5d545c2e72d97131f47a8ec24928eff7c10ab0e4b6"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "4dd5769abef9318251e98f344bab863decba5c72f5f64d8bd8c9c5bf5644bd98"
+        },
+        {
+          "path": "internal/sessions/renew.go",
+          "sha256": "8f128825398385e6283a8a22391f092bc5e32aa42864a30f9d418a32b13354e4"
+        },
+        {
+          "path": "internal/sessions/tokens.go",
+          "sha256": "f31b2406f294140f204ba3e47da05b38a0f715790a7f865f030bb36ce3ff877c"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "ec703f7461fcb3c5f716a624e138881917f2e8608ee35a06dd888c23b1a7ca88"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "c7966d811225dd5eafebdb7954487e4912764712984e4b5cfb2ae41a771bc364"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "sha256": "a0acb3d503d813b3007e37ecdd259d6e61835cf220318985e3dc9931847e9c65"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "59c35e98b7061d45afd70df11c4168658a3489e51d7bba61610f75d5b14b1adb"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "e134b12fee252f91c02719f7368ea57b8598d0e0ebd5c4d437cb161837410e82"
+        },
+        {
+          "path": "internal/tasks/scripts.go",
+          "sha256": "6dbe4499f859461908f4c694ec506fee5a0dfc40edb70698e2bc86d7dc7ee701"
+        },
+        {
+          "path": "internal/tasks/sleep.go",
+          "sha256": "ec7f0b01d5a86c0030fedf77fff599a99ae70bfc37899db5982fbfa02c64241f"
+        },
+        {
+          "path": "internal/tasks/sleep_test.go",
+          "sha256": "cc98a183c7832a8e9e70747c5ba2ada0f20b8dd3301b8084f0832c47408ceaa3"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "ac00e91a344c8743f5e8aa21be4d1c5f77e53ce668f06bdae25182b982c91a2a"
+        },
+        {
+          "path": "internal/tasks/wake.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/wake_test.go",
+          "sha256": "897c969723c48421b3ac4e89a03aa06572844a07bc0bde863b5a2c1b4bd0788f"
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Schedule",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Limits",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Due",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Cancel",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_MissedWhileDown",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_MCPTools",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            },
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "8a776013f8b354acaa22e6cdea37a18ce7c543b13cf99a5a7ebfb2327c93c282"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "7b0fdec8ae3aa8a1163074c1a0b93a982c6f749136dd4c38b3f6c0e33e35225a"
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "8a776013f8b354acaa22e6cdea37a18ce7c543b13cf99a5a7ebfb2327c93c282"
+        },
+        {
+          "path": "internal/mcp/tools.go",
+          "sha256": "e15166cd19a4f281c966e66f46a273185f3d09ef9a0cee533f9e51bdd25c6548"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "8d52335169bb85865868a672978e8c8e3dbe127f19f4659acf90eafb6066f6bd"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "68653fe6b594a17ff31d5ef026085f67247ef471be7f6b643d29198630d3ae87"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "c7966d811225dd5eafebdb7954487e4912764712984e4b5cfb2ae41a771bc364"
+        },
+        {
+          "path": "internal/tasks/checkins.go",
+          "sha256": "569a3e0c906392d742a76dd366b35a14d4feaacca889a8a1c185a4d067b70ac3"
+        },
+        {
+          "path": "internal/tasks/checkins_test.go",
+          "sha256": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c"
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_Start",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            },
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "5ad321c798be8e418237c66e7a89d0515053b3e2f516b44ac5ec84a4a254c509"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_Result",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_Timeout",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_NewerPush",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCIWait_NoCI",
+              "failed": {
+                "at": "2026-12-20T16:08:16Z",
+                "tree": "3d2b43631fa8a7148aba71d744d99dc34a2e0839",
+                "commit": "3b9929a7c08c95282d930378da44c64e6528f83a",
+                "patch": "06cb41b9fde6e38ebb1bce5115d640c5105be28fea2224a79fb18f3f5cec76fb"
+              },
+              "passed": {
+                "at": "2026-12-20T16:10:34Z",
+                "tree": "f1b34e28b61db7c9f530fdb75449368c03c1836c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/ciwait_test.go",
+              "red": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "fa7c8edb7c8a59965065b035ac5231f67a4c297fae554c04d4da6afa1781d97c"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "9397673a75454fd4be3d4452f4188575e0ecda530bf6664dd0e2a6ae301492f5"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "25a4de88ef69aa1fd67d5299fb58c3fded429e8676ce3fea8de4e842cd5fb935"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "93553a0d6ea12e2d4776e0fabcb435b486a70e62c4e1a8127f38616f7974766f"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "b0b0e37db11f598ac04a8d02f6a2584fb616ab59426ffa4c8f164966272f5da1"
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "5ad321c798be8e418237c66e7a89d0515053b3e2f516b44ac5ec84a4a254c509"
+        },
+        {
+          "path": "internal/mcp/tools.go",
+          "sha256": "ac73347d446d922acca5a7fcf4be86c068b059023abd99f2509bfc8cc053898a"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "8d52335169bb85865868a672978e8c8e3dbe127f19f4659acf90eafb6066f6bd"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "6c912ec716b2913274d4b46c4b5540026b5e67e98753dd69bd48a958df56a7c1"
+        },
+        {
+          "path": "internal/tasks/ciwait.go",
+          "sha256": "9afc1900d2edfc8386d71dd01e4e872b7e9768da792687320e3163a858e334cb"
+        },
+        {
+          "path": "internal/tasks/ciwait_test.go",
+          "sha256": "a3cb8da1658661e6367d451d52b76d16f91613a86f29abb8adde8cddc205c3e7"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "96df6e574ef55728b20b7e3a32f92a17450e33ff267c19a8a51f60028c36d966"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "deb8b80b7907e0105732459142c82791db8a5c7cd322a42c64d0b8f322bdeddc"
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestServices_StartOnEveryStart",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/services_test.go",
+              "red": "142a42f7053f39472143efb77f532766b832f0599e89c5ece498de657e2737ac"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestServices_InvalidFile",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/services_test.go",
+              "red": "142a42f7053f39472143efb77f532766b832f0599e89c5ece498de657e2737ac"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPreview_Open",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/preview_test.go",
+              "red": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPreview_Proxy",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            },
+            {
+              "test": "./test/compose:TestComposeFile_DeclaresTheInstall",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/preview_test.go",
+              "red": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+            },
+            {
+              "path": "test/compose/install_test.go",
+              "red": "d0bf2eb19507db3cc8c03b806fccf93e6ab5130e6edf43097e92c56647b03cfa"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPreview_BadTickets",
+              "failed": {
+                "at": "2026-12-20T16:16:06Z",
+                "tree": "e2a5f2e544ac7b60d8198d915b4cadadef76b35b",
+                "commit": "a4835900f5740b6d566cd8144077a145ac0a2392",
+                "patch": "d12ce306935e2f366cf7efe90ae33dd694d9da350445318041a4639ff1e9ddc9"
+              },
+              "passed": {
+                "at": "2026-12-20T16:24:02Z",
+                "tree": "ab6481720c582f71a9ac8b615c56d76b2618710b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/preview_test.go",
+              "red": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "fbea5c8aec6839e258ea02694f066baa107cde55fd730f8055991e9a99bb3a9e"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "bb05a901b81198a89b20f6b40c9e485c637387548bf045d0c5e27854068d696e"
+        },
+        {
+          "path": "compose.yaml",
+          "sha256": "36bc370ecfc53d395f0e42aa3adb4d91d5a9d101e2bcb70c7770d76fa9c713ab"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "195c7bdcaa5c90cb919ecff87fa22e3a3b10f4ad6a35bd4b44853cc58adfa3d0"
+        },
+        {
+          "path": "internal/engine/engine.go",
+          "sha256": "a1d628d6b5595061b7121342adbe9240679e4634912662afaa5a154f52661115"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "53af8ad0f73be4ce1ff44a1b301eace67c304eed3543114fbfbe0eabaf576101"
+        },
+        {
+          "path": "internal/engine/podman.go",
+          "sha256": "03abeed3aa87f4b98099a7f4f524dde89cffb3cb13ac468ba66ec9de4e216b22"
+        },
+        {
+          "path": "internal/engine/podman_integration_test.go",
+          "sha256": "9e9b9726b27dacfda480a7acff50ab2fdb95100f3ea35e4a4c5dd46efeb20d82"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "8d52335169bb85865868a672978e8c8e3dbe127f19f4659acf90eafb6066f6bd"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "c3972170a021753b404386a3b8f7ab8a5e5b6011bbd5acd3560a18d0c899e1f2"
+        },
+        {
+          "path": "internal/tasks/preview.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/preview_test.go",
+          "sha256": "90d79eb2054a8421a11e3c8b713d056ab0a85f0824b17f90a7a66db31ae15f8f"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "64383c3b9f7cae5b23337168452a52b5dc1936745992dde73e7e01ed743ecaf7"
+        },
+        {
+          "path": "internal/tasks/services.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/services_test.go",
+          "sha256": "142a42f7053f39472143efb77f532766b832f0599e89c5ece498de657e2737ac"
+        },
+        {
+          "path": "internal/tasks/tickets.go",
+          "absent": true
+        },
+        {
+          "path": "test/compose/install_test.go",
+          "sha256": "d0bf2eb19507db3cc8c03b806fccf93e6ab5130e6edf43097e92c56647b03cfa"
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTerminal_Session",
+              "failed": {
+                "at": "2026-12-20T16:26:36Z",
+                "tree": "27e4ba8cf50c904ba9e3a6b01fc0321e1e7def6e",
+                "commit": "7c1f1d5eadc5ae6d70e305d850e3bf8dca41c16c",
+                "patch": "bd9152bd9a75b8eccd996d53983377ce188420dccd4e852af33e37c3bef151cc"
+              },
+              "passed": {
+                "at": "2026-12-20T16:32:14Z",
+                "tree": "a680702fab595a8f2da67e6d3e89671c2e1cb574"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/terminal_test.go",
+              "red": "4d60a8d13db894da6773b011a01d4eafcad67dcad3c90759746001c9e7e234ce"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "15a6f8b240e8837a215e5297bd5bce8a33504cb43e7180f941bbe251940f1aab"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "906224b365e9114a7501096d51d8706465d4876060f5b61ec39fd8ddd546bff9"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "5ef544a36928240eee79193239488d68283567ff869f86e16a0a9e3b1b8e7850"
+        },
+        {
+          "path": "internal/engine/engine.go",
+          "sha256": "66686c47a18673dc409d14054098743473d6e97930d384049993860a430fe871"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "c00f6ab21b79a7c7136804b2aa8b32acb38ca6feb532c594704677d9190cf79e"
+        },
+        {
+          "path": "internal/engine/podman.go",
+          "sha256": "a767641175bf4571fec0ee65e47a5658ede4f150b0848f50b59a124b2c28a70e"
+        },
+        {
+          "path": "internal/engine/podman_integration_test.go",
+          "sha256": "90f6e9733ebd1a6b3d667080f92784a45381be67be71c5fe18aaaedd5f1e8431"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "6963da17cb93f69bc47dd2829b49c566dc4dc32f7d9f2cc767a2a6d6be1a1d7b"
+        },
+        {
+          "path": "internal/tasks/terminal.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/terminal_test.go",
+          "sha256": "4d60a8d13db894da6773b011a01d4eafcad67dcad3c90759746001c9e7e234ce"
+        },
+        {
+          "path": "internal/tasks/tickets.go",
+          "sha256": "3f1e7cad97ec53e19f878e043d333d06cf9ab6c1a686df7b96b67c61b3fddf78"
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWaitCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-20T16:35:26Z",
+                "tree": "2e62f704e7429ed5b27720dfc369bd4130818f6b",
+                "commit": "c7f5ff52be3c236a12fde6a005615ac4c14e6559",
+                "patch": "24828d7a8c222d9c5beb420c7aa0820868c4f510cb25dead209512eaabc407de"
+              },
+              "passed": {
+                "at": "2026-12-20T16:38:31Z",
+                "tree": "760e01f12bebfe39461a2b873c44dd9a6cb09d1d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_wait_test.go",
+              "red": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestTerminalCommand",
+              "failed": {
+                "at": "2026-12-20T16:35:26Z",
+                "tree": "2e62f704e7429ed5b27720dfc369bd4130818f6b",
+                "commit": "c7f5ff52be3c236a12fde6a005615ac4c14e6559",
+                "patch": "24828d7a8c222d9c5beb420c7aa0820868c4f510cb25dead209512eaabc407de"
+              },
+              "passed": {
+                "at": "2026-12-20T16:38:31Z",
+                "tree": "760e01f12bebfe39461a2b873c44dd9a6cb09d1d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_wait_test.go",
+              "red": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWaitCommands_Errors",
+              "failed": {
+                "at": "2026-12-20T16:35:26Z",
+                "tree": "2e62f704e7429ed5b27720dfc369bd4130818f6b",
+                "commit": "c7f5ff52be3c236a12fde6a005615ac4c14e6559",
+                "patch": "24828d7a8c222d9c5beb420c7aa0820868c4f510cb25dead209512eaabc407de"
+              },
+              "passed": {
+                "at": "2026-12-20T16:38:31Z",
+                "tree": "760e01f12bebfe39461a2b873c44dd9a6cb09d1d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_wait_test.go",
+              "red": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "c4fc109c3bd4a5d569a9c6db49a277331ace0a836b3ed19b5f1f3e2f6d93c0ce"
+        },
+        {
+          "path": "go.mod",
+          "sha256": "f197330aa26b2d9e04812bee9432e90bf2920e35f600840bac5b58b28e2ac232"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "feb7ed94ac3cdbca46140ae21d86d3089ece034ea6ffcce0fdce439983f443dd"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "fe60c82390716b4e72534ae958706e4ba1345d02b8f81bfd4b6526f12e70c952"
+        },
+        {
+          "path": "internal/cli/tasks_wait.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/tasks_wait_test.go",
+          "sha256": "bef41d0dd9e9ea7081bb3c9a03657210d377af0d63026e31686944530489ddcc"
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_SleepAndWake",
+              "passed": {
+                "at": "2026-12-20T16:41:59Z",
+                "tree": "34e0e8c8571b81a0a9e531e50acae6056178f078"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "c9998a9e1b7e38fa320b36b4138097e9866a039f357b92e63aa639a6e158476a"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_WaitForCI",
+              "passed": {
+                "at": "2026-12-20T16:41:59Z",
+                "tree": "34e0e8c8571b81a0a9e531e50acae6056178f078"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "c9998a9e1b7e38fa320b36b4138097e9866a039f357b92e63aa639a6e158476a"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

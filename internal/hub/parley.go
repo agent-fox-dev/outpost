@@ -476,3 +476,128 @@ func (p *parley) CreateFork(ctx context.Context, name string) (string, error) {
 	}
 	return fork.HubURL, nil
 }
+
+// workspaceURL is the URL of the workspace slug's path.
+func (p *parley) workspaceURL(slug, path string) string {
+	return p.base + "/api/v1/workspaces/" + url.PathEscape(slug) + path
+}
+
+// ResolveRef reads the ref object of the branch through GET
+// /api/v1/workspaces/{source}/scm/refs/{name}, source being the task fork
+// to read, or the workspace itself when empty; 404 ref_not_found wraps
+// ErrRefNotFound.
+func (p *parley) ResolveRef(ctx context.Context, source, ref string) (string, error) {
+	if source == "" {
+		source = p.spec.Repo
+	}
+	var obj struct {
+		SHA string `json:"sha"`
+	}
+	_, err := p.call.json(ctx, http.MethodGet, p.workspaceURL(source, "/scm/refs/"+refPath(ref)), nil, nil, &obj)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return "", fmt.Errorf("%w: %s", ErrRefNotFound, ref)
+	}
+	if err != nil {
+		return "", err
+	}
+	if obj.SHA == "" {
+		return "", fmt.Errorf("the hub answered no commit for %s", ref)
+	}
+	return obj.SHA, nil
+}
+
+// items reads every page of a Parley list from u into out, following
+// next_cursor.
+func (p *parley) items(ctx context.Context, u string, each func(raw json.RawMessage) error) error {
+	cursor := ""
+	for {
+		page := u
+		if cursor != "" {
+			page += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var list struct {
+			Items      []json.RawMessage `json:"items"`
+			NextCursor *string           `json:"next_cursor"`
+		}
+		if _, err := p.call.json(ctx, http.MethodGet, page, nil, nil, &list); err != nil {
+			return err
+		}
+		for _, raw := range list.Items {
+			if err := each(raw); err != nil {
+				return err
+			}
+		}
+		if list.NextCursor == nil || *list.NextCursor == "" {
+			return nil
+		}
+		cursor = *list.NextCursor
+	}
+}
+
+// CIStatus finds, among the workspace's draft, open and landed changes
+// whose source is in ref.SourceWorkspace, the one whose source branch is
+// ref.Ref at ref.SHA, and reads the check results of that version:
+// Parley reports checks per change version, not per commit. With no such
+// change, or a check still pending, CI is pending; one failed is failed,
+// all passed is passed. A check's conclusion is its status.
+func (p *parley) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
+	source := ref.SourceWorkspace
+	if source == "" {
+		source = p.spec.Repo
+	}
+	q := url.Values{"source_workspace": {source}, "state": {"draft", "open", "landed"}, "limit": {"200"}}
+	number, version := 0, 0
+	err := p.items(ctx, p.url("/changes")+"?"+q.Encode(), func(raw json.RawMessage) error {
+		var c struct {
+			Number int `json:"number"`
+			Source struct {
+				Branch string `json:"branch"`
+			} `json:"source"`
+			Version int    `json:"version"`
+			HeadSHA string `json:"head_sha"`
+		}
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return err
+		}
+		if number == 0 && c.Source.Branch == ref.Ref && c.HeadSHA == ref.SHA {
+			number, version = c.Number, c.Version
+		}
+		return nil
+	})
+	if err != nil || number == 0 {
+		return CIResult{State: CIPending}, err
+	}
+	res := CIResult{}
+	passed, failed := true, false
+	checks := p.url(fmt.Sprintf("/changes/%d/checks", number)) + "?version=" + strconv.Itoa(version) + "&limit=200"
+	err = p.items(ctx, checks, func(raw json.RawMessage) error {
+		var c struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return err
+		}
+		res.Checks = append(res.Checks, CICheck{Name: c.Name, Conclusion: c.Status})
+		switch c.Status {
+		case CIFailed:
+			failed = true
+		case CIPassed:
+		default:
+			passed = false
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return CIResult{}, err
+	case failed:
+		res.State = CIFailed
+	case passed && len(res.Checks) > 0:
+		res.State = CIPassed
+	default:
+		res.State = CIPending
+	}
+	return res, nil
+}
