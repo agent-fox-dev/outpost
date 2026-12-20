@@ -51,10 +51,15 @@ func newEventsCmd() *cobra.Command {
 			connected := false
 			for {
 				err := readStream(ctx, hc, target, client.APIKey(), last, func(id string, data []byte) error {
-					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", data); err != nil {
-						return err
+					// A block without data is the stream's position alone.
+					if data != nil {
+						if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", data); err != nil {
+							return err
+						}
 					}
-					last = id
+					if id != "" {
+						last = id
+					}
 					return nil
 				}, func() { connected = true })
 				if ctx.Err() != nil {
@@ -105,7 +110,8 @@ func streamClient(cmd *cobra.Command) (*http.Client, error) {
 }
 
 // readStream reads GET /events after the id last (none: new events only)
-// and hands each event's id and data line to emit until the stream ends.
+// and hands each event's id and data line to emit until the stream ends; a
+// block with an id and no data is handed over with nil data.
 // A refusal is an *apikit.APIError with the envelope's message.
 func readStream(ctx context.Context, hc *http.Client, target, key, last string, emit func(id string, data []byte) error, opened func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -149,8 +155,13 @@ func readStream(ctx context.Context, hc *http.Client, target, key, last string, 
 		line = strings.TrimRight(line, "\r\n")
 		switch {
 		case line == "":
-			if len(data) > 0 {
+			switch {
+			case len(data) > 0:
 				if err := emit(id, []byte(strings.Join(data, "\n"))); err != nil {
+					return err
+				}
+			case id != "":
+				if err := emit(id, nil); err != nil {
 					return err
 				}
 			}

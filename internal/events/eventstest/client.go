@@ -127,7 +127,13 @@ func (c *Client) read(body io.ReadCloser) {
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		switch {
 		case line == "":
-			if ev.ID == 0 && len(data) == 0 {
+			if len(data) == 0 {
+				// A block without data is dispatched by no client; its id
+				// is the stream's position.
+				if ev.ID != 0 {
+					c.last.Store(ev.ID)
+				}
+				ev = Event{}
 				continue
 			}
 			ev.Data = json.RawMessage(strings.Join(data, "\n"))
@@ -179,7 +185,7 @@ func (c *Client) Comments() []string {
 }
 
 // LastID is the id of the last event the client parsed, handed to Next or
-// not.
+// not, or of a block that carried an id and no data (the stream's start).
 func (c *Client) LastID() int64 { return c.last.Load() }
 
 // Done is closed when the stream has ended.

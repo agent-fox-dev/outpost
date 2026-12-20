@@ -178,6 +178,14 @@ func (h *Handler) serve(c echo.Context) error {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// A stream that starts at the newest event tells the client where, in
+	// a block with an id and no data, which no client dispatches: one the
+	// server ends before it sent an event resumes from there.
+	if c.Request().Header.Get("Last-Event-ID") == "" && c.QueryParam("after") == "" {
+		if _, err := fmt.Fprintf(w, "id: %d\n\n", after); err != nil {
+			return nil
+		}
+	}
 	w.Flush()
 
 	ctx, cancel := context.WithCancel(ctx)

@@ -395,7 +395,9 @@ found`.
   `workspace.state` `{workspace_id, from, to, reason}`. Each event is sent
   as `id`, `event` (its type) and one `data` line holding `{id, at, type,
   task_number | workspace_id, data}`. It starts after `Last-Event-ID`, else
-  after `?after=<id>`, else with new events only; `?task=<n>` keeps one
+  after `?after=<id>`, else with new events only, sending its start first
+  as `id: <start>` with no data, so a client can resume from it;
+  `?task=<n>` keeps one
   task's events (404 `task not found` for a task that is not the caller's).
   An idle stream sends `: keepalive` every 15 s. Events are kept 7 days: an
   older id answers 410 `event <id> is older than 7 days; reload`, an id
@@ -471,7 +473,8 @@ outpost events [--after <id>] [--task <n>]
 
 `events` prints each event as one JSON line, `{id, at, type, task_number |
 workspace_id, data}`, until interrupted (exit 0). When the server ends the
-stream it reconnects after 1 s from the last event printed; a refused
+stream it reconnects after 1 s from the last event printed (or where the
+stream started, before any); a refused
 stream prints the API's error and exits 1. It trusts the CA file of
 `--ca-file` or `AK_CA_FILE`.
 
