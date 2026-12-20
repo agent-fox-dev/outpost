@@ -118,6 +118,25 @@ func (h *Handlers) taskAt(c echo.Context, level MemberRole) (*task, MemberRole, 
 	return t, role, nil
 }
 
+// AnswersFor reports whether the member may answer, for its addressee, a
+// request or decision of task n addressed to addresseeID: the addressee is
+// the task's owner and the member drives the task.
+func AnswersFor(ctx context.Context, q Querier, n int64, addresseeID, userID string) (bool, error) {
+	if n == 0 || userID == "" {
+		return false, nil
+	}
+	var owner string
+	err := q.QueryRowContext(ctx, `SELECT owner_id FROM outpost_tasks WHERE number = ?`, n).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != addresseeID) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	role, err := Role(ctx, q, n, userID)
+	return role >= RoleDriver, err
+}
+
 // noSession refuses a session token: the agent does not change who may
 // reach its task, nor drive it as a person.
 func noSession(next echo.HandlerFunc) echo.HandlerFunc {
@@ -255,6 +274,11 @@ func (h *Handlers) changeAccess(c echo.Context, t *task, change func(context.Con
 	err := h.Runner.write(func() error {
 		return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 			if err := change(ctx, tx); err != nil {
+				return err
+			}
+			// A member who lost drive access drives no more: their queued
+			// messages are cancelled; a running turn finishes.
+			if err := cancelLostDrivers(ctx, tx, t.number); err != nil {
 				return err
 			}
 			var err error

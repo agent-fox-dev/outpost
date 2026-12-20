@@ -166,6 +166,9 @@ func TestMigrate_TranscriptTakesGuardEvents(t *testing.T) {
 	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_transcript (task_id, seq, at, kind, data) VALUES ('t1', 2, '2026-01-01T00:00:01.000Z', 'guard', '{}')`); err != nil {
 		t.Fatalf("a guard event: %v", err)
 	}
+	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_transcript (task_id, seq, at, kind, data) VALUES ('t1', 3, '2026-01-01T00:00:02.000Z', 'turn', '{}')`); err != nil {
+		t.Fatalf("a turn event: %v", err)
+	}
 	var data string
 	if err := db.SqlDB.QueryRow(`SELECT data FROM outpost_transcript WHERE task_id = 't1' AND seq = 1`).Scan(&data); err != nil || data != `{"text":"kept"}` {
 		t.Fatalf("the event before the migration: %v %q", err, data)

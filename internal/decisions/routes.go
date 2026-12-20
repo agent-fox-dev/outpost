@@ -18,16 +18,20 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/events"
+	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
 // The refusals of the decision routes.
 const (
-	MsgNotFound     = "decision not found"
-	MsgOnlyAPerson  = "only a person can answer"
-	MsgCancelled    = "decision cancelled"
-	MsgLongComment  = "comment must be at most 2000 characters"
-	maxCommentRunes = 2000
+	MsgNotFound    = "decision not found"
+	MsgOnlyAPerson = "only a person can answer"
+	MsgCancelled   = "decision cancelled"
+	MsgLongComment = "comment must be at most 2000 characters"
+	// MsgApprovalAddressee refuses a Driver an approval addressed to the
+	// task's owner.
+	MsgApprovalAddressee = "only the addressee can answer an approval"
+	maxCommentRunes      = 2000
 )
 
 // The audit action and subject of an answered decision.
@@ -86,8 +90,9 @@ func View(d Decision) any {
 	return v
 }
 
-// show serves GET /decisions/:id to the decision's addressee and its
-// task's owner; anyone else is answered 404 "decision not found".
+// show serves GET /decisions/:id to the decision's addressee, its task's
+// owner and, for a decision addressed to the owner, the task's Drivers;
+// anyone else is answered 404 "decision not found".
 func (h *Handlers) show(c echo.Context) error {
 	if err := apikit.RequirePermission(c, "tasks", "read"); err != nil {
 		return err
@@ -109,7 +114,11 @@ func (h *Handlers) show(c echo.Context) error {
 		if d.TaskNumber != 0 {
 			_ = h.DB.SqlDB.QueryRowContext(ctx, `SELECT owner_id FROM outpost_tasks WHERE number = ?`, d.TaskNumber).Scan(&owner)
 		}
-		if owner != me {
+		drives, err := tasks.AnswersFor(ctx, h.DB.SqlDB, d.TaskNumber, d.To.ID, me)
+		if err != nil {
+			return err
+		}
+		if owner != me && !drives {
 			return echo.NewHTTPError(http.StatusNotFound, MsgNotFound)
 		}
 	}
@@ -117,7 +126,9 @@ func (h *Handlers) show(c echo.Context) error {
 }
 
 // answer serves POST /decisions/:id/answer {option, comment} for the
-// decision's addressee: the decision is marked answered once, with the
+// decision's addressee, or a Driver of its task for a decision addressed
+// to the task's owner, except an approval, which only its addressee
+// answers: the decision is marked answered once, with the
 // audit entry decision.answer, and after the commit the kind's handler
 // runs; its error is logged and the answer stands.
 func (h *Handlers) answer(c echo.Context) error {
@@ -140,7 +151,15 @@ func (h *Handlers) answer(c echo.Context) error {
 		return err
 	}
 	if d.To.ID != me {
-		return echo.NewHTTPError(http.StatusForbidden, "this decision is addressed to "+d.To.Username)
+		drives, err := tasks.AnswersFor(ctx, h.DB.SqlDB, d.TaskNumber, d.To.ID, me)
+		switch {
+		case err != nil:
+			return err
+		case drives && d.Kind == KindApproval:
+			return echo.NewHTTPError(http.StatusForbidden, MsgApprovalAddressee)
+		case !drives:
+			return echo.NewHTTPError(http.StatusForbidden, "this decision is addressed to "+d.To.Username)
+		}
 	}
 	var body struct {
 		Option  string `json:"option"`

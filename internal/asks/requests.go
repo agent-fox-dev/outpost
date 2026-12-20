@@ -230,10 +230,18 @@ func (h *Handlers) ask(c echo.Context) error {
 	ctx := c.Request().Context()
 	owner := usernameOf(ctx, h.DB.SqlDB, t.ownerID)
 	var notices []string
-	if to != "" && to != t.ownerID && to != owner {
-		notices = append(notices, fmt.Sprintf("request addressed to %s: %s cannot answer for this task", owner, to))
-	}
 	spec.TaskNumber, spec.To, spec.Source = t.number, t.ownerID, SourceRequest
+	if to != "" && to != t.ownerID && to != owner {
+		// A member who drives the task may answer for it; anyone else's
+		// request goes to the owner.
+		var id string
+		_ = h.DB.SqlDB.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? OR username = ? ORDER BY id = ? DESC LIMIT 1`, to, to, to).Scan(&id)
+		if role, err := tasks.Role(ctx, h.DB.SqlDB, t.number, id); err == nil && id != "" && role >= tasks.RoleDriver {
+			spec.To = id
+		} else {
+			notices = append(notices, fmt.Sprintf("request addressed to %s: %s cannot answer for this task", owner, to))
+		}
+	}
 	var a Ask
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		a, err = CreateRequest(ctx, tx, spec)
@@ -323,7 +331,14 @@ func (h *Handlers) answer(c echo.Context) error {
 		return err
 	}
 	if a.ToID != me {
-		return echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
+		// A Driver of the task answers what is addressed to its owner.
+		ok, err := tasks.AnswersFor(ctx, h.DB.SqlDB, a.TaskNumber, a.ToID, me)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
+		}
 	}
 	if err := refuseClosed(a.State); err != nil {
 		return err
@@ -374,7 +389,7 @@ func (h *Handlers) answer(c echo.Context) error {
 		}
 	} else {
 		text := fmt.Sprintf("Answer to %q: %s", a.Text, answer)
-		if err := tasks.Send(ctx, a.TaskNumber, me, text, "a message"); err != nil {
+		if err := tasks.Send(ctx, a.TaskNumber, me, text, "an answer"); err != nil {
 			h.logger().Error(fmt.Sprintf("request %s: message not delivered: %v", a.ID, err))
 		}
 	}

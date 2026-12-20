@@ -1709,6 +1709,30 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/stop:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: stopTask
+      summary: End the running turn
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this". The running turn ends as a stop Outpost expects, with
+        the notice "stopped by <username>", and the answer comes once it
+        has ended, within 10 s; the task is idle and its queued messages
+        stay queued until the next message is sent. With no turn running,
+        409 "no turn is running".
+      responses:
+        "200":
+          description: The task, idle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/services:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -3340,7 +3364,7 @@ components:
         at: { type: string, format: date-time }
         kind:
           type: string
-          enum: [user, agent, tool, result, script, notice, guard]
+          enum: [user, agent, tool, result, script, notice, guard, turn]
         author:
           type: [string, "null"]
           description: The sender's user id for a user event; null for the others.
@@ -3354,7 +3378,13 @@ components:
             output_tail}; notice {text}; guard {id, kind, summary, state:
             held} when the guard holds a risky action, then {id, state:
             asked, request_id, reason} when its owner is asked, and {id,
-            state: allowed or refused, by, reason} when it is decided.
+            state: allowed or refused, by, reason} when it is decided; turn
+            {by: {id, username} or null, account: {id, kind, team}} before
+            each turn, by the member whose message, comment or answer
+            started it (null for the prompt and Outpost's own messages),
+            on the account it runs on: a Driver's message or comment runs
+            on the Driver's own account for the task's agent, else a team
+            key; every other turn on the owner's.
 
     SendMessageRequest:
       type: object

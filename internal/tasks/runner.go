@@ -129,6 +129,9 @@ type agentRun struct {
 	run agent.Run
 	// expected is set before the runner stops the run itself.
 	expected atomic.Bool
+	// account is the account the run's turns run on, which a turn on
+	// another account changes (agentFor); guarded by the task's lock.
+	account storedAccount
 }
 
 // NewRunner returns the runner of the tasks stored in db, running their
@@ -683,10 +686,15 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ar, err := r.runAgent(ctx, t, id, given, false)
+	account, err := accountOf(ctx, r.db, t.accountID)
 	if err != nil {
 		return err
 	}
+	ar, err := r.runAgent(ctx, t, id, given, false, account)
+	if err != nil {
+		return err
+	}
+	r.turnEvent(ctx, t, "", account)
 	r.appendEvent(ctx, t, agent.KindUser, t.ownerID, map[string]any{"text": t.prompt, "mode": ModeQueue})
 	if _, err := r.moveState(ctx, t.number, StateWorking, ""); err != nil {
 		return err
@@ -700,16 +708,12 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 	return r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = 1 WHERE id = ?`, t.id)
 }
 
-// runAgent starts the agent in the container id with the task's
+// runAgent starts the agent in the container id with the account's
 // credential and the secrets given, resuming the task's agent session when
 // resume is set and it has one, and follows its run; task n's lock is
 // held. The agent's session id is stored as soon as the driver knows it,
 // before the agent writes any event.
-func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string, resume bool) (*agentRun, error) {
-	account, err := accountOf(ctx, r.db, t.accountID)
-	if err != nil {
-		return nil, err
-	}
+func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string, resume bool, account storedAccount) (*agentRun, error) {
 	credential, err := r.vault.Open(account.sealed)
 	if err != nil {
 		return nil, fmt.Errorf("opening the credential of task %d: %w", t.number, err)
@@ -742,7 +746,7 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	if err != nil {
 		return nil, failed("agent: %s", err.Error())
 	}
-	ar := &agentRun{run: run}
+	ar := &agentRun{run: run, account: account}
 	r.mu.Lock()
 	closed := r.closed
 	if !closed {
@@ -855,10 +859,14 @@ func (r *Runner) agentTurnStarted(ctx context.Context, t *task) {
 		r.log.Warn("starting the agent's own turn", "task", t.number, "error", err)
 	}
 	if moved {
-		// The turn is the agent's own, not a message's.
+		// The turn is the agent's own, not a message's, on its run's
+		// account.
 		r.setTurn(t.number, Message{})
 		if err := r.startTurn(ctx, t.number); err != nil && !errors.Is(err, errStopping) {
 			r.log.Warn("recording the agent's own turn", "task", t.number, "error", err)
+		}
+		if ar := r.currentRun(t.number); ar != nil {
+			r.turnEvent(ctx, t, "", ar.account)
 		}
 	}
 }
@@ -909,7 +917,11 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	if err != nil {
 		return err
 	}
-	ar, err := r.agentFor(ctx, t)
+	account, by, err := r.turnAccount(ctx, t, m)
+	if err != nil {
+		return err
+	}
+	ar, err := r.agentFor(ctx, t, account)
 	if err != nil {
 		if errors.Is(err, errStopping) {
 			return err
@@ -937,6 +949,7 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	if err != nil {
 		return err
 	}
+	r.turnEvent(ctx, t, by, account)
 	r.appendEvent(ctx, t, agent.KindUser, m.Author, map[string]any{"text": m.Text, "mode": m.Mode})
 	// Recorded before the agent has it: the turn's result may come at once.
 	r.setTurn(t.number, m)
@@ -999,13 +1012,30 @@ func (r *Runner) currentRun(n int64) *agentRun {
 	return nil
 }
 
-// agentFor answers the agent run of the task, starting the agent in the
-// task's container, resuming its session, when none runs; task n's lock
-// is held. The agent gets the secrets of the task's latest start, or,
-// when this runner did not start it, the secrets read again.
-func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
+// agentFor answers the agent run of the task on the account, starting the
+// agent in the task's container, resuming its session, when none runs;
+// task n's lock is held. A run on another account takes the account's
+// credential for its next exec (codex), or is ended and started again,
+// resuming its session (claude-code). The agent gets the secrets of the
+// task's latest start, or, when this runner did not start it, the secrets
+// read again.
+func (r *Runner) agentFor(ctx context.Context, t *task, account storedAccount) (*agentRun, error) {
 	if ar := r.currentRun(t.number); ar != nil {
-		return ar, nil
+		if ar.account.ID == account.ID {
+			return ar, nil
+		}
+		if t.agent == accounts.AgentCodex {
+			credential, err := r.vault.Open(account.sealed)
+			if err != nil {
+				return nil, fmt.Errorf("opening the credential of task %d: %w", t.number, err)
+			}
+			if err := ar.run.SetCredential(account.Kind, string(credential)); err != nil {
+				return nil, err
+			}
+			ar.account = account
+			return ar, nil
+		}
+		r.stopAgent(t.number)
 	}
 	if t.containerID == "" {
 		return nil, errors.New("the task has no container")
@@ -1016,7 +1046,7 @@ func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
 	}
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()
-	return r.runAgent(sctx, t, t.containerID, given, true)
+	return r.runAgent(sctx, t, t.containerID, given, true, account)
 }
 
 // MsgRestarted is the notice that ends a turn a stopped server

@@ -151,6 +151,11 @@ type Run interface {
 	// Close ends the run, killing the agent's exec. Nothing is written for
 	// an agent it ended.
 	Close()
+	// SetCredential makes the next turn run on the credential of the kind
+	// (another member's account). An agent that starts a process per turn
+	// (codex) takes it for its next exec; Claude Code, whose process runs
+	// across turns, ignores it: the runner starts it again instead.
+	SetCredential(kind, credential string) error
 }
 
 // For returns the driver of the named agent.

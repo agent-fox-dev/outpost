@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "sharing_driving_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-12-20T20:43:57Z",
+  "updated_at": "2026-12-20T20:56:25Z",
   "activation": {
     "profile": "full",
     "intent_hash": "454124597ed597822140fbfeb196e056a878df4e7c534b0bb600bcc082599ac7",
@@ -207,7 +207,181 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_TurnOnDriversAccount",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_NoAccount",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_RevokeCancelsQueue",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_Stop",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_Answers",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "6e625d3046bce4bc9a74884ca423de4756a822124eae9266d56b3c0fd1597e3d"
+        },
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "43f0344cafeb7046a313c5d5061e6698b2b22fc93e62dad6b9753c45037b3db3"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "7ccf45cd43a9a5c4842a424183e339de0c32718ff90c7ff5881a7082035e2540"
+        },
+        {
+          "path": "internal/agent/codex.go",
+          "sha256": "ee40616ca8f1b6717e183455d89420316ff0a907c950bd3996886d671f8c515f"
+        },
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "af7d836a6cccde8c920bef04cef0853c50f7e41cb8075a876a4d3b18cb8512cc"
+        },
+        {
+          "path": "internal/decisions/decisions.go",
+          "sha256": "46c97c13d9858a9b3be46196ea4cf9d151e60405e2906b0d414fca1be8d1f2b4"
+        },
+        {
+          "path": "internal/tasks/drive.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/drive_test.go",
+          "sha256": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "da76f93f13948b1979e319cb4a389ce6a2e21e78dd2a7145839d8a124c1a5fc3"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "0af7559912fcc4d9c92ed9867c3ee5eca80b7dcef253a507446a292f9fb59bc5"
+        }
+      ]
     },
     {
       "id": 3,

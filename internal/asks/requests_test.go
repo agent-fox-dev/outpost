@@ -366,7 +366,7 @@ func TestRequests_Answer(t *testing.T) {
 	eventually(t, "the answer delivered", func() bool {
 		return slices.Contains(f.transcriptOf(t, f.n, "agent"), "echo: "+want) && f.State(t, f.n) == "idle"
 	})
-	if !slices.Contains(f.notices(t, f.n), "woken by a message") {
+	if !slices.Contains(f.notices(t, f.n), "woken by an answer") {
 		t.Fatalf("the task was not woken: %v", f.notices(t, f.n))
 	}
 	rec, err := agenttest.ReadRecord(f.home(f.n))

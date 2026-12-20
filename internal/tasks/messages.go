@@ -63,7 +63,8 @@ type Message struct {
 	State     string `json:"state"`
 	Author    string `json:"author"`
 	CreatedAt string `json:"created_at"`
-	// Source is what sent it: SourceMessage, SourceCheckin or SourceCI.
+	// Source is what sent it: SourceMessage, SourceCheckin, SourceCI,
+	// SourceComment or SourceAnswer.
 	Source string `json:"-"`
 }
 
@@ -72,6 +73,10 @@ const (
 	SourceMessage = "message"
 	SourceCheckin = "checkin"
 	SourceCI      = "ci"
+	// SourceComment is a diff comment's message, SourceAnswer the message
+	// of an answer to a request.
+	SourceComment = "comment"
+	SourceAnswer  = "answer"
 )
 
 // sourceOf is the source of a message sent for the wake reason.
@@ -81,6 +86,10 @@ func sourceOf(reason string) string {
 		return SourceCheckin
 	case "a CI result":
 		return SourceCI
+	case "a comment":
+		return SourceComment
+	case "an answer":
+		return SourceAnswer
 	}
 	return SourceMessage
 }
@@ -283,6 +292,9 @@ func (h *Handlers) sendMessage(c echo.Context) error {
 		mode = ModeQueue
 	case !ok || (mode != ModeQueue && mode != ModeSteer):
 		return bad(MsgBadMode)
+	}
+	if err := h.driverAccount(c, t, me); err != nil {
+		return err
 	}
 	m, err := h.Runner.Message(c.Request().Context(), t.number, me, body, mode)
 	switch {

@@ -189,7 +189,7 @@ var schema = []string{
 	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
 	seq INTEGER NOT NULL,
 	at TEXT NOT NULL,
-	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice', 'guard')),
+	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice', 'guard', 'turn')),
 	author TEXT,
 	data TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
@@ -477,7 +477,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	if err := allowGuardEvents(ctx, db); err != nil {
+	if err := allowTranscriptKinds(ctx, db); err != nil {
 		return err
 	}
 	if err := giveProxySecrets(ctx, db); err != nil {
@@ -491,15 +491,15 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// allowGuardEvents rebuilds a transcript table created before guard
-// events existed, whose kind check refuses them: SQLite cannot change a
-// table's check in place.
-func allowGuardEvents(ctx context.Context, db *sql.DB) error {
+// allowTranscriptKinds rebuilds a transcript table created before guard
+// or turn events existed, whose kind check refuses them: SQLite cannot
+// change a table's check in place.
+func allowTranscriptKinds(ctx context.Context, db *sql.DB) error {
 	var ddl string
 	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outpost_transcript'`).Scan(&ddl); err != nil {
 		return fmt.Errorf("reading the transcript's table: %w", err)
 	}
-	if strings.Contains(ddl, "'guard'") {
+	if strings.Contains(ddl, "'turn'") {
 		return nil
 	}
 	var create string
@@ -521,7 +521,7 @@ func allowGuardEvents(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE outpost_transcript_new RENAME TO outpost_transcript`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("letting the transcript hold guard events: %w", err)
+			return fmt.Errorf("letting the transcript hold guard and turn events: %w", err)
 		}
 	}
 	return tx.Commit()

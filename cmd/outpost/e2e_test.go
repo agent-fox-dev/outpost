@@ -1201,7 +1201,7 @@ func TestE2E_AskAndAnswer(t *testing.T) {
 	})
 
 	events := taskTranscript(t, j, j.memberKey, 1)
-	woken, user := at(events, "notice", "woken by a message"), at(events, "user", answer)
+	woken, user := at(events, "notice", "woken by an answer"), at(events, "user", answer)
 	if woken < 0 || user < woken {
 		t.Fatalf("the transcript holds the wake at %d and the answer at %d, want the answer after the wake: %+v", woken, user, events)
 	}
