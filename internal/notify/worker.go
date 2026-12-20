@@ -50,6 +50,11 @@ type Worker struct {
 	wg       sync.WaitGroup
 	stopOnce sync.Once
 	stop     chan struct{}
+	// base is the attempts' context, cancelled by Stop.
+	base   context.Context
+	cancel context.CancelFunc
+	// afterDue, when set, runs once a round has read its due deliveries.
+	afterDue func()
 }
 
 // NewWorker makes the worker of the database; command is the notify
@@ -61,10 +66,12 @@ func NewWorker(db *sql.DB, v *vault.Vault, command string, log *slog.Logger, now
 	if log == nil {
 		log = slog.Default()
 	}
+	base, cancel := context.WithCancel(context.Background())
 	return &Worker{
 		db: db, vault: v, command: command, log: log, now: now,
 		client:   &http.Client{Timeout: WebhookTimeout},
 		inFlight: map[string]bool{}, stop: make(chan struct{}),
+		base: base, cancel: cancel,
 	}
 }
 
@@ -89,9 +96,14 @@ func (w *Worker) Start(every time.Duration) {
 	}()
 }
 
-// Stop ends the loop and waits for the attempts under way.
+// Stop ends the loop, interrupts the attempts under way and waits for
+// them; an interrupted attempt is not counted, and is made again at the
+// next start.
 func (w *Worker) Stop() {
-	w.stopOnce.Do(func() { close(w.stop) })
+	w.stopOnce.Do(func() {
+		close(w.stop)
+		w.cancel()
+	})
 	w.wg.Wait()
 }
 
@@ -137,6 +149,9 @@ func (w *Worker) launch(ctx context.Context) (*sync.WaitGroup, error) {
 	if err := rows.Err(); err != nil {
 		return done, err
 	}
+	if w.afterDue != nil {
+		w.afterDue()
+	}
 	for _, d := range due {
 		w.mu.Lock()
 		busy := w.inFlight[d.id]
@@ -155,14 +170,29 @@ func (w *Worker) launch(ctx context.Context) (*sync.WaitGroup, error) {
 				delete(w.inFlight, d.id)
 				w.mu.Unlock()
 			}()
-			w.attempt(context.WithoutCancel(ctx), d, now)
+			actx := clock.With(w.base, clock.From(ctx))
+			if fresh, ok := w.stillDue(actx, d, now); ok {
+				w.attempt(actx, fresh, now)
+			}
 		}()
 	}
 	return done, nil
 }
 
+// stillDue answers d as it is stored now, and whether it is still due at
+// the time at: another round may have made it since this one read it.
+func (w *Worker) stillDue(ctx context.Context, d delivery, at time.Time) (delivery, bool) {
+	err := w.db.QueryRowContext(ctx, `SELECT attempts FROM outpost_deliveries WHERE id = ? AND state = ? AND next_at <= ?`,
+		d.id, statePending, at.UTC().Format(audit.TimeLayout)).Scan(&d.attempts)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		w.log.Warn("reading a due notification", "delivery", d.id, "error", err)
+	}
+	return d, err == nil
+}
+
 // attempt makes one attempt of d at the time at, and records what came
-// of it.
+// of it: an attempt that cannot be made fails with its error as the
+// reason, and one that Stop interrupted is not recorded.
 func (w *Worker) attempt(ctx context.Context, d delivery, at time.Time) {
 	var target, reason string
 	var err error
@@ -176,13 +206,15 @@ func (w *Worker) attempt(ctx context.Context, d delivery, at time.Time) {
 		}
 		reason, err = w.run(ctx, d.eventID)
 	}
-	if err != nil {
-		w.log.Warn("delivering a notification", "delivery", d.id, "error", err)
+	if w.base.Err() != nil {
 		return
+	}
+	if err != nil {
+		reason = err.Error()
 	}
 	if reason == "" {
 		_, err = w.db.ExecContext(ctx, `UPDATE outpost_deliveries SET state = 'delivered', attempts = attempts + 1, last_error = ''
-			WHERE id = ?`, d.id)
+			WHERE id = ? AND state = ?`, d.id, statePending)
 	} else {
 		err = w.failed(ctx, d, at, target, reason)
 	}
@@ -243,7 +275,7 @@ func (w *Worker) post(ctx context.Context, notificationID string) (target, reaso
 		return "", "", err
 	}
 	if st.WebhookURL == "" {
-		return "", "the webhook was removed", nil
+		return "(no webhook)", "the webhook was removed", nil
 	}
 	secret, err := w.vault.Open(st.secret)
 	if err != nil {

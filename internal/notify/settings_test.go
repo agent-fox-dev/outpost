@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sync"
 	"testing"
 
 	"github.com/agent-fox-dev/outpost/internal/decisions"
@@ -71,12 +72,23 @@ func TestSettings(t *testing.T) {
 	}
 
 	// Types alone keep the url and the secret; so does the same url.
+	sealed := func() string {
+		var s []byte
+		if err := f.DB().SqlDB.QueryRow(`SELECT webhook_secret FROM outpost_notify_settings WHERE user_id = ?`, f.A.ID).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return string(s)
+	}
+	stored := sealed()
 	v = f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"types": []string{"request"}}})
 	if w := webhookOf(v); w["url"] != "https://h.example/x" || fmt.Sprint(w["types"]) != "[request]" || w["secret"] != nil {
 		t.Fatalf("changing the types answered %v", v)
 	}
 	if w := webhookOf(f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": "https://h.example/x"}})); w["secret"] != nil {
 		t.Fatalf("the same url answered a secret: %v", w)
+	}
+	if sealed() != stored {
+		t.Fatal("changing the types or giving the same url changed the stored secret")
 	}
 
 	// A new url answers a new secret, which signs the deliveries.
@@ -107,5 +119,39 @@ func TestSettings(t *testing.T) {
 	v = f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": "http://h.example/y"}})
 	if fmt.Sprint(webhookOf(v)["types"]) != fmt.Sprint(types) {
 		t.Fatalf("a webhook without types answered %v", v)
+	}
+}
+
+func TestSettings_ConcurrentChanges(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.settings(t, f.A.Key, map[string]any{"webhook": map[string]any{"url": "https://h.example/x"}})
+	for i := range 30 {
+		on, typ := i%2 == 0, []string{"request", "decision"}[i%2]
+		var wg sync.WaitGroup
+		for _, body := range []map[string]any{
+			{"browser": map[string]any{"answer": on}},
+			{"webhook": map[string]any{"types": []string{typ}}},
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if r := f.Do(t, http.MethodPatch, "/api/v1/me/notifications", f.A.Key, body); r.Status != http.StatusOK {
+					t.Errorf("PATCH %v: status %d %s", body, r.Status, r.Body)
+				}
+			}()
+		}
+		wg.Wait()
+		r := f.Do(t, http.MethodGet, "/api/v1/me/notifications", f.A.Key, nil)
+		var v struct {
+			Browser map[string]bool `json:"browser"`
+			Webhook struct {
+				Types []string `json:"types"`
+			} `json:"webhook"`
+		}
+		r.JSON(t, &v)
+		if v.Browser["answer"] != on || fmt.Sprint(v.Webhook.Types) != fmt.Sprint([]string{typ}) {
+			t.Fatalf("round %d: two changes at once left browser %v and types %v, want answer %v and [%s]", i, v.Browser, v.Webhook.Types, on, typ)
+		}
 	}
 }

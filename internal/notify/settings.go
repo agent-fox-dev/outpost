@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
 )
@@ -132,30 +133,36 @@ func (h *Handlers) update(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "the body must be a JSON object")
 	}
 	ctx := c.Request().Context()
-	st, err := load(ctx, h.DB.SqlDB, me)
-	if err != nil {
-		return err
-	}
-	for typ, on := range p.Browser {
-		if err := known(typ); err != nil {
+	var st settings
+	var secret string
+	// Read and written in one transaction, so two changes at once both
+	// stand.
+	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if st, err = load(ctx, tx, me); err != nil {
 			return err
 		}
-		st.Browser[typ] = on
-	}
-	secret, err := h.applyWebhook(&st, p.Webhook)
-	if err != nil {
+		for typ, on := range p.Browser {
+			if err := known(typ); err != nil {
+				return err
+			}
+			st.Browser[typ] = on
+		}
+		if secret, err = h.applyWebhook(&st, p.Webhook); err != nil {
+			return err
+		}
+		browser, _ := json.Marshal(st.Browser)
+		types, _ := json.Marshal(st.WebhookTypes)
+		var webhookURL any
+		if st.WebhookURL != "" {
+			webhookURL = st.WebhookURL
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO outpost_notify_settings (user_id, browser, webhook_url, webhook_types, webhook_secret)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET browser = excluded.browser, webhook_url = excluded.webhook_url,
+			webhook_types = excluded.webhook_types, webhook_secret = excluded.webhook_secret`,
+			me, string(browser), webhookURL, string(types), st.secret)
 		return err
-	}
-	browser, _ := json.Marshal(st.Browser)
-	types, _ := json.Marshal(st.WebhookTypes)
-	var webhookURL any
-	if st.WebhookURL != "" {
-		webhookURL = st.WebhookURL
-	}
-	if _, err := h.DB.SqlDB.ExecContext(ctx, `INSERT INTO outpost_notify_settings (user_id, browser, webhook_url, webhook_types, webhook_secret)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET browser = excluded.browser, webhook_url = excluded.webhook_url,
-		webhook_types = excluded.webhook_types, webhook_secret = excluded.webhook_secret`,
-		me, string(browser), webhookURL, string(types), st.secret); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, st.view(secret))

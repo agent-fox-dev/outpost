@@ -316,12 +316,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		renewEvery = sessions.RenewEvery
 	}
 	stopRenewer := sessions.StartRenewer(context.Background(), db, eng, renewEvery, time.Now)
-	notifyTick := opts.NotifyTick
-	if notifyTick <= 0 {
-		notifyTick = notify.Tick
-	}
-	notifier := notify.NewWorker(db.SqlDB, v, opts.NotifyCommand, opts.logger(), opts.Now)
-	notifier.Start(notifyTick)
+	notifier := startNotifier(db, v, opts)
 	return &Server{
 		api: api, db: db, teamID: teamID, vault: v, engine: eng,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
@@ -329,6 +324,18 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
 		runner: runner, notify: notifier,
 	}, nil
+}
+
+// startNotifier starts the notification worker, delivering every
+// NotifyTick (default notify.Tick).
+func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
+	tick := opts.NotifyTick
+	if tick <= 0 {
+		tick = notify.Tick
+	}
+	w := notify.NewWorker(db.SqlDB, v, opts.NotifyCommand, opts.logger(), opts.Now)
+	w.Start(tick)
+	return w
 }
 
 // logger is the server's logger, slog.Default() when none is set.

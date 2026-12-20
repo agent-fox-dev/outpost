@@ -2,18 +2,27 @@ package asks_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
+
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/clock"
+	"github.com/agent-fox-dev/outpost/internal/decisions"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
@@ -462,8 +471,17 @@ func TestRequests_CancelledOnArchive(t *testing.T) {
 		f.n, f.A.ID); err != nil {
 		t.Fatal(err)
 	}
+	var handled atomic.Int32
+	prev := decisions.OnAnswer("plan", func(context.Context, decisions.Decision, decisions.Answer) error {
+		handled.Add(1)
+		return nil
+	})
+	t.Cleanup(func() { decisions.OnAnswer("plan", prev) })
 	if r := f.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/archive", f.n), f.A.Key, nil); r.Status != http.StatusOK {
 		t.Fatalf("archiving: status %d", r.Status)
+	}
+	if n := handled.Load(); n != 0 {
+		t.Fatalf("the archive ran the decision's handler %d times", n)
 	}
 	for id, want := range map[string]string{one.ID: "cancelled", two.ID: "cancelled", "d-1": "cancelled", done.ID: "answered"} {
 		var state string
@@ -473,5 +491,18 @@ func TestRequests_CancelledOnArchive(t *testing.T) {
 	}
 	if r := f.answer(t, f.A.Key, one.ID, "late"); r.Status != http.StatusConflict || r.ErrorMessage() != "request cancelled" {
 		t.Fatalf("answering a cancelled request: status %d %q", r.Status, r.ErrorMessage())
+	}
+	// A request whose task was archived after it was read is not stored.
+	ctx := clock.With(context.Background(), f.clock.Now)
+	err := events.WithTx(ctx, f.DB().SqlDB, func(tx *sql.Tx) error {
+		_, err := asks.CreateRequest(ctx, tx, asks.RequestSpec{TaskNumber: f.n, Kind: "question", Question: "Late?", To: f.A.ID, Source: asks.SourceRequest})
+		return err
+	})
+	var he *echo.HTTPError
+	if !errors.As(err, &he) || he.Code != http.StatusConflict || he.Message != "task is archived" {
+		t.Fatalf("a request of the archived task answered %v", err)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE text = 'Late?'`); n != 0 {
+		t.Fatalf("%d requests stored for the archived task", n)
 	}
 }

@@ -507,7 +507,7 @@ found`.
 - **The inbox.** `GET /api/v1/me/inbox` (a person's credential, PAT scope
   `tasks:read`) answers `{needs_you, waiting_on}`: the open requests and
   decisions addressed to the caller, and the open ones of the caller's
-  tasks addressed to others, oldest first, each `{type, id, task_number,
+  tasks addressed to others, oldest first, none of an archived task, each `{type, id, task_number,
   item_ref, kind, text, options, to: {id, username}, created_at}`.
 - **Notifications.** A request or a decision addressed to a member, an
   answer to a member's task by someone else, a workspace turning red or
@@ -531,7 +531,7 @@ found`.
   within 10 s is delivered. A failed attempt is tried again 1, 3 and 6
   minutes after the one before, then logged as `notification <id> to <url>
   failed: <reason>` (`status <code>`, the connection error, `timed out
-  after 10s`). The notify command gets each workspace_red, workspace_held
+  after 10s`; `<url>` reads `(no webhook)` when the webhook was removed). The notify command gets each workspace_red, workspace_held
   and decision event once, `{event_id, type, title, body, link,
   created_at}` and a newline on standard input, killed after 30 s, retried
   the same way, then logged as `event <id> to command failed: <reason>`

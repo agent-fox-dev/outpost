@@ -74,7 +74,7 @@ func inboxView(all []Ask) []inboxAsk {
 
 // inbox serves GET /me/inbox: needs_you, the open asks addressed to the
 // caller, and waiting_on, the open asks of the caller's tasks addressed to
-// others, both oldest first, then every registered section. A section
+// others, both oldest first and neither of an archived task, then every registered section. A section
 // that fails answers 500, logged.
 func (h *Handlers) inbox(c echo.Context) error {
 	if err := apikit.RequirePermission(c, "tasks", "read"); err != nil {
@@ -85,12 +85,13 @@ func (h *Handlers) inbox(c echo.Context) error {
 		return err
 	}
 	ctx := c.Request().Context()
-	needs, err := query(ctx, h.DB.SqlDB, ` WHERE a.state = ? AND a.to_id = ?`, StateOpen, me)
+	needs, err := query(ctx, h.DB.SqlDB, ` WHERE a.state = ? AND a.to_id = ? AND NOT EXISTS
+		(SELECT 1 FROM outpost_tasks x WHERE x.number = a.task_number AND x.archived_at IS NOT NULL)`, StateOpen, me)
 	if err != nil {
 		return err
 	}
 	waiting, err := query(ctx, h.DB.SqlDB, ` JOIN outpost_tasks t ON t.number = a.task_number
-		WHERE a.state = ? AND t.owner_id = ? AND a.to_id <> ?`, StateOpen, me, me)
+		WHERE a.state = ? AND t.owner_id = ? AND a.to_id <> ? AND t.archived_at IS NULL`, StateOpen, me, me)
 	if err != nil {
 		return err
 	}

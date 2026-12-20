@@ -84,6 +84,18 @@ type RequestSpec struct {
 // as given (no redirect), notifies its addressee, and answers it.
 // Confirm's options are yes and no, a question's none.
 func CreateRequest(ctx context.Context, tx *sql.Tx, spec RequestSpec) (Ask, error) {
+	// Read in the transaction that stores it, so an archive cannot come
+	// between the check and the insert.
+	var archived sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT archived_at FROM outpost_tasks WHERE number = ?`, spec.TaskNumber).Scan(&archived); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Ask{}, echo.NewHTTPError(http.StatusNotFound, tasks.MsgTaskNotFound)
+		}
+		return Ask{}, err
+	}
+	if archived.Valid {
+		return Ask{}, echo.NewHTTPError(http.StatusConflict, tasks.MsgArchived)
+	}
 	options := spec.Options
 	switch spec.Kind {
 	case KindConfirm:
@@ -218,10 +230,12 @@ func (h *Handlers) ask(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	// The request is stored: a notice that cannot be appended is logged,
+	// not answered as an error a client would retry.
 	notices = append(notices, fmt.Sprintf("asked %s: %s", a.ToUsername, a.Text))
 	for _, text := range notices {
 		if _, err := tasks.AppendEvent(ctx, h.DB.SqlDB, t.id, agent.KindNotice, "", map[string]any{"text": text}); err != nil {
-			return err
+			h.logger().Warn("appending a request's notice", "task", t.number, "request", a.ID, "error", err)
 		}
 	}
 	return c.JSON(http.StatusCreated, viewOfRequest(a))

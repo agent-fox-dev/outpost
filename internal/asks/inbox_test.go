@@ -124,6 +124,13 @@ func TestInbox_Lists(t *testing.T) {
 	if len(a.NeedsYou)+len(a.WaitingOn)+len(b.NeedsYou)+len(b.WaitingOn) != 0 {
 		t.Fatalf("after the archive: ada %+v, bob %+v", a, b)
 	}
+	// A decision made for the archived task does not reach the inbox.
+	f.decide(t, decisions.New{Kind: "plan", TaskNumber: f.n, Title: "Too late"})
+	f.decide(t, decisions.New{Kind: "approval", TaskNumber: f.n, Title: "Too late", To: f.B.ID})
+	a, b = f.inboxOf(t, f.A.Key), f.inboxOf(t, f.B.Key)
+	if len(a.NeedsYou)+len(a.WaitingOn)+len(b.NeedsYou)+len(b.WaitingOn) != 0 {
+		t.Fatalf("decisions made after the archive: ada %+v, bob %+v", a, b)
+	}
 }
 
 func TestInbox_Rule(t *testing.T) {
