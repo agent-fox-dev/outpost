@@ -202,3 +202,31 @@ func TestEventsCommand_Errors(t *testing.T) {
 		}
 	}
 }
+
+func TestEventsCommand_ResumesAStreamThatEndedBeforeAnyEvent(t *testing.T) {
+	f := newTaskFixture(t)
+	n := f.createTask(t, "say 1")
+	f.waitState(t, n, "idle")
+	var userID string
+	if err := f.s.DB().SqlDB.QueryRow(`SELECT owner_id FROM outpost_tasks WHERE number = ?`, n).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	before := taskEvents(t, f, n, 0)
+	start := before[len(before)-1].ID
+
+	// Without --after the command follows new events only; the server
+	// ends the stream before it printed one.
+	c := follow(t, f.s.URL, f.memberKey, "--task", num(n))
+	within(t, "the stream opened", 2*time.Second, func() bool { return len(events.CursorsOf(userID)) == 1 })
+	events.CloseStreams()
+	within(t, "the stream ended", time.Second, func() bool { return len(events.CursorsOf(userID)) == 0 })
+
+	// Events committed before the command comes back are printed too.
+	if r := f.s.Do(t, http.MethodPost, taskPath(n, "/messages"), f.memberKey, map[string]any{"text": "say 1"}); r.Status != http.StatusCreated {
+		t.Fatalf("sending a message: status %d: %s", r.Status, r.Body)
+	}
+	want := taskEvents(t, f, n, start)
+	if got := c.next(t); got.ID != want[0].ID {
+		t.Fatalf("after the reconnect the command printed event %d %s first, want %d %s, the first after the stream's start", got.ID, got.Type, want[0].ID, want[0].Type)
+	}
+}

@@ -45,7 +45,12 @@ the specification said something else or nothing, with where it lives.
   answers 404 `task not found` for a task the caller may not see.
   (`internal/events/stream.go`, `startAt`)
 - Each event is `id: <id>`, `event: <type>` and one `data:` line holding
-  `{id, at, type, task_number | workspace_id, data}`. An idle stream sends
+  `{id, at, type, task_number | workspace_id, data}`. A stream opened
+  without `Last-Event-ID` or `after` first sends `id: <start>` alone, a
+  block without data that no client dispatches as an event, so a client
+  the server disconnects before any event resumes from where it started
+  (EventSource takes it as its last event id; `outpost events` and the
+  test client do the same). An idle stream sends
   `: keepalive` every 15 s (`events.KeepaliveEvery`). (`stream.go`)
 - A slow stream is measured only once it has caught up with its replay: a
   stream replaying a long backlog is not "behind". After that, a stream
@@ -152,7 +157,7 @@ the specification said something else or nothing, with where it lives.
   streaming call; it trusts the CA file of `--ca-file`, else
   `AK_CA_FILE` (`config.toml`'s `ca_file` is not read). When the server
   ends the stream it reconnects after 1 s with `Last-Event-ID` of the last
-  event printed. A refused stream prints the API's error envelope and
+  event printed, or, before any, of the stream's start. A refused stream prints the API's error envelope and
   exits 1; a stream that cannot be reached at all exits 2.
   (`internal/cli/events.go`)
 - The binary runs every command under a context that SIGINT and SIGTERM
