@@ -31,6 +31,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--max-awake` | `OUTPOST_MAX_AWAKE` | How many tasks may have a running container at once (default 40); more wait `queued`. |
 | `--session-url` | `OUTPOST_SESSION_URL` | The URL task sessions reach the server at, for MCP (default `http://host.containers.internal:<port>`). |
 | `--task-network` | `OUTPOST_TASK_NETWORK` | The container network every task's container joins, created when missing; the server reaches the tasks' services on it (default `outpost`). |
+| `--notify-command` | `OUTPOST_NOTIFY_COMMAND` | A command run with `sh -c` for each workspace turning red or held and each decision, the event as one JSON line on its standard input (default none). |
 
 An empty flag or variable counts as unset.
 
@@ -52,8 +53,8 @@ under `/api/v1`, whatever `mount_point` says. Sign-in providers are
 The first start also creates the **secret key** `secret.key`: 32 random
 bytes beside `config.toml`, readable by its owner only (mode 0600). Every
 agent credential and secret value is stored encrypted with it (AES-256-GCM).
-Keep it with the database: a start that finds encrypted values but no key
-file exits 1 with `secret key missing: <path>`, and a key file that is not
+Keep it with the database (a webhook's signing secret is encrypted with it
+too): a start that finds encrypted values but no key file exits 1 with `secret key missing: <path>`, and a key file that is not
 32 bytes exits 1 with `secret key <path> is not 32 bytes`, before anything
 listens. The server never rewrites an existing key file.
 
@@ -325,7 +326,7 @@ found`.
   `connect an account for <agent>`; none of them creates anything. The
   answer is 201 with the task `{number, title, workspace: {id, name},
   base_branch, branch, agent, model, owner, state, failure, scripts,
-  created_at, archived_at, files_deleted_at, idle_timeout_m}`. Task numbers are one
+  created_at, archived_at, files_deleted_at, idle_timeout_m, status}`. Task numbers are one
   sequence per install, and the branch is `outpost/<number>`.
   `GET /api/v1/tasks` answers the caller's tasks `{tasks: [...]}`, newest
   first, and `GET /api/v1/tasks/{n}` one.
@@ -451,6 +452,92 @@ found`.
   ago and sets their `files_deleted_at`; the task and its transcript stay
   readable.
 
+## Requests, decisions and notifications
+
+- **Requests.** An agent asks a person and goes on: `POST
+  /api/v1/tasks/{n}/requests` `{kind, question, options, to}` (its task's
+  owner or its session token; a PAT needs `tasks:drive`), or the MCP tool
+  `request_human`, answers 201 at once with `{id, task_number, kind,
+  question, options, to: {id, username}, state: "open", created_at}`.
+  `kind` is `question` (a free answer), `choice` (one of 2 to 10 distinct
+  `options`) or `confirm` (`options` are `[yes, no]`). `to` is a member's
+  id or username, by default the owner; anyone who may not answer for the
+  task (anyone but its owner) is replaced by the owner, with the notice
+  `request addressed to <owner>: <to> cannot answer for this task`. The
+  notice `asked <username>: <question>` is appended. Refused in this order,
+  storing nothing: 400 `kind must be question, choice or confirm`,
+  `question must be 1 to 2000 characters`, `choice needs 2 to 10 options`,
+  `options must be distinct`, `options apply to choice`; 409 `task is
+  archived`.
+- **Answers.** The addressee answers with `POST
+  /api/v1/requests/{id}/answer` `{answer}`, with a person's credential: the
+  request is marked answered (audit `request.answer`) and `Answer to
+  "<question>": <answer>` is sent to the task as a queued message by the
+  answerer, waking it when asleep. Refused, changing nothing: 403 `only a
+  person can answer` (the admin token), `this token is limited to task
+  <n>` (a session token), `this request is addressed to <username>`; 404
+  `request not found`; 409 `request already answered`, `request
+  cancelled`; 400 `answer must be one of: <options>`, `answer must be yes
+  or no`, `answer must be 1 to 10000 characters`.
+- **Decisions.** Some choices are a person's, once, and no timer ever makes
+  them. A package creates a decision of one of the kinds `plan` (approve,
+  revise, abandon), `blocked` (revise, abandon, take_over),
+  `review_disagreement` (side_with_reviewer, side_with_implementer,
+  abandon, take_over), `approval` (approve, reject, abandon), `conflict`
+  (retry, abandon, take_over), `policy` (adopt, recheck), `main_red`
+  (resume), `origin` (retry), `session_failed` and `session_limit` (retry,
+  abandon, take_over), addressed to the task's owner, or to the member
+  given for an approval or an item's decision. `GET
+  /api/v1/decisions/{id}` shows it to its addressee and its task's owner
+  (404 `decision not found` to anyone else). `POST
+  /api/v1/decisions/{id}/answer` `{option, comment}` (PAT scope
+  `decisions:answer`) records the answer once (audit `decision.answer`)
+  and then runs the handler of its kind; refused, changing nothing: 403
+  `only a person can answer`, `this token is limited to task <n>`,
+  `insufficient permissions`, `this decision is addressed to <username>`;
+  404 `decision not found`; 400 `option must be one of: <options>`,
+  `comment must be at most 2000 characters`; 409 `decision already
+  answered: <option> by <username>`, `decision cancelled`.
+- **Archive** cancels a task's open requests and decisions.
+- **Status.** Every task view carries the caller's `status`: `Finished`
+  when archived, `Failed` when failed, `Needs you` when an open request or
+  decision of the task is addressed to the caller, `Waiting on <username>`
+  when the oldest open one is addressed to someone else, `Queued` when
+  queued, `Working` when starting or working, else `Idle`.
+- **The inbox.** `GET /api/v1/me/inbox` (a person's credential, PAT scope
+  `tasks:read`) answers `{needs_you, waiting_on}`: the open requests and
+  decisions addressed to the caller, and the open ones of the caller's
+  tasks addressed to others, oldest first, each `{type, id, task_number,
+  item_ref, kind, text, options, to: {id, username}, created_at}`.
+- **Notifications.** A request or a decision addressed to a member, an
+  answer to a member's task by someone else, a workspace turning red or
+  held (every member) and a check-in turn ending in an error (the owner)
+  each notify: `request` `Task <n> asks you`, `decision` `Decision:
+  <title>`, `answer` `<username> answered on task <n>`, `workspace_red`
+  `Workspace <name> is red`, `workspace_held` `Workspace <name> is held`,
+  `checkin_failed` `Check-in failed on task <n>`. Each is an event
+  `notification.<type>` `{id, type, title, body, link, browser}` on the
+  member's own stream, `link` a path relative to the server's URL.
+  `GET`/`PATCH /api/v1/me/notifications` (PAT scope `me:manage`) hold
+  `{browser: {<type>: bool}, webhook: {url, types} | null}`: every type is
+  on for the browser by default; a webhook set without `types` takes every
+  type, a stored one keeps its types, `webhook: null` removes it. Checked in
+  order: 400 `unknown notification type <type>` (browser, then webhook),
+  `webhook url is required`, `webhook url must be http or https`. A new
+  url answers its signing `secret` (64 hex characters) in that response
+  only. Each notification of a type the webhook takes is POSTed as JSON
+  `{id, type, title, body, link, created_at}` with `X-Outpost-Signature:
+  sha256=<hex HMAC-SHA256 of the body keyed with the secret string>`; a 2xx
+  within 10 s is delivered. A failed attempt is tried again 1, 3 and 6
+  minutes after the one before, then logged as `notification <id> to <url>
+  failed: <reason>` (`status <code>`, the connection error, `timed out
+  after 10s`). The notify command gets each workspace_red, workspace_held
+  and decision event once, `{event_id, type, title, body, link,
+  created_at}` and a newline on standard input, killed after 30 s, retried
+  the same way, then logged as `event <id> to command failed: <reason>`
+  (`exit status <n>`, `timed out after 30s`). No change waits for a
+  delivery.
+
 ## Events and MCP
 
 - **The event stream.** `GET /api/v1/events` (team members) is a
@@ -458,7 +545,8 @@ found`.
   tasks' `task.created` `{number, title, workspace}`, `task.state` `{from,
   to}`, `task.transcript` `{seq, kind, author, data}`, `task.message` `{id,
   state}` and `task.archived` `{number, from}`, and every workspace's
-  `workspace.state` `{workspace_id, from, to, reason}`. Each event is sent
+  `workspace.state` `{workspace_id, from, to, reason}`, and the caller's
+  own `notification.<type>` events. Each event is sent
   as `id`, `event` (its type) and one `data` line holding `{id, at, type,
   task_number | workspace_id, data}`. It starts after `Last-Event-ID`, else
   after `?after=<id>`, else with new events only, sending its start first
@@ -473,11 +561,12 @@ found`.
   2.0, protocol `2025-06-18`, no sessions) with the tools
   `list_workspaces`, `get_workspace`, `create_task`, `list_tasks`,
   `get_task`, `read_transcript`, `send_message`, `withdraw_message`,
-  `archive_task`, `schedule_checkin`, `list_checkins`, `cancel_checkin` and
-  `wait_for_ci`. A tool call is the API request it names, made with the
-  caller's credential and its permissions; an API error comes back as a
-  tool result with `isError: true` and the API's message. Decisions are
-  answered by people, never through MCP.
+  `archive_task`, `schedule_checkin`, `list_checkins`, `cancel_checkin`,
+  `wait_for_ci` and `request_human`. A tool call is the API request it
+  names, made with the caller's credential and its permissions; an API
+  error comes back as a tool result with `isError: true` and the API's
+  message. Requests and decisions are answered by people, never through
+  MCP: no tool may name a decisions route or a route ending in `/answer`.
 - **Session tokens.** Each session's start gives the agent a personal
   access token of the task's owner (`team:read`, `tasks:read`,
   `tasks:drive`, valid 24 h, renewed while the session runs) and
@@ -544,7 +633,20 @@ outpost tasks services <n>
 outpost tasks preview <n> <port>
 outpost tasks terminal <n>
 outpost events [--after <id>] [--task <n>]
+outpost inbox
+outpost answer <id> <answer>
+outpost decide <id> <option> [--comment <comment>]
+outpost decisions show <id>
+outpost notifications show
+outpost notifications set [--webhook <url>] [--types a,b] [--no-webhook] [--browser-on a,b] [--browser-off a,b]
 ```
+
+`inbox` prints `<id> <type> task <n>: <text>` per request or decision under
+`Needs you` and `Waiting on`, a waited-on line ending `(waiting on
+<username>)`. `notifications set` sends its flags in one request: `--types`
+alone changes the stored webhook's types. `notifications show` and `set`
+print `<type> browser on|off` per type, then `webhook <url> <types>` or
+`webhook none`, and a new webhook's secret once.
 
 `tasks preview` prints the preview's full URL. `tasks terminal` needs a
 terminal on standard input: it puts it in raw mode, sends its size at the
