@@ -134,6 +134,9 @@ const (
 	StateWorking  = "working"
 	StateIdle     = "idle"
 	StateFailed   = "failed"
+	// StateHeld is a task a person took over: no session runs, nothing
+	// wakes it, and its messages wait until it is resumed.
+	StateHeld = "held"
 )
 
 // The refusals of the task endpoints.
@@ -207,6 +210,8 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/comments", h.drive(noSession(h.postComment)))
 	g.GET("/:n/diff", h.read(h.getDiff))
 	g.GET("/:n/thread", h.read(h.thread))
+	g.POST("/:n/takeover", h.drive(noSession(h.takeover)))
+	g.POST("/:n/resume", h.drive(noSession(h.resume)))
 }
 
 // read wraps a reading handler with the scope check tasks:read.
@@ -277,6 +282,9 @@ type View struct {
 	// Role is the caller's role on the task, in the list of the tasks
 	// shared with them (GET /tasks?shared=true).
 	Role string `json:"role,omitempty"`
+	// HeldBy is the id of the member who took the held task over; null
+	// for a task that is not held.
+	HeldBy *string `json:"held_by"`
 }
 
 // task is a stored task.
@@ -309,6 +317,8 @@ type task struct {
 	wokenBy        string
 	services       string
 	mode           string
+	heldBy         string
+	resumeBy       string
 }
 
 // taskColumns are the columns a task is read from, in the order scanTask
@@ -317,7 +327,7 @@ type task struct {
 const taskColumns = `t.id, t.number, t.title, t.workspace_id, w.name, t.base_branch, t.branch, t.agent, t.model,
 	t.prompt, t.session_id, t.agent_session_id, t.owner_id, t.account_id, t.state, t.failure, t.scripts,
 	t.container_id, t.fork_url, t.setup_done, t.prompt_sent, t.archived_at, t.files_deleted_at, t.created_at,
-	t.idle_timeout_m, t.woken_by, t.services, t.mode`
+	t.idle_timeout_m, t.woken_by, t.services, t.mode, t.held_by, t.resume_by`
 
 const taskFrom = ` FROM outpost_tasks t JOIN outpost_workspaces w ON w.id = t.workspace_id`
 
@@ -328,7 +338,7 @@ func scanTask(row scanner) (*task, error) {
 	err := row.Scan(&t.id, &t.number, &t.title, &t.workspaceID, &t.workspaceName, &t.baseBranch, &t.branch,
 		&t.agent, &t.model, &t.prompt, &t.sessionID, &t.agentSessionID, &t.ownerID, &t.accountID, &t.state,
 		&t.failure, &t.scripts, &t.containerID, &t.forkURL, &t.setupDone, &t.promptSent, &t.archivedAt,
-		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services, &t.mode)
+		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services, &t.mode, &t.heldBy, &t.resumeBy)
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +372,9 @@ func (t *task) view() View {
 		Number: t.number, Title: t.title, Workspace: WorkspaceRef{ID: t.workspaceID, Name: t.workspaceName},
 		BaseBranch: t.baseBranch, Branch: t.branch, Agent: t.agent, Model: t.model, Owner: t.ownerID,
 		State: t.state, Scripts: []ScriptRun{}, CreatedAt: t.createdAt, IdleTimeoutM: t.idleTimeoutM, Mode: t.mode,
+	}
+	if t.state == StateHeld && t.heldBy != "" {
+		v.HeldBy = &t.heldBy
 	}
 	if t.failure.Valid {
 		v.Failure = &t.failure.String

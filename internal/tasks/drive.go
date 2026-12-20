@@ -203,4 +203,3 @@ func (r *Runner) Stop(ctx context.Context, n int64, by string) error {
 	r.notice(ctx, t, fmt.Sprintf("stopped by %s", by))
 	return nil
 }
-

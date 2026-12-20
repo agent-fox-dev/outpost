@@ -179,10 +179,13 @@ type route struct {
 }
 
 // taskRoutes are the routes of task n, for member other (C) where a route
-// names one.
-func taskRoutes(n int64, other string) []route {
+// names one; takeover and resume are called on the archived task, whose
+// refusal comes after the role's check.
+func taskRoutes(n, archived int64, other string) []route {
 	p := func(rest string) string { return taskPath(n) + rest }
 	return []route{
+		{http.MethodPost, taskPath(archived, "takeover"), nil, tasks.RoleDriver},
+		{http.MethodPost, taskPath(archived, "resume"), nil, tasks.RoleDriver},
 		{http.MethodGet, p(""), nil, tasks.RoleWatcher},
 		{http.MethodGet, p("/transcript"), nil, tasks.RoleWatcher},
 		{http.MethodGet, p("/messages"), nil, tasks.RoleWatcher},
@@ -242,12 +245,18 @@ func checkRoute(t testing.TB, s *shared, key string, role tasks.MemberRole, rt r
 func TestRoutes_ByRole(t *testing.T) {
 	t.Parallel()
 	s := newShared(t)
+	archived := s.CreateTask(t, s.A.Key, "say 2")
+	s.WaitState(t, archived, "idle")
+	if r := s.Do(t, http.MethodPost, taskPath(archived, "archive"), s.A.Key, nil); r.Status >= 300 {
+		t.Fatalf("archiving: status %d: %s", r.Status, r.Body)
+	}
 	roles := map[string]tasks.MemberRole{"": tasks.RoleNone, "watcher": tasks.RoleWatcher, "driver": tasks.RoleDriver}
 	rapid.Check(t, func(rt *rapid.T) {
 		grant := rapid.SampledFrom([]string{"", "watcher", "driver"}).Draw(rt, "role")
-		routes := taskRoutes(s.n, s.C.ID)
+		routes := taskRoutes(s.n, archived, s.C.ID)
 		i := rapid.IntRange(0, len(routes)).Draw(rt, "route")
 		s.grant(t, s.n, s.B.ID, grant)
+		s.grant(t, archived, s.B.ID, grant)
 		if i == len(routes) {
 			// The task's stream, GET /events?task=<n>.
 			c := eventstest.Open(t, s.URL, s.B.Key, eventstest.Options{Query: fmt.Sprintf("task=%d", s.n)})
@@ -288,6 +297,8 @@ func TestRoutes_ByRole(t *testing.T) {
 		{http.MethodPost, taskPath(s.n, "stop"), nil, tasks.RoleDriver},
 		{http.MethodPost, taskPath(s.n, "notes"), map[string]any{"text": "from the session"}, tasks.RoleDriver},
 		{http.MethodPost, taskPath(s.n, "comments"), map[string]any{"path": "a.go", "line": 1, "text": "x"}, tasks.RoleDriver},
+		{http.MethodPost, taskPath(s.n, "takeover"), nil, tasks.RoleDriver},
+		{http.MethodPost, taskPath(s.n, "resume"), nil, tasks.RoleDriver},
 	} {
 		if r := s.Do(t, rt.method, rt.path, tok, rt.body); r.Status != http.StatusForbidden || r.ErrorMessage() != "a session cannot do this" {
 			t.Fatalf("%s %s with the session token: status %d: %s", rt.method, rt.path, r.Status, r.Body)

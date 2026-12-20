@@ -434,6 +434,10 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	if err := sessions.Install(ctx, eng, id, token); err != nil {
 		return failed("%s", err.Error())
 	}
+	// A resumed task starts from what was pushed to its branch.
+	if err := r.resumeBranch(ctx, t, ws, id); err != nil {
+		return err
+	}
 	given, err := r.secretsFor(ctx, t)
 	if err != nil {
 		return err

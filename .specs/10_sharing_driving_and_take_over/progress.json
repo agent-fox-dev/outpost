@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "sharing_driving_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-12-20T21:11:26Z",
+  "updated_at": "2026-12-20T21:25:45Z",
   "activation": {
     "profile": "full",
     "intent_hash": "454124597ed597822140fbfeb196e056a878df4e7c534b0bb600bcc082599ac7",
@@ -565,7 +565,133 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "takeover_test.go changed after the red run: the preview of the held task needs a declared service (port 3000), the preview wait is shortened to 1 s and the sub-tests run before the service is declared, so the test does not wait on a port nothing serves; and the task view with status and held_by became a type of its own, as the shared view is compared whole by TestCreateTask_AnswersTheTask",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTakeover",
+              "failed": {
+                "at": "2026-12-20T21:15:59Z",
+                "tree": "cf6d0d687f4e86bb0af53157c039509463d8e308",
+                "commit": "285224b5bc0a7f408baae917b8deb02736993ba3",
+                "patch": "829cc62cff2dec524d31d175d59b43cbaccffd9d9666b694db94eff63ed630d9"
+              },
+              "passed": {
+                "at": "2026-12-20T21:25:35Z",
+                "tree": "20a15eaf241f552869c58720dffd18d84df6c91c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/takeover_test.go",
+              "red": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320",
+              "green": "4887da40970640981784a01861a89c83bd16308ef4c797df8b437859f6507443"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "takeover_test.go changed after the red run: the preview of the held task needs a declared service (port 3000), the preview wait is shortened to 1 s and the sub-tests run before the service is declared, so the test does not wait on a port nothing serves; and the task view with status and held_by became a type of its own, as the shared view is compared whole by TestCreateTask_AnswersTheTask",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestResume",
+              "failed": {
+                "at": "2026-12-20T21:15:59Z",
+                "tree": "cf6d0d687f4e86bb0af53157c039509463d8e308",
+                "commit": "285224b5bc0a7f408baae917b8deb02736993ba3",
+                "patch": "829cc62cff2dec524d31d175d59b43cbaccffd9d9666b694db94eff63ed630d9"
+              },
+              "passed": {
+                "at": "2026-12-20T21:25:35Z",
+                "tree": "20a15eaf241f552869c58720dffd18d84df6c91c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/takeover_test.go",
+              "red": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320",
+              "green": "4887da40970640981784a01861a89c83bd16308ef4c797df8b437859f6507443"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "takeover_test.go changed after the red run: the preview of the held task needs a declared service (port 3000), the preview wait is shortened to 1 s and the sub-tests run before the service is declared, so the test does not wait on a port nothing serves; and the task view with status and held_by became a type of its own, as the shared view is compared whole by TestCreateTask_AnswersTheTask",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTakeover_Rejects",
+              "failed": {
+                "at": "2026-12-20T21:15:59Z",
+                "tree": "cf6d0d687f4e86bb0af53157c039509463d8e308",
+                "commit": "285224b5bc0a7f408baae917b8deb02736993ba3",
+                "patch": "829cc62cff2dec524d31d175d59b43cbaccffd9d9666b694db94eff63ed630d9"
+              },
+              "passed": {
+                "at": "2026-12-20T21:25:35Z",
+                "tree": "20a15eaf241f552869c58720dffd18d84df6c91c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/takeover_test.go",
+              "red": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320",
+              "green": "4887da40970640981784a01861a89c83bd16308ef4c797df8b437859f6507443"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "15f29f21a109868f6934232155c863eaf1226d535a75fb25a0c2b1361cc8c92c"
+        },
+        {
+          "path": "internal/asks/status.go",
+          "sha256": "f2819d15dcb3d4b62964018d6bb7bbd00e18cd6b8016b49fe2a5ae283709eebf"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "2e42933d4c462c1cdcd922a54d88f3299bb13c25af6878f0a3c0eb649da235f8"
+        },
+        {
+          "path": "internal/tasks/drive.go",
+          "sha256": "85b2d8f116e56df617bb898f230303e8253ec5a8ab88d4b19f77ca1ebc9414f8"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "sha256": "9940d81158221859dedae993c62f9d69c886669e484f425007c5a990f686c4e5"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "9db54d0898ede9c015e3d9b8481500aac12a5f30db6fb72a1fa5b50499bb5e67"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "abfc900f01d2107278a67f1336f3dcd32c08b659eb3c08e1a882bbda79598b97"
+        },
+        {
+          "path": "internal/tasks/takeover.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/takeover_test.go",
+          "sha256": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320"
+        },
+        {
+          "path": "internal/tasks/wake.go",
+          "absent": true
+        },
+        {
+          "path": "internal/testutil/gitrepo/gitrepo.go",
+          "sha256": "2f7d79f0e58fb8d85408a1ef6289ee273c905746edfa5114cf12ef1e3e1ebdcc"
+        }
+      ]
     },
     {
       "id": 5,

@@ -1733,6 +1733,81 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/takeover:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: takeOverTask
+      summary: Take the task's branch over by hand
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this", a Watcher 403 "only a driver can do this". With no turn
+        running, a dirty working tree is committed off to the side as
+        "wip: taken over by <username>" with the caller as author and
+        committer; the head, that commit or the branch's own, is pushed
+        to the task's remote (its fork on Parley), plain and without
+        hooks, and the branch moves to it only once pushed. The diff's
+        snapshot is taken, the session stops as sleep stops it (the
+        container removed, the session's token revoked) and the task is
+        held by the caller. An asleep or failed task is taken over through
+        a short-lived container of its image on its volume.
+      responses:
+        "200":
+          description: Where to push
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [branch, remote, head]
+                properties:
+                  branch: { type: string }
+                  remote: { type: string, description: The URL the branch was pushed to. }
+                  head: { type: string, description: The commit the branch is at. }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: |
+            "a turn is running; stop it first", "task is archived", "task
+            is held by <username>" or "task has no repository yet"; nothing
+            changes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: '"push failed: <git''s message>"; nothing changes'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/resume:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: resumeTask
+      summary: Give a held task back to an agent
+      description: |
+        The holder, the owner or a Driver; a session token gets 403 "a
+        session cannot do this". The task is queued for its next session,
+        whose start fetches the branch, resets the repository to its head
+        (git reset --hard, git clean -fd), appends the notice "resumed by
+        <username> at <sha7>", then delivers the pending notes and the
+        queued messages.
+      responses:
+        "202":
+          description: The task, queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"task is not held" or "task is archived"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /tasks/{n}/notes:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -3315,13 +3390,16 @@ components:
         owner: { type: string, description: "The owner's user id." }
         state:
           type: string
-          enum: [queued, starting, working, idle, asleep, failed, archived]
+          enum: [queued, starting, working, idle, asleep, failed, archived, held]
           description: |
             queued while as many tasks are awake (starting, working or
             idle) as the awake limit allows; asleep when its container was
             removed for idleness, its volume kept, until a message, a
             preview, the terminal, a check-in or a CI result wakes it;
-            failed when a start failed.
+            failed when a start failed; held when a person took it over:
+            no session runs, nothing wakes it and its messages wait until
+            it is resumed. A held task does not count against the awake
+            limit.
         failure:
           type: [string, "null"]
           description: Why the last start failed; null unless failed.
@@ -3347,14 +3425,18 @@ components:
           type: string
           description: |
             The task's status for the caller: Finished when archived, Failed
-            when failed, Needs you when an open request or decision of the
-            task is addressed to the caller, Waiting on <username> when the
+            when failed, for a held task Needs you for its holder and
+            Waiting on <holder> for anyone else, Needs you when an open
+            request or decision of the task is addressed to the caller, Waiting on <username> when the
             oldest open one is addressed to someone else, Queued when queued,
             Working when starting or working, else Idle.
         role:
           type: string
           enum: [watcher, driver]
           description: The caller's role on the task, in the list of the tasks shared with them only.
+        held_by:
+          type: [string, "null"]
+          description: The user id of the member who took the held task over; null unless held.
 
     UserRef:
       type: object

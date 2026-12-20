@@ -500,6 +500,11 @@ var columns = []struct{ table, column, decl string }{
 	// .agents/services.yaml declared at the task's last start,
 	// [{name, command, port}], port 0 for none.
 	{"outpost_tasks", "services", `TEXT NOT NULL DEFAULT '[]'`},
+	// outpost_tasks.held_by is the member who took the held task over;
+	// resume_by the member whose resume its next start carries out ('' for
+	// none).
+	{"outpost_tasks", "held_by", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_tasks", "resume_by", `TEXT NOT NULL DEFAULT ''`},
 	// outpost_messages.source is what sent the message: message (a
 	// person's), answer, comment, note, prompt, checkin or ci.
 	{"outpost_messages", "source", `TEXT NOT NULL DEFAULT 'message'`},
