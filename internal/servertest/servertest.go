@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -97,6 +98,11 @@ func WithOIDCProvider(name, issuer string) Option {
 // WithLogLevel sets apikit's log level (default "error").
 func WithLogLevel(level string) Option {
 	return func(c *config) { c.logLevel = level }
+}
+
+// WithLogger gives the server the logger (server.Options.Logger).
+func WithLogger(l *slog.Logger) Option {
+	return WithOptions(func(o *server.Options) { o.Logger = l })
 }
 
 // OutpostScopes are the nine scopes Outpost registers for personal access

@@ -28,6 +28,10 @@ const (
 // by people.
 const MsgDecisions = "decisions are answered by people, not through MCP"
 
+// MsgAnswers refuses a tool on any answer route: requests and decisions
+// are answered by people.
+const MsgAnswers = "answers come from people, not through MCP"
+
 // Property is one argument of a tool.
 type Property struct {
 	Type        string
@@ -109,6 +113,9 @@ var Default = NewRegistry()
 func (r *Registry) Register(t Tool) error {
 	if slices.Contains(strings.Split(t.Path, "/"), "decisions") {
 		return errors.New(MsgDecisions)
+	}
+	if strings.HasSuffix(t.Path, "/answer") {
+		return errors.New(MsgAnswers)
 	}
 	raw, err := json.Marshal(t.InputSchema)
 	if err != nil {

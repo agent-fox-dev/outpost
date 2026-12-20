@@ -15,6 +15,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
@@ -130,9 +131,11 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 	if openHub == nil {
 		openHub = hub.Open
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	opts = opts.WithDefaults()
+	// The loops' contexts carry the server's clock.
+	ctx, cancel := context.WithCancel(clock.With(context.Background(), opts.Now))
 	return &Runner{
-		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.WithDefaults(), log: slog.Default(),
+		db: db, vault: v, eng: eng, openHub: openHub, opts: opts, log: slog.Default(),
 		base: ctx, cancel: cancel,
 		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
 		holds: map[int64]int{}, scripts: map[int64]int{}, services: map[int64]*serviceSet{},

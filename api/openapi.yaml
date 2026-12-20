@@ -1287,6 +1287,92 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/requests:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: requestHuman
+      summary: Ask a person (request_human)
+      description: |
+        The task's owner only, or its agent with the session token;
+        anyone else is answered 404 "task not found". A personal access
+        token needs `tasks:drive`. The request is stored open and answered
+        at once; the agent's turn goes on. `kind` is `question` (a free
+        answer), `choice` (one of `options`, 2 to 10, distinct) or
+        `confirm` (yes or no). `to` is a member's id or username, by
+        default the task's owner; anyone who may not answer for the task
+        (here anyone but its owner) is replaced by the owner, with the
+        notice "request addressed to <owner>: <to> cannot answer for this
+        task". The notice "asked <username>: <question>" is appended. In
+        this order, nothing stored for a refused request: 400 "kind must
+        be question, choice or confirm", "question must be 1 to 2000
+        characters", "choice needs 2 to 10 options", "options must be
+        distinct", "options apply to choice"; 409 "task is archived".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, question]
+              properties:
+                kind: { type: string, enum: [question, choice, confirm] }
+                question: { type: string, minLength: 1, maxLength: 2000 }
+                options: { type: array, items: { type: string } }
+                to: { type: string, description: "A member's id or username." }
+      responses:
+        "201":
+          description: The request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Request"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /requests/{id}/answer:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: answerRequest
+      summary: Answer a request
+      description: |
+        The request's addressee only, with a person's credential (a
+        personal access token needs `tasks:drive`). The request is marked
+        answered, recorded as `request.answer` in the audit log, and
+        "Answer to \"<question>\": <answer>" is sent to the task as a queued
+        message by the answerer, waking it when asleep. Refusals change
+        nothing: 403 "only a person can answer" (the admin token), "this
+        token is limited to task <n>" (a session token), "this request is
+        addressed to <username>"; 404 "request not found"; 409 "request
+        already answered", "request cancelled"; 400 "answer must be one
+        of: <options>", "answer must be yes or no", "answer must be 1 to
+        10000 characters".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer]
+              properties:
+                answer: { type: string }
+      responses:
+        "200":
+          description: The answered request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Request"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/services:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2751,6 +2837,29 @@ components:
         note: { type: string }
         state: { type: string, enum: [scheduled, done, cancelled] }
         created_at: { type: string, format: date-time }
+
+    Request:
+      type: object
+      required: [id, task_number, kind, question, options, to, state, created_at]
+      properties:
+        id: { type: string }
+        task_number: { type: integer }
+        kind: { type: string, enum: [question, choice, confirm] }
+        question: { type: string }
+        options: { type: array, items: { type: string }, description: "[yes, no] for confirm, [] for a question." }
+        to: { $ref: "#/components/schemas/Person" }
+        state: { type: string, enum: [open, answered, cancelled] }
+        created_at: { type: string, format: date-time }
+        answer: { type: string, description: "Once answered." }
+        answered_by: { $ref: "#/components/schemas/Person" }
+        answered_at: { type: string, format: date-time }
+
+    Person:
+      type: object
+      required: [id, username]
+      properties:
+        id: { type: string }
+        username: { type: string }
 
     CIWait:
       type: object

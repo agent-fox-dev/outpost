@@ -3,7 +3,7 @@
   "spec_id": "08",
   "spec_name": "requests_decisions_and_notifications",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T17:23:34Z",
   "activation": {
     "profile": "full",
     "intent_hash": "85651c5a8b1976a7351f6f48a3983ea2c2ee8aa661a25649a0cb63b4980beca3",
@@ -15,7 +15,257 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "The agent-turn case now calls request_human with the session token while a turn runs (the fake agent's own call could not reach the server's URL in the test), and the answer test reads the token again after the wake, which issues a new one; no assertion was weakened.",
+          "tests": [
+            {
+              "test": "./internal/asks:TestRequests_Ask",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/asks/requests_test.go",
+              "red": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794",
+              "green": "f32dc6e6c26e545e9103cfe05e7d00fd266235d0a15707ffb36f256d9253647f"
+            },
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "874b62ba794229dbd7643346630731627fb384c8b25aa54d5d4d483fca56ad03"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "The agent-turn case now calls request_human with the session token while a turn runs (the fake agent's own call could not reach the server's URL in the test), and the answer test reads the token again after the wake, which issues a new one; no assertion was weakened.",
+          "tests": [
+            {
+              "test": "./internal/asks:TestRequests_Rejects",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/asks/requests_test.go",
+              "red": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794",
+              "green": "f32dc6e6c26e545e9103cfe05e7d00fd266235d0a15707ffb36f256d9253647f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "The agent-turn case now calls request_human with the session token while a turn runs (the fake agent's own call could not reach the server's URL in the test), and the answer test reads the token again after the wake, which issues a new one; no assertion was weakened.",
+          "tests": [
+            {
+              "test": "./internal/asks:TestRequests_Redirect",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/asks/requests_test.go",
+              "red": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794",
+              "green": "f32dc6e6c26e545e9103cfe05e7d00fd266235d0a15707ffb36f256d9253647f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "The agent-turn case now calls request_human with the session token while a turn runs (the fake agent's own call could not reach the server's URL in the test), and the answer test reads the token again after the wake, which issues a new one; no assertion was weakened.",
+          "tests": [
+            {
+              "test": "./internal/asks:TestRequests_Answer",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/asks/requests_test.go",
+              "red": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794",
+              "green": "f32dc6e6c26e545e9103cfe05e7d00fd266235d0a15707ffb36f256d9253647f"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "changed_after_red": "The agent-turn case now calls request_human with the session token while a turn runs (the fake agent's own call could not reach the server's URL in the test), and the answer test reads the token again after the wake, which issues a new one; no assertion was weakened.",
+          "tests": [
+            {
+              "test": "./internal/asks:TestRequests_AnswerRejects",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestRegister_RefusesDecisionRoutes",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/asks/requests_test.go",
+              "red": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794",
+              "green": "f32dc6e6c26e545e9103cfe05e7d00fd266235d0a15707ffb36f256d9253647f"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "13457ddb1cfdae342283cfc5e24c086db72f222ad9822dd2c1bd4327fd996be4"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "changed_after_red": "The agent-turn case now calls request_human with the session token while a turn runs (the fake agent's own call could not reach the server's URL in the test), and the answer test reads the token again after the wake, which issues a new one; no assertion was weakened.",
+          "tests": [
+            {
+              "test": "./internal/asks:TestRequests_CancelledOnArchive",
+              "failed": {
+                "at": "2026-12-20T17:17:24Z",
+                "tree": "252df160aa2f50f354bc550a3a110f8a30564141",
+                "commit": "118c243cbe7454ceb3a1372b00864ad38407b3df",
+                "patch": "716af1fc9bc83b5e1548f1404a1e8a13d2a55862448279482318fb55862a64bb"
+              },
+              "passed": {
+                "at": "2026-12-20T17:23:31Z",
+                "tree": "4fec892db73f10b47635ab75268c915965404792"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/asks/requests_test.go",
+              "red": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794",
+              "green": "f32dc6e6c26e545e9103cfe05e7d00fd266235d0a15707ffb36f256d9253647f"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "97b67cee199f1026905c8fab5c59a17958de497b150e180f453ed73b53862495"
+        },
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "02bf0d1e6ecdbf49fdc29a7724f6288b8d8877198e872613cbeb4ad72fe682ac"
+        },
+        {
+          "path": "internal/asks/requests_test.go",
+          "sha256": "a32fc63ecd4e653d8c54062a4c0478499011e985032cbe33bbde817f50df4794"
+        },
+        {
+          "path": "internal/clock/clock.go",
+          "absent": true
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "874b62ba794229dbd7643346630731627fb384c8b25aa54d5d4d483fca56ad03"
+        },
+        {
+          "path": "internal/mcp/register_test.go",
+          "sha256": "13457ddb1cfdae342283cfc5e24c086db72f222ad9822dd2c1bd4327fd996be4"
+        },
+        {
+          "path": "internal/mcp/registry.go",
+          "sha256": "e1473c500fbf80ae9757855b238cf691bc2c22055af77611d7048a5f1dae804e"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "c9dc7c05f590e44912c2ceba03085f12f1dc2e880cde8958e5907dc2ad89c75c"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "2e91d294bf1151aaa119da3b221bede08cc8229ab021d45585d6306237d43b43"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "e2d66f42fdd97bc51f7e9f7b05ecaead5e09b091c2e7a449fc7792f5bdad4ca1"
+        },
+        {
+          "path": "internal/tasks/hooks.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "b22d3d550d1530ed4a4a7dca90d0d355855a015106d3458bfffd93829d2e6f6e"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "74b3a38e339a2b38c622a5db17bdec9a30fe5c1a90f5659e22eb6e85b436d8b0"
+        },
+        {
+          "path": "internal/tasks/wake.go",
+          "absent": true
+        }
+      ]
     },
     {
       "id": 2,

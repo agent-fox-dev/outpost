@@ -69,6 +69,9 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 				CheckinCancelled, t.number, CheckinScheduled); err != nil {
 				return err
 			}
+			if err := runArchiveHooks(ctx, tx, t.number); err != nil {
+				return err
+			}
 			_, err = events.Publish(ctx, tx, events.Task(events.TaskArchived, t.number, t.ownerID,
 				map[string]any{"number": t.number, "from": from}))
 			return err
@@ -160,7 +163,7 @@ func (h *Handlers) archive(c echo.Context) error {
 	if t, err = loadTask(ctx, h.DB.SqlDB, t.number); err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, t.view())
+	return c.JSON(http.StatusOK, h.viewFor(c, t))
 }
 
 // SweepVolumes deletes the volume of every task archived more than

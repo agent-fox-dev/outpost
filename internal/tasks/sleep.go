@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/team"
@@ -281,7 +282,7 @@ func (h *Handlers) patch(c echo.Context) error {
 	if t, err = loadTask(ctx, h.DB.SqlDB, t.number); err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, t.view())
+	return c.JSON(http.StatusOK, h.viewFor(c, t))
 }
 
 // validIdleTimeout reports whether m is an idle timeout a task may have.
@@ -343,12 +344,20 @@ func (r *Runner) wakeLocked(ctx context.Context, t *task, reason string) (bool, 
 }
 
 // SendSystem sends text to task n as a message of Outpost's own, authored
-// AuthorOutpost, by the rules of a person's queued message: delivered at
-// once as a turn to an idle task, queued behind a running turn or a start,
-// and stored queued for an asleep task, which is woken for the reason. A
-// failed task keeps it queued until its retry delivers it; an archived one
-// drops it.
+// AuthorOutpost, through Send: an archived task drops it.
 func (r *Runner) SendSystem(ctx context.Context, n int64, text, reason string) error {
+	if err := r.Send(ctx, n, AuthorOutpost, text, reason); err != nil && !errors.Is(err, errArchived) {
+		return err
+	}
+	return nil
+}
+
+// Send sends text to task n as a queued message by the author, under the
+// task's lock: an idle task takes it as its next turn, an asleep one is
+// woken with the reason to take it, and a busy, queued or failed one keeps
+// it queued. Its source follows the reason (sourceOf). An archived task
+// answers errArchived and nothing is stored.
+func (r *Runner) Send(ctx context.Context, n int64, author, text, reason string) error {
 	ctx = context.WithoutCancel(ctx)
 	unlock := r.lock(n)
 	defer unlock()
@@ -357,9 +366,10 @@ func (r *Runner) SendSystem(ctx context.Context, n int64, text, reason string) e
 		return err
 	}
 	if t.archivedAt.Valid {
-		return nil
+		return errArchived
 	}
-	m := Message{ID: uuid.NewString(), Text: text, Mode: ModeQueue, State: MessageQueued, Author: AuthorOutpost, CreatedAt: now()}
+	m := Message{ID: uuid.NewString(), Text: text, Mode: ModeQueue, State: MessageQueued, Author: author, CreatedAt: now(),
+		Source: sourceOf(reason)}
 	if err := r.storeMessage(ctx, t, m); err != nil {
 		return err
 	}
@@ -426,11 +436,12 @@ func runnerOf(ctx context.Context) *Runner {
 	return r
 }
 
-// Middleware gives every request's context the runner.
+// Middleware gives every request's context the runner and the server's
+// clock (clock.From).
 func (r *Runner) Middleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		req := c.Request()
-		c.SetRequest(req.WithContext(WithRunner(req.Context(), r)))
+		c.SetRequest(req.WithContext(WithRunner(clock.With(req.Context(), r.opts.Now), r)))
 		return next(c)
 	}
 }
@@ -442,6 +453,16 @@ func Wake(ctx context.Context, n int64, reason string) error {
 		return errNoRunner
 	}
 	return r.Wake(ctx, n, reason)
+}
+
+// Send sends the author's message to task n through the runner ctx
+// carries (Runner.Send).
+func Send(ctx context.Context, n int64, author, text, reason string) error {
+	r := runnerOf(ctx)
+	if r == nil {
+		return errNoRunner
+	}
+	return r.Send(ctx, n, author, text, reason)
 }
 
 // SendSystem sends Outpost's message to task n through the runner ctx

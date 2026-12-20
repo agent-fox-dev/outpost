@@ -207,6 +207,34 @@ var schema = []string{
 	created_at TEXT NOT NULL,
 	delivered_at TEXT
 )`,
+	// outpost_asks holds what agents and the item engine ask people:
+	// requests (type request, kind question, choice or confirm) and
+	// decisions (type decision, kind of package decisions). text is a
+	// request's question or a decision's title; options is a JSON array of
+	// strings. A request's or decision's state is open until its addressee
+	// answers it or its task is archived (cancelled).
+	`CREATE TABLE IF NOT EXISTS outpost_asks (
+	id TEXT NOT NULL PRIMARY KEY,
+	type TEXT NOT NULL CHECK (type IN ('request', 'decision')),
+	task_number INTEGER,
+	item_ref TEXT,
+	kind TEXT NOT NULL,
+	text TEXT NOT NULL,
+	body TEXT NOT NULL DEFAULT '',
+	options TEXT NOT NULL DEFAULT '[]',
+	to_id TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'cancelled')),
+	answer TEXT,
+	comment TEXT,
+	answered_by TEXT,
+	answered_at TEXT,
+	source TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+)`,
+	// The inbox reads a member's open asks, oldest first; the status a
+	// task's.
+	`CREATE INDEX IF NOT EXISTS outpost_asks_to ON outpost_asks (to_id, state, created_at)`,
+	`CREATE INDEX IF NOT EXISTS outpost_asks_task ON outpost_asks (task_number, state, created_at)`,
 	// A task's queue is read oldest first.
 	`CREATE INDEX IF NOT EXISTS outpost_messages_task ON outpost_messages (task_id, state, created_at)`,
 	// outpost_events records every change clients follow, each written in
@@ -325,6 +353,9 @@ var columns = []struct{ table, column, decl string }{
 	// .agents/services.yaml declared at the task's last start,
 	// [{name, command, port}], port 0 for none.
 	{"outpost_tasks", "services", `TEXT NOT NULL DEFAULT '[]'`},
+	// outpost_messages.source is what sent the message: message (a
+	// person's, or an answer), checkin or ci.
+	{"outpost_messages", "source", `TEXT NOT NULL DEFAULT 'message'`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

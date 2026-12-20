@@ -18,6 +18,7 @@ import (
 	"github.com/txsvc/apikit"
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
+	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
@@ -94,6 +95,11 @@ type Options struct {
 	// TaskNetwork is the container network every task joins, on which the
 	// server reaches the tasks' services; empty means outpost.
 	TaskNetwork string
+	// NotifyTick is how often the notification worker delivers; zero
+	// means 5 s.
+	NotifyTick time.Duration
+	// Logger is the server's logger; nil means slog.Default().
+	Logger *slog.Logger
 	// PreviewWait and TerminalWait bound how long a preview request waits
 	// for its port and a terminal for its task's container; zero means
 	// 30 s and 60 s.
@@ -311,6 +317,14 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}, nil
 }
 
+// logger is the server's logger, slog.Default() when none is set.
+func (o Options) logger() *slog.Logger {
+	if o.Logger != nil {
+		return o.Logger
+	}
+	return slog.Default()
+}
+
 // startTasks mounts the task endpoints, behind membership, where only a
 // task's owner reads or drives a task, and makes the runner, which runs
 // the sessions until Shutdown. The volumes of tasks archived more than 30
@@ -335,6 +349,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers.Register(api.APIGroup())
 	taskHandlers.RegisterPreviews(api.Echo())
 	taskHandlers.RegisterTerminals(api.Echo())
+	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}

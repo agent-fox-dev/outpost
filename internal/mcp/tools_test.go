@@ -176,6 +176,8 @@ func TestTools_MatchTheirRoutes(t *testing.T) {
 				want = "integer"
 			case tl.Name == "cancel_checkin" && name == "id":
 				want = "integer"
+			case tl.Name == "request_human" && name == "options":
+				want = "array"
 			}
 			if p.Type != want {
 				t.Fatalf("%s.%s is %s, want %s", tl.Name, name, p.Type, want)
