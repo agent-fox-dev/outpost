@@ -30,6 +30,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--task-memory-mb` | `OUTPOST_TASK_MEMORY_MB` | The memory of each task's container in MiB (default 4096). |
 | `--max-awake` | `OUTPOST_MAX_AWAKE` | How many tasks may have a running container at once (default 40); more wait `queued`. |
 | `--session-url` | `OUTPOST_SESSION_URL` | The URL task sessions reach the server at, for MCP (default `http://host.containers.internal:<port>`). |
+| `--task-network` | `OUTPOST_TASK_NETWORK` | The container network every task's container joins, created when missing; the server reaches the tasks' services on it (default `outpost`). |
 
 An empty flag or variable counts as unset.
 
@@ -81,7 +82,10 @@ host's Podman socket at `/run/podman/podman.sock`: the rootful socket
 names (such as `$XDG_RUNTIME_DIR/podman/podman.sock` for rootless Podman).
 Holding that socket is root on that engine whatever the uid, so the service
 runs as uid 0 (which rootless Podman maps to the invoking user) with
-`label=disable`; the image itself runs as the non-root user `outpost`. `podman compose restart`, and
+`label=disable`; the image itself runs as the non-root user `outpost`. The
+service joins the network `outpost`, which compose declares by that name
+and task containers join, so the server reaches the tasks' services for
+previews. `podman compose restart`, and
 `podman compose down` followed by `up`, keep the team and the token; only
 `podman compose down -v` removes them. `podman compose` runs
 [podman-compose](https://github.com/containers/podman-compose); the image is
@@ -321,7 +325,7 @@ found`.
   `connect an account for <agent>`; none of them creates anything. The
   answer is 201 with the task `{number, title, workspace: {id, name},
   base_branch, branch, agent, model, owner, state, failure, scripts,
-  created_at, archived_at, files_deleted_at}`. Task numbers are one
+  created_at, archived_at, files_deleted_at, idle_timeout_m}`. Task numbers are one
   sequence per install, and the branch is `outpost/<number>`.
   `GET /api/v1/tasks` answers the caller's tasks `{tasks: [...]}`, newest
   first, and `GET /api/v1/tasks/{n}` one.
@@ -348,8 +352,8 @@ found`.
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`; Codex as `codex exec
   --json --dangerously-bypass-approvals-and-sandbox --model <model>` with
   `OPENAI_API_KEY` (and `CODEX_API_KEY`) or `$HOME/.codex/auth.json`.
-- **States.** `queued`, `starting`, `working`, `idle`, `failed` or
-  `archived`. While as many tasks are starting, working or idle as
+- **States.** `queued`, `starting`, `working`, `idle`, `asleep`, `failed`
+  or `archived`. While as many tasks are starting, working or idle as
   `--max-awake`, a new task waits `queued` and starts, lowest number first,
   when one is archived or fails. A start whose image cannot be pulled, whose
   container cannot start, or whose fork, clone or checkout fails sets the
@@ -378,6 +382,66 @@ found`.
   `result` `{is_error, subtype, duration_ms}`, `script` `{name, exit_code,
   output_tail}` or `notice` `{text}`. The session goes on, and its
   transcript grows, with no client connected.
+- **Sleep and wake.** An idle task sleeps once its last turn ended
+  `idle_timeout_m` minutes ago (5, 10, 15 or 30; default 5), no client
+  acted on it for 15 minutes, and no stream, preview, terminal or
+  workspace script holds it. A client action is any request of a person to
+  the task's routes, not one made with its session token. Sleeping stops
+  the agent, removes the container, keeps the volume, revokes the session
+  token, frees its place under `--max-awake` and appends the notice
+  `asleep after <m> minutes idle`. A message, a request through a
+  preview, a terminal opened, a due check-in or a CI result wakes it: it is queued for a
+  start, which runs `.agents/resume` and the services again and appends
+  `woken by a message` (`a preview`, `the terminal`, `a check-in`, `a CI
+  result`) before what woke it is delivered. Setup on an asleep task
+  answers 409 `task is asleep; send it a message to wake it`.
+  `PATCH /api/v1/tasks/{n}` `{idle_timeout_m}` changes the timeout (400
+  `idle_timeout_m must be 5, 10, 15 or 30`).
+- **Check-ins.** `POST /api/v1/tasks/{n}/checkins` `{at | in_minutes,
+  every_minutes, until, note}` schedules a message `Check-in: <note>` from
+  `outpost` to the task's agent, once or every `every_minutes` (at least 5)
+  until `until` (at most 7 days, the default); it is at most 7 days ahead
+  and in the future, and its note is 1 to 2000 characters. It answers 201
+  `{id, next_at, every_minutes, until, note, state, created_at}`.
+  `GET .../checkins` lists the scheduled ones (`?all=true` every one,
+  `{checkins: [...]}`), `DELETE .../checkins/{id}` cancels one (204). A
+  check-in that fell due while the server was down is delivered at its
+  start; archiving a task cancels its check-ins.
+- **CI waits.** `POST /api/v1/tasks/{n}/ci-waits` `{ref}` reads the ref's
+  head on the workspace's hub (on Parley in the task's fork) and answers
+  201 `{id, ref, sha, state: waiting, started_at}`. Outpost asks the hub
+  every minute; when every check completed, the task's agent receives `CI
+  for <ref> at <sha7>: passed|failed` and a line `<check>: <conclusion>`
+  per check, by name, from `outpost`; after 60 minutes, `No CI result for
+  <ref> at <sha7> after 60 minutes`. A newer push to the ref replaces the
+  wait with one on the new head (notice `a newer push replaced the wait
+  for <sha7>`). No ref answers 400 `ref is required`, plain Git 409
+  `capability ci unavailable: plain Git reports no CI`, an unknown ref 400
+  `ref <ref> not found`, a hub that does not answer 503.
+- **Services and previews.** `.agents/services.yaml` declares `services:
+  [{name, command, port}]` (`name` `^[a-z0-9-]{1,32}$`, `port` 1 to 65535,
+  optional). On every start, after `.agents/resume`, each command runs in
+  the background as uid 1000 in `/outpost/repo` with resume's environment,
+  its output in `/outpost/home/.outpost/services/<name>.log`, and the start
+  waits up to 5 s for the declared ports. A file that cannot be read or
+  breaks a rule starts none, with the notice `services.yaml: <problem>`.
+  `GET /api/v1/tasks/{n}/services` answers `{services: [{name, port,
+  running}]}` of the last start. `POST /api/v1/tasks/{n}/previews` `{port}`
+  answers 201 `{url: "/p/<ticket>/", port, expires_at}`, valid 8 hours;
+  every request under the URL, without a credential, is proxied to that
+  port in the task's container, holding the task awake and waking it when
+  asleep (502 `preview unreachable: <reason>` when the port does not
+  answer within 30 s). A port no service declares answers 400 `port <p> is
+  not a service of this task`; an unknown, expired or revoked ticket 404
+  `preview not found`.
+- **Terminal.** `POST /api/v1/tasks/{n}/terminal` answers 201 `{url:
+  "/t/<ticket>", expires_at}`, usable once within 5 minutes, waking an
+  asleep task. A WebSocket on the URL runs a login shell as uid 1000 in
+  `/outpost/repo` on a terminal with the session's secrets and
+  `TERM=xterm-256color`; binary frames carry input and output, a text
+  frame `{"resize": {"cols", "rows"}}` resizes it. It waits up to 60 s for
+  the task's container (502 `terminal unavailable: <reason>`); a used,
+  expired or unknown ticket answers 404 `terminal not found`.
 - **Archive.** `POST /api/v1/tasks/{n}/archive` stops and removes the
   task's container, cancels its queued messages and keeps its volume (200;
   409 `task is archived` the second time). At every start and every 24
@@ -406,8 +470,9 @@ found`.
 - **MCP.** `POST /api/v1/mcp` is an MCP server (Streamable HTTP, JSON-RPC
   2.0, protocol `2025-06-18`, no sessions) with the tools
   `list_workspaces`, `get_workspace`, `create_task`, `list_tasks`,
-  `get_task`, `read_transcript`, `send_message`, `withdraw_message` and
-  `archive_task`. A tool call is the API request it names, made with the
+  `get_task`, `read_transcript`, `send_message`, `withdraw_message`,
+  `archive_task`, `schedule_checkin`, `list_checkins`, `cancel_checkin` and
+  `wait_for_ci`. A tool call is the API request it names, made with the
   caller's credential and its permissions; an API error comes back as a
   tool result with `isError: true` and the API's message. Decisions are
   answered by people, never through MCP.
@@ -468,8 +533,20 @@ outpost tasks retry <n>
 outpost tasks setup <n>
 outpost tasks archive <n>
 outpost tasks transcript <n> [--after <seq>] [--limit N]
+outpost tasks set <n> --idle-timeout 5|10|15|30
+outpost tasks checkins <n>
+outpost tasks checkin <n> (--in <minutes> | --at <time>) [--every <minutes>] [--until <time>] --note <note>
+outpost tasks uncheckin <n> <id>
+outpost tasks wait-ci <n> <ref>
+outpost tasks services <n>
+outpost tasks preview <n> <port>
+outpost tasks terminal <n>
 outpost events [--after <id>] [--task <n>]
 ```
+
+`tasks preview` prints the preview's full URL. `tasks terminal` needs a
+terminal on standard input: it puts it in raw mode, sends its size at the
+start and on every change, and exits 0 when the shell exits.
 
 `events` prints each event as one JSON line, `{id, at, type, task_number |
 workspace_id, data}`, until interrupted (exit 0). When the server ends the
