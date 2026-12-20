@@ -7,8 +7,10 @@
 package engine_test
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -222,4 +224,55 @@ func newVolumes(before, now string) string {
 		}
 	}
 	return strings.Join(added, " ")
+}
+
+func TestPodman_ExecKillEndsTheExecAndItsChildren(t *testing.T) {
+	p := realPodman(t)
+	ctx := context.Background()
+	id, err := p.Start(ctx, engine.ContainerSpec{Name: fmt.Sprintf("outpost-test-kill-%d", time.Now().UnixNano()), Image: podmanImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Remove(context.Background(), id) })
+
+	proc, err := p.Exec(ctx, id, engine.ExecSpec{Cmd: []string{"sh", "-c", "sleep 300 & echo started; wait"}, User: "1000:1000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, proc.Stderr()) }()
+	out := bufio.NewReader(proc.Stdout())
+	if line, err := out.ReadString('\n'); err != nil || line != "started\n" {
+		t.Fatalf("the exec's first output %q, %v", line, err)
+	}
+	if err := proc.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		_, _ = io.Copy(io.Discard, out)
+		_, _ = proc.Wait()
+	}()
+	select {
+	case <-waited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the exec still runs 30 s after Kill")
+	}
+
+	// A killed child stays a zombie: the container's first process, which
+	// inherits it, reaps nothing.
+	ps, err := p.Exec(ctx, id, engine.ExecSpec{Cmd: []string{"ps", "-o", "stat,args"}, MergeStderr: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ps.Stdin().Close()
+	listed, _ := io.ReadAll(ps.Stdout())
+	if _, err := ps.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(listed), "\n") {
+		if strings.Contains(line, "sleep 300") && !strings.HasPrefix(line, "Z") {
+			t.Fatalf("the exec's child outlived Kill:\n%s", listed)
+		}
+	}
 }

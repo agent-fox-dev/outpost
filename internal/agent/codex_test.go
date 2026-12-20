@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -209,5 +210,45 @@ func TestCodex_SubscriptionWritesAuthJSON(t *testing.T) {
 				t.Fatal("the subscription credential was passed in the environment")
 			}
 		}
+	}
+}
+
+func TestCodex_ALastTurnThatLingersIsKilled(t *testing.T) {
+	t.Cleanup(agent.SetLingerTimeout(200 * time.Millisecond))
+	eng := newPlayEngine(func(n int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
+		_, _ = io.Copy(io.Discard, stdin)
+		if _, err := io.WriteString(stdout, codexTurn); err != nil {
+			return 1
+		}
+		if n > 0 {
+			return 0
+		}
+		// The first turn's codex writes its result and does not exit
+		// until it is killed, when its input is closed.
+		for {
+			if _, err := stdin.ReadByte(); !errors.Is(err, io.EOF) {
+				return 0
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	run := startRun(t, agent.Codex, eng, codexSession)
+	if err := run.Turn("first"); err != nil {
+		t.Fatal(err)
+	}
+	untilResult(t, run)
+	turned := make(chan error, 1)
+	go func() { turned <- run.Turn("second") }()
+	select {
+	case err := <-turned:
+		if err != nil {
+			t.Fatalf("the second turn: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second turn still waits for the first turn's codex")
+	}
+	untilResult(t, run)
+	if len(eng.specs()) != 2 {
+		t.Fatalf("%d execs, want the second turn's after the first", len(eng.specs()))
 	}
 }

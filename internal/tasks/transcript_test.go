@@ -327,11 +327,11 @@ func TestTranscript_RestartEndsTheTurn(t *testing.T) {
 	// The first setup of a task on slow takes 30 s; a later one does not.
 	f.gitWorkspace(t, "slow", scripts(`[ -s "$HOME/slow-once" ] || { echo x > "$HOME/slow-once"; sleep 30; }`+"\n", ""))
 
-	// Each agent's turn runs a tool for 30 s; its call, the turn's first
-	// event, gives the task its agent's session id.
-	claude := f.create(t, f.memberKey, taskBody("web", "tool sleep 30", nil)).Number
+	// Each agent's turn sleeps 30 s and writes no event before it ends:
+	// the session ids are stored all the same.
+	claude := f.create(t, f.memberKey, taskBody("web", "sleep 30", nil)).Number
 	f.waitState(t, claude, "working")
-	codex := f.create(t, f.memberKey, taskBody("web", "tool sleep 30", map[string]any{"agent": "codex", "model": "gpt-5"})).Number
+	codex := f.create(t, f.memberKey, taskBody("web", "sleep 30", map[string]any{"agent": "codex", "model": "gpt-5"})).Number
 	f.waitState(t, codex, "working")
 	eventually(t, "the agents' session ids are not stored", func() bool {
 		return f.stored(t, claude, "session_id") != "" && f.stored(t, codex, "agent_session_id") != ""
@@ -397,5 +397,42 @@ func TestTranscript_RestartEndsTheTurn(t *testing.T) {
 	})
 	if args := g.lastAgentRun(t, codex).Args; len(args) < 2 || args[1] != "resume" || !slices.Contains(args, threadID) {
 		t.Fatalf("codex ran with %q, want exec resume %s", args, threadID)
+	}
+}
+
+func TestTranscript_RestartBeforeASessionSendsThePromptAgain(t *testing.T) {
+	t.Parallel()
+	const restarted = "the server restarted during this turn"
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	f := newFixture(t, servertest.WithDirs(configDir, dataDir))
+	f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "cx")
+	f.gitWorkspace(t, "web", scripts("", "true\n"))
+
+	n := f.create(t, f.memberKey, taskBody("web", "sleep 6", map[string]any{"agent": "codex", "model": "gpt-5"})).Number
+	f.waitState(t, n, "working")
+	eventually(t, "the thread id is not stored", func() bool { return f.stored(t, n, "agent_session_id") != "" })
+	// As if the server stopped before Codex started its thread.
+	if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_tasks SET agent_session_id = '' WHERE number = ?`, n); err != nil {
+		t.Fatal(err)
+	}
+
+	g := f.restart(t, configDir, dataDir)
+	eventually(t, "the prompt was not answered after the restart", func() bool {
+		return g.stored(t, n, "state") == "idle" && hasAgentText(g.transcript(t, g.memberKey, n), "echo: sleep 6")
+	})
+	var kinds []string
+	for _, e := range g.transcript(t, g.memberKey, n) {
+		if e.Kind == "user" || e.Kind == "notice" && e.Data["text"] == restarted {
+			kinds = append(kinds, e.Kind)
+		}
+	}
+	if !slices.Equal(kinds, []string{"user", "notice", "user"}) {
+		t.Fatalf("the prompt and the notice are %q, want the prompt, the notice and the prompt again", kinds)
+	}
+	if args := g.lastAgentRun(t, n).Args; len(args) < 2 || args[1] == "resume" {
+		t.Fatalf("codex ran with %q after the restart, want a new session", args)
+	}
+	if g.stored(t, n, "prompt_sent") != "1" || g.stored(t, n, "agent_session_id") == "" {
+		t.Fatal("the prompt sent again is not recorded with its new session")
 	}
 }

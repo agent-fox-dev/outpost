@@ -23,7 +23,6 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
-	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -54,8 +53,8 @@ type Options struct {
 	SweepEvery time.Duration
 }
 
-// withDefaults fills the zero fields.
-func (o Options) withDefaults() Options {
+// WithDefaults fills the zero fields with their defaults.
+func (o Options) WithDefaults() Options {
 	if o.CPUs <= 0 {
 		o.CPUs = DefaultCPUs
 	}
@@ -105,11 +104,8 @@ const (
 type Handlers struct {
 	DB    *apikit.DB
 	Vault *vault.Vault
-	// Engine runs the tasks' containers.
-	Engine engine.Engine
 	// OpenHub opens a workspace's hub; nil means hub.Open.
 	OpenHub func(hub.Spec) (hub.Hub, error)
-	Opts    Options
 	// Runner runs the tasks' sessions.
 	Runner *Runner
 	TeamID string
@@ -422,13 +418,17 @@ func (h *Handlers) create(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.Runner.Admit(ctx, n); err != nil {
+	state, err := h.Runner.Admit(ctx, n)
+	if err != nil {
 		return err
 	}
 	t, err := loadTask(ctx, h.DB.SqlDB, n)
 	if err != nil {
 		return err
 	}
+	// The answer holds the state the admission gave the task, which its
+	// start may already have moved on.
+	t.state = state
 	return c.JSON(http.StatusCreated, t.view())
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -310,7 +311,7 @@ func resourceLimits(cpus float64, memoryMB int) map[string]any {
 	limits := map[string]any{}
 	if cpus > 0 {
 		const period = 100000
-		limits["cpu"] = map[string]any{"period": period, "quota": int64(cpus * period)}
+		limits["cpu"] = map[string]any{"period": period, "quota": int64(math.Round(cpus * period))}
 	}
 	if memoryMB > 0 {
 		limits["memory"] = map[string]any{"limit": int64(memoryMB) << 20}
@@ -499,9 +500,36 @@ func (p *Podman) Remove(ctx context.Context, id string) error {
 // own, which Kill ends. The command is not wrapped in setsid: setsid forks
 // when its caller already leads a group, and the exec's own process would
 // end at once, taking the attached streams with it.
+//
+// The pid the engine reports of an exec is the host's, which names no
+// process inside the container, so the command runs behind a shell that
+// writes its own pid, as the container sees it, to a file of the exec's
+// own in /tmp, then execs the command in its place; Kill reads that file.
 func (p *Podman) Exec(ctx context.Context, id string, spec ExecSpec) (Proc, error) {
-	return p.exec(ctx, id, spec)
+	if len(spec.Cmd) == 0 {
+		return nil, errors.New("no command to run")
+	}
+	pidFile := "/tmp/.outpost-exec-" + uuid.NewString()
+	spec.Cmd = append([]string{"sh", "-c", writePid, pidFile}, spec.Cmd...)
+	proc, err := p.exec(ctx, id, spec)
+	if err != nil {
+		return nil, err
+	}
+	proc.pidFile = pidFile
+	return proc, nil
 }
+
+// writePid writes the shell's pid to the file $0 and runs the command
+// line "$@" in the shell's place, keeping its pid.
+const writePid = `{ echo $$ > "$0"; } 2>/dev/null; exec "$@"`
+
+// killGroup kills the process group whose leader's pid the file $0 holds,
+// and removes the file.
+const killGroup = `p=$(cat "$0") || exit 1
+case $p in ''|*[!0-9]*) echo "no pid in $0"; exit 1;; esac
+kill -KILL -"$p" || kill -KILL "$p"; c=$?
+rm -f "$0"
+exit $c`
 
 func (p *Podman) exec(ctx context.Context, id string, spec ExecSpec) (*podmanProc, error) {
 	if len(spec.Cmd) == 0 {
@@ -629,6 +657,7 @@ type podmanProc struct {
 	p         *Podman
 	container string
 	id        string
+	pidFile   string // where the exec wrote its pid; see Exec
 	conn      net.Conn
 	stdin     *connStdin
 	stdout    *io.PipeReader
@@ -756,8 +785,9 @@ func (pp *podmanProc) Wait() (int, error) {
 	return pp.code, pp.err
 }
 
-// Kill reads the exec's pid and kills its process group with a root exec
-// of kill; an exec that no longer runs is left alone.
+// Kill kills the exec's process group with a root exec of kill, which
+// reads the group's pid from the file the exec wrote (see Exec); an exec
+// that no longer runs is left alone.
 func (pp *podmanProc) Kill() error {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
@@ -765,11 +795,14 @@ func (pp *podmanProc) Kill() error {
 	if err != nil {
 		return fmt.Errorf("killing the exec: %w", err)
 	}
-	if !st.Running || st.Pid <= 0 {
+	if !st.Running {
 		return nil
 	}
+	if pp.pidFile == "" {
+		return errors.New("killing the exec: it has no pid file")
+	}
 	kill, err := pp.p.exec(ctx, pp.container, ExecSpec{
-		Cmd:         []string{"sh", "-c", "kill -KILL -" + strconv.Itoa(st.Pid)},
+		Cmd:         []string{"sh", "-c", killGroup, pp.pidFile},
 		User:        "root",
 		MergeStderr: true,
 	})

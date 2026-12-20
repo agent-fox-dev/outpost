@@ -91,6 +91,18 @@ type Session struct {
 	Env map[string]string
 	// Logger takes the agent's standard error; nil is slog.Default().
 	Logger *slog.Logger
+	// OnSession, when set, is called with the agent's session id as soon
+	// as the run knows a new one, before any event carries it: Claude
+	// Code's at Start, Codex's when its turn's thread starts. It must not
+	// block on the run.
+	OnSession func(id string)
+}
+
+// reportSession calls s.OnSession with id, when both are set.
+func (s Session) reportSession(id string) {
+	if s.OnSession != nil && id != "" {
+		s.OnSession(id)
+	}
 }
 
 // Driver starts an agent's run in a running container.

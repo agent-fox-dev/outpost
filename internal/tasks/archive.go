@@ -82,6 +82,12 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 		wait.Stop()
 	}
 	r.stopAgent(n)
+	// The session, and the secrets it was given with it, go too.
+	r.mu.Lock()
+	if s, ok := r.sessions[n]; ok && s.run == nil {
+		delete(r.sessions, n)
+	}
+	r.mu.Unlock()
 	if t, err = loadTask(ctx, r.db, n); err == nil && t.containerID != "" {
 		rctx, cancel := context.WithTimeout(ctx, stopTimeout)
 		if err := r.engine().Remove(rctx, t.containerID); err != nil {

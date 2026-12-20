@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -23,6 +24,10 @@ type codexDriver struct{}
 // execTimeout bounds starting an exec of a turn, which has no context of
 // its own.
 const execTimeout = 30 * time.Second
+
+// lingerTimeout is how long a turn waits for the last turn's exec to end
+// once its result was read, before it kills it.
+var lingerTimeout = 30 * time.Second
 
 // writeAuth writes the subscription's auth.json, mode 0600, from standard
 // input, so that the credential is in no command line or environment.
@@ -115,8 +120,8 @@ func (r *codexRun) Turn(text string) error {
 		close(turnDone)
 		return err
 	}
-	if last != nil {
-		<-last
+	if last != nil && !r.awaitLast(last) {
+		return fail(errors.New("the last turn's codex did not end"))
 	}
 	flags := []string{"--json", "--dangerously-bypass-approvals-and-sandbox", "--model", r.session.Model, "--", text}
 	cmd := append([]string{"codex", "exec"}, flags...)
@@ -141,6 +146,31 @@ func (r *codexRun) Turn(text string) error {
 	}
 	go r.read(proc, start, turnDone)
 	return nil
+}
+
+// awaitLast waits for the last turn's exec, done when last is closed; one
+// still running after lingerTimeout is killed. It reports whether the
+// exec ended.
+func (r *codexRun) awaitLast(last chan struct{}) bool {
+	select {
+	case <-last:
+		return true
+	case <-time.After(lingerTimeout):
+	}
+	r.mu.Lock()
+	proc := r.proc
+	r.mu.Unlock()
+	if proc != nil {
+		if err := proc.Kill(); err != nil {
+			logger(r.session).Warn("killing the last turn's codex", "error", err)
+		}
+	}
+	select {
+	case <-last:
+		return true
+	case <-time.After(execTimeout):
+		return false
+	}
 }
 
 // read maps the turn's lines until its output ends; an exec that ended
@@ -242,11 +272,15 @@ func (r *codexRun) mapLine(raw []byte, start time.Time) []Event {
 		return []Event{notice(string(raw), r.currentSession())}
 	}
 	r.mu.Lock()
-	if ln.Type == "thread.started" && ln.ThreadID != "" {
+	changed := ln.Type == "thread.started" && ln.ThreadID != "" && ln.ThreadID != r.sessionID
+	if changed {
 		r.sessionID = ln.ThreadID
 	}
 	sessionID := r.sessionID
 	r.mu.Unlock()
+	if changed {
+		r.session.reportSession(sessionID)
+	}
 	event := func(kind string, data map[string]any) []Event {
 		return []Event{{Kind: kind, Data: data, SessionID: sessionID}}
 	}

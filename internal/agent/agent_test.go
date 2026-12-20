@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -398,6 +399,71 @@ func TestMapping_RecordedOutput(t *testing.T) {
 		_, _ = proc.Wait()
 		if !refused {
 			t.Fatal("the fake agent took a user line of another shape without an is_error result")
+		}
+	})
+}
+
+// sessionIDs collects the ids a run reports through Session.OnSession.
+type sessionIDs struct {
+	mu  sync.Mutex
+	ids []string
+	got chan struct{}
+}
+
+func newSessionIDs() *sessionIDs { return &sessionIDs{got: make(chan struct{}, 8)} }
+
+func (s *sessionIDs) report(id string) {
+	s.mu.Lock()
+	s.ids = append(s.ids, id)
+	s.mu.Unlock()
+	s.got <- struct{}{}
+}
+
+func (s *sessionIDs) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ids)
+}
+
+func TestSession_IDReportedOnceKnown(t *testing.T) {
+	t.Run("claude code, at start", func(t *testing.T) {
+		ids := newSessionIDs()
+		s := claudeSession
+		s.OnSession = ids.report
+		eng := newPlayEngine(answerEach)
+		startRun(t, agent.ClaudeCode, eng, s)
+		got := ids.all()
+		cmd := eng.specs()[0].Cmd
+		if len(got) != 1 || got[0] != cmd[len(cmd)-1] {
+			t.Fatalf("reported %q before any turn, want the new session's id %q", got, cmd[len(cmd)-1])
+		}
+	})
+	t.Run("codex, at thread.started, before the turn ends", func(t *testing.T) {
+		ids := newSessionIDs()
+		s := codexSession
+		s.OnSession = ids.report
+		release := make(chan struct{})
+		eng := newPlayEngine(func(_ int, _ engine.ExecSpec, stdin *bufio.Reader, stdout, _ io.Writer) int {
+			_, _ = io.Copy(io.Discard, stdin)
+			_, _ = io.WriteString(stdout, `{"type":"thread.started","thread_id":"thread-1"}`+"\n")
+			<-release
+			return 0
+		})
+		defer close(release)
+		run := startRun(t, agent.Codex, eng, s)
+		if len(ids.all()) != 0 {
+			t.Fatalf("reported %q before a turn, want nothing", ids.all())
+		}
+		if err := run.Turn("hi"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ids.got:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no session id was reported while the turn runs")
+		}
+		if got := ids.all(); !slices.Equal(got, []string{"thread-1"}) {
+			t.Fatalf("reported %q, want the thread id", got)
 		}
 	})
 }

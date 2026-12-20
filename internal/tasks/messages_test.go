@@ -1,6 +1,7 @@
 package tasks_test
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"slices"
@@ -339,4 +340,42 @@ func TestMessages_Withdraw(t *testing.T) {
 		t.Fatalf("withdrawing an unknown message: status %d %q", r.Status, r.ErrorMessage())
 	}
 	f.waitState(t, n, "idle")
+}
+
+func TestMessages_ToATaskWhoseContainerIsGone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "cx")
+	f.gitWorkspace(t, "web", scripts("", "true\n"))
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"claude code", taskBody("web", "hi", nil)},
+		{"codex", taskBody("web", "hi", map[string]any{"agent": "codex", "model": "gpt-5"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := f.create(t, f.memberKey, tc.body).Number
+			eventually(t, "the prompt was not answered", func() bool {
+				return f.stored(t, n, "state") == "idle" && hasAgentText(f.transcript(t, f.memberKey, n), "echo: hi")
+			})
+			// As after the host restarted: the container is gone, the agent
+			// with it, and the server never noticed.
+			if err := f.eng.Remove(context.Background(), f.stored(t, n, "container_id")); err != nil {
+				t.Fatal(err)
+			}
+			f.sendMessage(t, n, "again", "")
+			eventually(t, "the message was not answered", func() bool {
+				return f.stored(t, n, "state") == "idle" && hasAgentText(f.transcript(t, f.memberKey, n), "echo: again")
+			})
+			if containers := f.containersOf(n); len(containers) != 2 || !containers[0].Removed || containers[1].Removed {
+				t.Fatalf("the task's containers %+v, want a new one after the gone one", containers)
+			}
+			for _, m := range f.queue(t, n) {
+				if m.State == "queued" {
+					t.Fatalf("a message is still queued: %+v", m)
+				}
+			}
+		})
+	}
 }

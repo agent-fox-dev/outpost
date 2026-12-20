@@ -119,7 +119,7 @@ func NewRunner(db *sql.DB, v *vault.Vault, eng engine.Engine, openHub func(hub.S
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Runner{
-		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.withDefaults(), log: slog.Default(),
+		db: db, vault: v, eng: eng, openHub: openHub, opts: opts.WithDefaults(), log: slog.Default(),
 		base: ctx, cancel: cancel,
 		locks: map[int64]*sync.Mutex{}, sessions: map[int64]*session{}, procs: map[*trackedProc]struct{}{},
 	}
@@ -301,6 +301,11 @@ func (r *Runner) start(ctx context.Context, n int64) {
 		r.log.Warn("starting a task", "task", n, "error", err)
 		return
 	}
+	if t.archivedAt.Valid {
+		// Archived after its start was launched and before the archive
+		// could cancel it.
+		return
+	}
 	err = r.startSession(ctx, t)
 	if err == nil || ctx.Err() != nil || errors.Is(err, errStopping) {
 		return
@@ -311,6 +316,11 @@ func (r *Runner) start(ctx context.Context, n int64) {
 		r.log.Warn("starting a task", "task", n, "error", err)
 	}
 	r.stopAgent(n)
+	r.mu.Lock()
+	if s, ok := r.sessions[n]; ok {
+		s.given = nil
+	}
+	r.mu.Unlock()
 	r.notice(ctx, t, msg)
 	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ?, failure = ? WHERE id = ? AND archived_at IS NULL`,
 		StateFailed, msg, t.id); err != nil {
@@ -397,6 +407,11 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 			r.notice(ctx, t, MsgRestarted)
 		}
 		return r.advance(ctx, t.number, StateStarting)
+	}
+	if interrupted {
+		unlock := r.lock(t.number)
+		r.notice(ctx, t, MsgRestarted)
+		unlock()
 	}
 	return r.startAgent(ctx, t, id, given)
 }
@@ -577,7 +592,7 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ar, err := r.runAgent(ctx, t, id, given)
+	ar, err := r.runAgent(ctx, t, id, given, false)
 	if err != nil {
 		return err
 	}
@@ -593,8 +608,10 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 
 // runAgent starts the agent in the container id with the task's
 // credential and the secrets given, resuming the task's agent session when
-// it has one, and follows its run; task n's lock is held.
-func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string) (*agentRun, error) {
+// resume is set and it has one, and follows its run; task n's lock is
+// held. The agent's session id is stored as soon as the driver knows it,
+// before the agent writes any event.
+func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string, resume bool) (*agentRun, error) {
 	account, err := accountOf(ctx, r.db, t.accountID)
 	if err != nil {
 		return nil, err
@@ -607,14 +624,20 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	if err != nil {
 		return nil, err
 	}
-	sessionID := t.sessionID
-	if t.agent == accounts.AgentCodex {
-		sessionID = t.agentSessionID
+	column, sessionID := sessionColumn(t)
+	if !resume {
+		sessionID = ""
 	}
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
 		Agent: t.agent, Model: t.model, SessionID: sessionID,
 		Credential: string(credential), CredentialKind: account.Kind, Env: given,
 		Logger: r.log.With("task", t.number),
+		OnSession: func(sid string) {
+			err := r.exec(context.Background(), `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, sid, t.id)
+			if err != nil && !errors.Is(err, errStopping) {
+				r.log.Warn("storing the agent's session id", "task", t.number, "error", err)
+			}
+		},
 	})
 	if err != nil {
 		return nil, failed("agent: %s", err.Error())
@@ -639,33 +662,33 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	return ar, nil
 }
 
+// sessionColumn is the column of the task's agent session id, and the id
+// stored in it.
+func sessionColumn(t *task) (column, id string) {
+	if t.agent == accounts.AgentCodex {
+		return "agent_session_id", t.agentSessionID
+	}
+	return "session_id", t.sessionID
+}
+
 // follow stores the run's events in the task's transcript until the run
-// ends, keeps the agent's session id, and sets the task idle at each
-// turn's result. A run that ends without the runner stopping it leaves a
-// working task idle; the driver has written the notice of an agent that
-// exited without a result.
+// ends, and sets the task idle at each turn's result. A run that ends
+// without the runner stopping it leaves a working task idle; the driver
+// has written the notice of an agent that exited without a result.
 func (r *Runner) follow(t *task, ar *agentRun) {
 	ctx := context.Background()
-	column := "session_id"
-	stored := t.sessionID
-	if t.agent == accounts.AgentCodex {
-		column, stored = "agent_session_id", t.agentSessionID
-	}
 	for ev := range ar.run.Events() {
 		if ar.expected.Load() {
 			continue
-		}
-		if ev.SessionID != "" && ev.SessionID != stored {
-			if err := r.exec(ctx, `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, ev.SessionID, t.id); err == nil {
-				stored = ev.SessionID
-			}
 		}
 		r.appendEvent(ctx, t, ev.Kind, "", eventData(ev))
 		if ev.Kind == agent.KindResult {
 			r.turnEnded(ctx, t)
 		}
 	}
-	_ = ar.run.Wait()
+	if err := ar.run.Wait(); err != nil && !ar.expected.Load() {
+		r.log.Warn("the agent's run ended", "task", t.number, "error", err)
+	}
 	r.mu.Lock()
 	if s, ok := r.sessions[t.number]; ok && s.run == ar {
 		s.run = nil
@@ -692,8 +715,10 @@ func (r *Runner) turnEnded(ctx context.Context, t *task) {
 // oldest message queued for it is delivered as the next turn, else the
 // task is idle. A message is delivered by appending its user event, then
 // giving it to the agent's run, which is started again, resuming the
-// agent's session, when none runs. An agent that does not start leaves
-// the message queued and the task idle, with a notice.
+// agent's session, when none runs. An agent that does not start, or does
+// not take the message, leaves the message queued, with a notice, and
+// the task is started again, in a new container, as when its container
+// is gone; at the end of such a start, the task is left idle instead.
 func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	ctx = context.WithoutCancel(ctx)
 	t, err := loadTask(ctx, r.db, n)
@@ -723,7 +748,7 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 			msg = "agent: " + msg
 		}
 		r.notice(ctx, t, msg)
-		return idle()
+		return r.startAgain(ctx, t, from, idle)
 	}
 	err = r.write(func() error {
 		tx, err := r.db.BeginTx(ctx, nil)
@@ -745,10 +770,25 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	}
 	r.appendEvent(ctx, t, agent.KindUser, m.Author, map[string]any{"text": m.Text, "mode": m.Mode})
 	if err := give(ar.run, m.Text); err != nil {
-		// The run has ended, or is ending; its end moves the task on.
-		r.notice(ctx, t, "the agent did not take the message: "+err.Error())
+		r.notice(ctx, t, "the agent did not take the message, which is queued again: "+err.Error())
+		r.stopAgent(t.number)
+		if err := r.exec(ctx, `UPDATE outpost_messages SET state = ?, delivered_at = NULL WHERE id = ? AND state = ?`,
+			MessageQueued, m.ID, MessageDelivered); err != nil {
+			return err
+		}
+		return r.startAgain(ctx, t, from, idle)
 	}
 	return nil
+}
+
+// startAgain starts task t again when its agent could not be reached from
+// the state from, which leaves the queued messages for the start to
+// deliver; at the end of a start (from starting), idle leaves it idle.
+func (r *Runner) startAgain(ctx context.Context, t *task, from string, idle func() error) error {
+	if from == StateStarting {
+		return idle()
+	}
+	return r.Start(ctx, t.number)
 }
 
 // give starts a turn with the message text, or, when a turn runs that
@@ -800,7 +840,7 @@ func (r *Runner) agentFor(ctx context.Context, t *task) (*agentRun, error) {
 	}
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()
-	return r.runAgent(sctx, t, t.containerID, given)
+	return r.runAgent(sctx, t, t.containerID, given, true)
 }
 
 // MsgRestarted is the notice that ends a turn a stopped server
@@ -815,8 +855,10 @@ const MsgRestarted = "the server restarted during this turn"
 // A working task's start, like every start, replaces its container, which
 // ends the interrupted agent; it runs .agents/resume and leaves the task
 // idle with the notice MsgRestarted as the last event of the turn, so that
-// the next message resumes the agent's session. Its prompt counts as sent:
-// the interrupted turn was the prompt's or a later one.
+// the next message resumes the agent's session. Its prompt counts as sent
+// once the agent's session id is stored, since the agent took the prompt
+// in that session; with none stored, the start sends the prompt again, to
+// a new session, after the notice.
 func (r *Runner) Recover(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
 	rows, err := r.db.QueryContext(ctx,
@@ -851,7 +893,8 @@ func (r *Runner) Recover(ctx context.Context) error {
 	}
 	var errs []error
 	for _, n := range interrupted {
-		if err := r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = 1 WHERE number = ?`, n); err != nil {
+		if err := r.exec(ctx, `UPDATE outpost_tasks SET prompt_sent = CASE WHEN agent = ? THEN agent_session_id != '' ELSE session_id != '' END WHERE number = ?`,
+			accounts.AgentCodex, n); err != nil {
 			errs = append(errs, fmt.Errorf("task %d: %w", n, err))
 			continue
 		}

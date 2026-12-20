@@ -54,15 +54,19 @@ func (claudeDriver) Start(ctx context.Context, eng engine.Engine, containerID st
 	if err != nil {
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
-	r := &claudeRun{proc: proc, emitter: newEmitter(), sessionID: sessionID, done: make(chan struct{})}
+	r := &claudeRun{proc: proc, emitter: newEmitter(), session: s, sessionID: sessionID, done: make(chan struct{})}
+	if s.SessionID == "" {
+		s.reportSession(sessionID)
+	}
 	go r.read(s)
 	return r, nil
 }
 
 type claudeRun struct {
 	*emitter
-	proc engine.Proc
-	done chan struct{} // closed when the agent has ended and its events with it
+	proc    engine.Proc
+	session Session
+	done    chan struct{} // closed when the agent has ended and its events with it
 
 	writeMu sync.Mutex // orders the writes to standard input
 
@@ -147,11 +151,15 @@ func (r *claudeRun) mapLine(raw []byte) []Event {
 		return []Event{notice(string(raw), r.currentSession())}
 	}
 	r.mu.Lock()
-	if ln.Type == "system" && ln.Subtype == "init" && ln.SessionID != "" {
+	changed := ln.Type == "system" && ln.Subtype == "init" && ln.SessionID != "" && ln.SessionID != r.sessionID
+	if changed {
 		r.sessionID = ln.SessionID
 	}
 	sessionID := r.sessionID
 	r.mu.Unlock()
+	if changed {
+		r.session.reportSession(sessionID)
+	}
 	if ln.SessionID != "" {
 		sessionID = ln.SessionID
 	}

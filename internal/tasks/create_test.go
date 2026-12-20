@@ -198,3 +198,17 @@ func TestCreateTask_NeedsAnAccount(t *testing.T) {
 	v := f.create(t, f.memberKey, body)
 	f.waitState(t, v.Number, "idle")
 }
+
+func TestCreateTask_AnswersTheAdmittedState(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gitWorkspace(t, "web", nil)
+	// Each start fails at once, often before the answer is written.
+	f.eng.FailStart("no room for the container")
+	for i := range 10 {
+		v := f.create(t, f.memberKey, taskBody("web", "hi", nil))
+		if v.State != "starting" {
+			t.Fatalf("task %d of 10 was answered %s, want starting, the state its admission gave it", i+1, v.State)
+		}
+	}
+}

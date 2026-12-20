@@ -11,6 +11,8 @@ import (
 
 	"pgregory.net/rapid"
 
+	"github.com/google/uuid"
+
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
@@ -322,6 +324,12 @@ func TestStartSession_AgentCredential(t *testing.T) {
 			if len(run.Messages) == 0 || run.Messages[0].Text != "hello" {
 				t.Errorf("the agent's first message %+v, want hello", run.Messages)
 			}
+			if tc.agent == "claude-code" {
+				i := slices.Index(run.Args, "--session-id")
+				if i < 0 || i+1 >= len(run.Args) || uuid.Validate(run.Args[i+1]) != nil || f.stored(t, n, "session_id") != run.Args[i+1] {
+					t.Errorf("args %q, want --session-id with a uuid, the task's stored session id %q", run.Args, f.stored(t, n, "session_id"))
+				}
+			}
 			if tc.agent == "codex" {
 				threads, _ := os.ReadDir(filepath.Join(home, ".fakeagent-sessions"))
 				if len(threads) != 1 || f.stored(t, n, "agent_session_id") != threads[0].Name() {
@@ -333,4 +341,16 @@ func TestStartSession_AgentCredential(t *testing.T) {
 			}
 		})
 	}
+	t.Run("working during the turn", func(t *testing.T) {
+		t.Parallel()
+		n := f.create(t, f.memberKey, taskBody("web", "sleep 2", nil)).Number
+		f.waitState(t, n, "working")
+		if hasAgentText(f.transcript(t, f.memberKey, n), "echo: sleep 2") {
+			t.Fatal("the task was working after its turn's answer")
+		}
+		f.waitState(t, n, "idle")
+		if !hasAgentText(f.transcript(t, f.memberKey, n), "echo: sleep 2") {
+			t.Fatal("the task was idle before its turn's answer")
+		}
+	})
 }

@@ -214,28 +214,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
 	ws.Register(api.APIGroup())
 
-	// The task endpoints sit behind membership; only a task's owner reads
-	// or drives it. The runner runs the sessions until Shutdown.
-	taskOpts := taskOptions(opts)
-	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
-	taskHandlers := &tasks.Handlers{
-		DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, Opts: taskOpts, Runner: runner, TeamID: teamID,
-	}
-	taskHandlers.Register(api.APIGroup())
-
-	// The volumes of tasks archived more than 30 days ago go at every start,
-	// then every SweepEvery while the server runs. A volume the engine
-	// cannot delete now is left for the next sweep; the start goes on.
-	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
-		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
-	}
-	// The tasks a stopped server left working or starting start again, a
-	// working one's turn ended with a notice, and the queued ones are
-	// admitted while the awake limit allows. A task that cannot be taken up
-	// now is logged; the start goes on.
-	if err := runner.Recover(ctx); err != nil {
-		slog.Warn("taking up the tasks of the stopped server", "error", err)
-	}
+	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -252,23 +231,26 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}, nil
 }
 
-// taskOptions are the server's task settings, each zero one at its
-// default: 2 CPUs, 4096 MiB, 40 awake tasks and tasks.SweepEvery.
-func taskOptions(opts Options) tasks.Options {
-	o := tasks.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery}
-	if o.CPUs <= 0 {
-		o.CPUs = tasks.DefaultCPUs
+// startTasks mounts the task endpoints, behind membership, where only a
+// task's owner reads or drives a task, and makes the runner, which runs
+// the sessions until Shutdown. The volumes of tasks archived more than 30
+// days ago go first, then the tasks a stopped server left working or
+// starting start again, a working one's turn ended with a notice, and the
+// queued ones are admitted while the awake limit allows. A volume the
+// engine cannot delete, or a task that cannot be taken up, is logged; the
+// start goes on.
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options) (*tasks.Runner, tasks.Options) {
+	taskOpts := tasks.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery}.WithDefaults()
+	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
+	taskHandlers := &tasks.Handlers{DB: db, Vault: v, OpenHub: hub.Open, Runner: runner, TeamID: teamID}
+	taskHandlers.Register(api.APIGroup())
+	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
+		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}
-	if o.MemoryMB <= 0 {
-		o.MemoryMB = tasks.DefaultMemoryMB
+	if err := runner.Recover(ctx); err != nil {
+		slog.Warn("taking up the tasks of the stopped server", "error", err)
 	}
-	if o.MaxAwake <= 0 {
-		o.MaxAwake = tasks.DefaultMaxAwake
-	}
-	if o.SweepEvery <= 0 {
-		o.SweepEvery = tasks.SweepEvery
-	}
-	return o
+	return runner, taskOpts
 }
 
 // requirePermission is middleware that refuses a PAT without the permission

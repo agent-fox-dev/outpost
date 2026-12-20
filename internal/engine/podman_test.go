@@ -373,8 +373,8 @@ func (f *fakeLibpod) exec(id string) *fakeExec {
 
 // startExec answers an exec start as libpod does when asked to upgrade: it
 // takes the connection over, reads the exec's standard input from it and
-// writes its output in multiplexed frames. A root exec of "kill -KILL
-// -<pid>" kills the exec of that pid.
+// writes its output in multiplexed frames. A root exec of kill, given the
+// pid file of an exec (see Podman.Exec), kills that exec.
 func (f *fakeLibpod) startExec(w http.ResponseWriter, r *http.Request) {
 	e := f.exec(r.PathValue("id"))
 	if e == nil {
@@ -405,9 +405,9 @@ func (f *fakeLibpod) startExec(w http.ResponseWriter, r *http.Request) {
 	}
 	var code int
 	cmd, _ := e.body["Cmd"].([]any)
-	if script := fmt.Sprint(cmd); strings.Contains(script, "kill -KILL -") {
+	if len(cmd) == 4 && strings.Contains(fmt.Sprint(cmd[2]), "kill -KILL") {
 		for _, other := range f.snapshotExecs() {
-			if strings.Contains(script, "kill -KILL -"+strconv.Itoa(other.pid)+"]") {
+			if theirs, _ := other.body["Cmd"].([]any); other != e && len(theirs) > 3 && theirs[3] == cmd[3] {
 				close(other.killed)
 			}
 		}
@@ -781,6 +781,24 @@ func TestPodman_StartCreatesAnIsolatedContainer(t *testing.T) {
 			t.Fatal("a container was created after the pull failed")
 		}
 	})
+	t.Run("fractions of a processor", func(t *testing.T) {
+		for cpus, quota := range map[float64]float64{1.5: 150000, 0.29: 29000, 0.5: 50000} {
+			f := startFakeLibpod(t)
+			f.images["img"] = true
+			if _, err := engine.NewPodman(f.url).Start(context.Background(), engine.ContainerSpec{Name: "outpost-task-1", Image: "img", CPUs: cpus}); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := json.Marshal(f.created[0])
+			var body struct {
+				Limits struct {
+					CPU struct{ Period, Quota float64 } `json:"cpu"`
+				} `json:"resource_limits"`
+			}
+			if err := json.Unmarshal(got, &body); err != nil || body.Limits.CPU.Period != 100000 || body.Limits.CPU.Quota != quota {
+				t.Fatalf("%v processors gave the limits %s, want the quota %v in each period of 100000", cpus, got, quota)
+			}
+		}
+	})
 	t.Run("a refused start", func(t *testing.T) {
 		f := startFakeLibpod(t)
 		f.images["img"] = true
@@ -848,11 +866,20 @@ func TestPodman_ExecStreamsAndWaits(t *testing.T) {
 	create, _ := f.request("POST", "/containers/c1/exec")
 	var body map[string]any
 	_ = json.Unmarshal(create.Body, &body)
+	cmd, _ := body["Cmd"].([]any)
+	delete(body, "Cmd")
 	got, _ := json.Marshal(body)
-	wantBody := `{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["sh","-c","cat; echo bye \u003e\u00262; exit 5"],` +
+	wantBody := `{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,` +
 		`"Env":["A=1","HOME=/outpost/home"],"Tty":false,"User":"1000:1000","WorkingDir":"/outpost/repo"}`
 	if string(got) != wantBody {
 		t.Fatalf("exec create body\n%s\nwant\n%s", got, wantBody)
+	}
+	// The command runs behind a shell that writes its pid to a file of
+	// its own, then execs it.
+	if len(cmd) != 7 || cmd[0] != "sh" || cmd[1] != "-c" || !strings.Contains(fmt.Sprint(cmd[2]), `exec "$@"`) ||
+		!strings.HasPrefix(fmt.Sprint(cmd[3]), "/tmp/.outpost-exec-") ||
+		fmt.Sprint(cmd[4:]) != fmt.Sprint([]any{"sh", "-c", "cat; echo bye >&2; exit 5"}) {
+		t.Fatalf("exec command %q, want the pid-writing shell, its pid file and the command", cmd)
 	}
 	start, _ := f.request("POST", "/exec/e1/start")
 	if err := json.Unmarshal(start.Body, &body); err != nil || body["Detach"] != false || body["Tty"] != false {
@@ -896,15 +923,17 @@ func TestPodman_ExecKillEndsTheProcessGroup(t *testing.T) {
 		t.Fatalf("Wait after Kill: %d, %v, want 137", code, err)
 	}
 	if !slices.Contains(f.calls(), "GET /exec/e1/json") {
-		t.Fatalf("Kill did not read the exec's pid: %v", f.calls())
+		t.Fatalf("Kill did not ask whether the exec runs: %v", f.calls())
 	}
 	execs := f.snapshotExecs()
 	if len(execs) != 2 {
 		t.Fatalf("%d execs, want the agent's and the kill", len(execs))
 	}
-	kill, _ := json.Marshal(map[string]any{"Cmd": execs[1].body["Cmd"], "User": execs[1].body["User"]})
-	if want := `{"Cmd":["sh","-c","kill -KILL -4242"],"User":"root"}`; string(kill) != want {
-		t.Fatalf("the kill exec %s, want %s", kill, want)
+	agentCmd, _ := execs[0].body["Cmd"].([]any)
+	killCmd, _ := execs[1].body["Cmd"].([]any)
+	if execs[1].body["User"] != "root" || len(killCmd) != 4 || killCmd[0] != "sh" || killCmd[1] != "-c" ||
+		!strings.Contains(fmt.Sprint(killCmd[2]), `kill -KILL -"$p"`) || killCmd[3] != agentCmd[3] {
+		t.Fatalf("the kill exec %q as %v, want a root kill of the group in the agent's pid file %v", killCmd, execs[1].body["User"], agentCmd[3])
 	}
 }
 

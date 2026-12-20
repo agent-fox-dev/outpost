@@ -20,12 +20,29 @@ the specification said something else or nothing, with where it lives.
   with `Connection: Upgrade` and `Upgrade: tcp`; after `101` the
   connection carries standard input up and the multiplexed frames down.
   Closing `Stdin` closes the connection's writing half, which the engine
-  passes on as the end of input. `Kill`'s root exec is
-  `sh -c "kill -KILL -<pid>"` as `root`; a kill that fails for an exec
-  that no longer runs is no error. (`internal/engine/podman.go`)
+  passes on as the end of input. (`internal/engine/podman.go`)
+- The pid Podman's exec inspect reports is the host's, which names no
+  process in the container's pid namespace. Every Podman exec therefore
+  runs behind `sh -c '{ echo $$ > "$0"; } 2>/dev/null; exec "$@"'
+  /tmp/.outpost-exec-<uuid> <command>`: the shell writes its own pid, as
+  the container sees it, to a file of the exec's own and execs the
+  command in its place, keeping that pid. `Kill`'s root exec reads the
+  file, checks that it holds a number, kills that process group (the
+  process alone when the group is gone), and removes the file; a kill that
+  fails for an exec that no longer runs is no error. The file is in
+  `/tmp`, where the exec's own user could rewrite it and so have `Kill`
+  end another process of the same container; the container is the task's
+  alone, so nothing outside it can be reached that way. A killed child
+  stays a zombie until the container is removed: the container's first
+  process, `sleep infinity`, reaps nothing. (`internal/engine/podman.go`;
+  `internal/engine/podman_integration_test.go`,
+  `TestPodman_ExecKillEndsTheExecAndItsChildren`)
+- A fraction of a processor is rounded to the nearest microsecond of CPU
+  quota per 100000 µs period (0.29 is 29000, not 28999).
+  (`internal/engine/podman.go`, `resourceLimits`)
 - Podman execs are not run under `setsid`, as step 1.3 of the task list
   says: the engine starts each exec's process as the leader of its own
-  session and process group (pid = pgid = sid), so `kill -KILL -<pid>`
+  session and process group (pid = pgid = sid), so killing that group
   reaches all it started, and busybox's `setsid` forks when its caller
   already leads a group, so the exec's process ended at once with exit 0
   and no output, and the attached streams with it. Found by the real
@@ -92,8 +109,11 @@ the specification said something else or nothing, with where it lives.
 - `Send` with no turn running starts one, for both agents; `Turn` during a
   turn answers `agent.ErrBusy`; either answers `agent.ErrClosed` once the
   run has ended. A Codex `Turn` taken as the last turn's result arrives
-  waits for that turn's exec to end before starting the next.
-  (`internal/agent`)
+  waits for that turn's exec to end before starting the next; an exec
+  that still runs 30 s after its result is killed, and a `Turn` whose
+  last exec has not ended 30 s after that fails, so that no `Turn`, which
+  the runner calls under the task's lock, waits without end.
+  (`internal/agent/codex.go`, `awaitLast`)
 
 ## Test support
 
@@ -207,12 +227,17 @@ the specification said something else or nothing, with where it lives.
   container, resuming its session, with the secrets the task's latest
   start gave, so no new `secret.use` is recorded. A task this runner did
   not start reads them again, recording their use. An agent that does not
-  start leaves the message queued and the task idle, with the notice of
-  the error. (`internal/tasks/runner.go`, `agentFor`)
+  start writes the notice of the error, leaves the message queued and
+  starts the task again, as `Start` does, in a new container: its
+  container may be gone (the host restarted while it was idle). That
+  start delivers the queued message; when it cannot start the agent
+  either, the task is left idle, with the notice. (`internal/tasks/runner.go`,
+  `agentFor`, `advance`, `startAgain`)
 - A message whose user event was appended and that the agent's run then
-  refused (the run ending) stays delivered, with the notice `the agent did
-  not take the message: <error>`; the run's end moves the task on. A
-  steered message to a working Claude Code task whose run has just ended
+  refused is queued again, with the notice `the agent did not take the
+  message, which is queued again: <error>`; the run is stopped and the
+  task started again as above, so the message is delivered once more and
+  its user event appears twice. A steered message to a working Claude Code task whose run has just ended
   is stored queued, and delivered by that end. (`internal/tasks/runner.go`,
   `internal/tasks/messages.go`)
 - A delivered message goes to the agent with `Run.Turn`; when Claude Code
@@ -238,8 +263,9 @@ the specification said something else or nothing, with where it lives.
   runs (at a create) or a task stops being awake (failed, archived), the
   queued tasks are set `starting` in number order while fewer than
   `MaxAwake` tasks are starting, working or idle. A create answers the
-  task's state after that, so of tasks created at once the lowest numbers
-  start. (`internal/tasks/limits.go`)
+  state the admission gave the task (`starting` or `queued`), not one its
+  start reached meanwhile, so of tasks created at once the lowest numbers
+  start. (`internal/tasks/limits.go`, `internal/tasks/tasks.go`, `create`)
 - `POST /tasks/:n/retry` does not call `Runner.Start` directly: it sets the
   failed task `queued`, clears its failure and admits it like a new task,
   so a retry never runs a container beyond the awake limit; it answers 202
@@ -254,7 +280,11 @@ the specification said something else or nothing, with where it lives.
   to 30 s for the start to end, stops the agent (marked expected), and
   removes the container with the engine's forced remove, which stops it;
   a removal the engine refuses is logged, and the task stays archived.
-  (`internal/tasks/archive.go`)
+  The task's session in the runner, with the secrets its start was
+  given, goes too; a failed start forgets those secrets at once. A start
+  launched just before the archive, which the archive could not cancel,
+  finds the task archived and does nothing. (`internal/tasks/archive.go`,
+  `internal/tasks/runner.go`, `start`)
 - `tasks.SweepVolumes` takes the tasks archived strictly more than 30 days
   (`VolumeRetention`) before `now`, by `archived_at`, whose
   `files_deleted_at` is null, and sets `files_deleted_at` to `now`. A
@@ -262,7 +292,7 @@ the specification said something else or nothing, with where it lives.
   missing volume from one it failed to remove, so after a failed removal
   the volume is ensured, and one the engine had to create is removed
   again. A volume the engine fails to delete is left for the next sweep.
-  `server.build` sweeps once after mounting the task handlers and logs a
+  `server.startTasks` sweeps once after mounting the task handlers and logs a
   failure instead of refusing the start; `tasks.StartSweeper` sweeps every
   `Options.SweepEvery` and is stopped with the audit pruner.
   (`internal/tasks/archive.go`, `internal/server/server.go`)
@@ -296,15 +326,18 @@ the specification said something else or nothing, with where it lives.
   session. A start that fails or is cancelled shows its own failure
   instead, without the notice. (`internal/tasks/runner.go`,
   `startSession`)
-- The agent's session id is stored with the first event its run writes:
-  the drivers learn it from the `system` init line (Claude Code) or
-  `thread.started` (Codex), which make no event of their own. A turn the
-  restart interrupted before the agent wrote any event leaves no session
-  id, and the next message starts a new session rather than resuming one.
-  The restart test therefore gives each agent a prompt (`tool sleep 30`)
-  whose tool call is written before the 30 s it runs.
-  (`internal/tasks/runner.go`, `follow`;
-  `internal/tasks/transcript_test.go`, `TestTranscript_RestartEndsTheTurn`)
+- The agent's session id is stored as soon as the driver knows it,
+  through `agent.Session.OnSession`, before the agent writes any event:
+  Claude Code's at `Start` (the `--session-id` uuid the driver chose),
+  Codex's at its turn's `thread.started` line. The prompt always starts a
+  new session, even when a session id is stored. A working task that a
+  restart interrupted counts its prompt as sent only when its agent's
+  session id is stored; with none (Codex stopped before its thread
+  started), the start writes the notice and sends the prompt again, to a
+  new session, so the prompt's user event appears twice.
+  (`internal/tasks/runner.go`, `runAgent`, `Recover`, `startSession`;
+  `internal/tasks/transcript_test.go`,
+  `TestTranscript_RestartBeforeASessionSendsThePromptAgain`)
 - `servertest.Server.Shutdown` shuts the test server down and waits for
   it, once; the cleanup at the test's end calls it again, which does
   nothing, so a test can build a second server on the same directories.
