@@ -18,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 )
 
 // EgressTool is the tool name of the calls the egress proxy holds.
@@ -44,6 +46,9 @@ type Proxy struct {
 	// Wait is the review's timeout: how long a request waits for it.
 	Wait   time.Duration
 	Logger *slog.Logger
+	// Intercept serves the CONNECTs the check lets through to a host a
+	// credential is bound to; nil tunnels every CONNECT.
+	Intercept *intercept.Interceptor
 
 	once      sync.Once
 	transport *http.Transport
@@ -127,11 +132,58 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodConnect {
+		if p.intercepts(host, target) {
+			p.intercept(w, r, n, target)
+			return
+		}
 		p.tunnel(w, r, target)
 		return
 	}
 	p.forward(w, r)
 }
+
+// intercepts reports whether a CONNECT to target is the interception's:
+// a host a credential is bound to, on its port.
+func (p *Proxy) intercepts(host, target string) bool {
+	if p.Intercept == nil {
+		return false
+	}
+	_, port, _ := net.SplitHostPort(target)
+	n, err := strconv.Atoi(port)
+	return err == nil && p.Intercept.Bindings.Bound(host, n)
+}
+
+// intercept hands task n's CONNECT to target to the interception, which
+// answers it, until either side closes the connection or the proxy does.
+func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, n int64, target string) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "outpost: no tunnel on this connection", http.StatusInternalServerError)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-p.done:
+			conn.Close()
+		case <-finished:
+		}
+	}()
+	p.Intercept.ServeConnect(r.Context(), n, target, bufferedConn{Conn: conn, r: buf.Reader})
+}
+
+// bufferedConn reads first what the server read ahead of the hijack.
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
 // authorize reads the request's credentials: the number of a task that is
 // not archived, with its secret.

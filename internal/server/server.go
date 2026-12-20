@@ -4,6 +4,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -25,8 +26,8 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/guard"
-	"github.com/agent-fox-dev/outpost/internal/intercept"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/mentions"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -133,6 +134,12 @@ type Options struct {
 	// 30 s and 60 s.
 	PreviewWait  time.Duration
 	TerminalWait time.Duration
+	// ProxyGitLabHosts are the hosts of self-managed GitLab instances the
+	// egress proxy binds GITLAB_TOKEN to, besides gitlab.com.
+	ProxyGitLabHosts []string
+	// UpstreamRoots verify the certificates of the hosts the egress proxy
+	// intercepts for; nil means the system's.
+	UpstreamRoots *x509.CertPool
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -327,7 +334,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	(&mcp.Handler{Router: api.Echo()}).Register(api.APIGroup())
 
 	sessionURL := sessionURLOf(api, opts.SessionURL)
-	runner, taskOpts, egress := startTasks(ctx, api, db, v, eng, teamID, opts, sessionURL)
+	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -372,7 +379,7 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 // logger is the server's logger, slog.Default() when none is set.
 // startGuard mounts the guard's routes, starts the egress proxy and
 // installs the guard in every claude-code session the runner starts.
-func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
+func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
 	binary := opts.GuardBinary
 	if binary == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -384,7 +391,17 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.En
 	handlers := &guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now, Reviewer: reviewer}
 	handlers.Register(api.APIGroup())
 	addr := cmp.Or(opts.EgressAddr, DefaultEgressAddr)
-	egress := guard.ServeEgress(addr, &guard.Proxy{Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger()}, opts.logger())
+	dial := opts.EgressDial
+	if dial == nil {
+		dial = guard.DialUpstream
+	}
+	egress := guard.ServeEgress(addr, &guard.Proxy{
+		Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger(),
+		Intercept: &intercept.Interceptor{
+			CA: ca, Bindings: intercept.NewBindings(opts.ProxyGitLabHosts), Source: runner,
+			Dial: dial, Roots: opts.UpstreamRoots, Log: opts.logger(),
+		},
+	}, opts.logger())
 	in := &guard.Installer{
 		Binary:      binary,
 		RetryWindow: cmp.Or(opts.GuardRetryWindow, 60*time.Second),
@@ -425,7 +442,7 @@ func (o Options) logger() *slog.Logger {
 // queued ones are admitted while the awake limit allows. A volume the
 // engine cannot delete, or a task that cannot be taken up, is logged; the
 // start goes on.
-func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options, *guard.Egress) {
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options, *guard.Egress) {
 	taskOpts := tasks.Options{
 		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
 		Now: opts.Now, IdleScale: opts.IdleScale,
@@ -444,7 +461,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&mentions.Handlers{DB: db, TeamID: teamID}).Register(api.APIGroup())
-	egress := startGuard(api, db, v, eng, runner, opts, sessionURL)
+	egress := startGuard(api, db, v, ca, eng, runner, opts, sessionURL)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}

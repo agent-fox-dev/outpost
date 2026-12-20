@@ -19,24 +19,27 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/guard"
+	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/server"
 )
 
-// upstream is where the proxy's dials go: a TLS server for port 443, an
-// HTTP server otherwise, each answering "<scheme> <host>"; dials counts
-// the connections made.
+// upstream is where the proxy's dials go: a TLS server for port 443,
+// with a certificate for each host its roots trust, an HTTP server
+// otherwise, each answering "<scheme> <host>" for the hosts the tests
+// reach; dials counts the connections made.
 type upstream struct {
 	dials atomic.Int64
-	tls   *httptest.Server
+	tls   *intercepttest.Upstream
 	plain *httptest.Server
 }
 
 func newUpstream(t *testing.T) *upstream {
 	t.Helper()
-	u := &upstream{}
-	u.tls = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "tls %s", r.Host) }))
+	u := &upstream{tls: intercepttest.NewUpstream(t)}
+	for _, host := range []string{"h.example", "github.com", "api.github.com"} {
+		u.tls.Handle(host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "tls %s", r.Host) }))
+	}
 	u.plain = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "plain %s", r.Host) }))
-	t.Cleanup(u.tls.Close)
 	t.Cleanup(u.plain.Close)
 	return u
 }
@@ -46,7 +49,7 @@ func (u *upstream) dial(ctx context.Context, network, addr string) (net.Conn, er
 	u.dials.Add(1)
 	target := u.plain.Listener.Addr().String()
 	if _, port, _ := net.SplitHostPort(addr); port == "443" {
-		target = u.tls.Listener.Addr().String()
+		target = u.tls.Addr()
 	}
 	return (&net.Dialer{}).DialContext(ctx, network, target)
 }
@@ -101,7 +104,7 @@ func (g *guarded) networkActions(t *testing.T, n int64, host string) (count int,
 func newProxied(t *testing.T) (*guarded, int64, *http.Client) {
 	t.Helper()
 	up := newUpstream(t)
-	g := newGuarded(t, func(o *server.Options) { o.EgressDial = up.dial })
+	g := newGuarded(t, func(o *server.Options) { o.EgressDial, o.UpstreamRoots = up.dial, up.tls.Roots() })
 	n, _ := g.task(t, nil)
 	return g, n, via(g.agentEnv(t, n)["HTTP_PROXY"])
 }

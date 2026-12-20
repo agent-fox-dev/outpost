@@ -243,6 +243,27 @@ func TestInterceptor_UpstreamFails(t *testing.T) {
 	}
 }
 
+func TestBindings_GitLabHosts(t *testing.T) {
+	t.Parallel()
+	b := intercept.NewBindings([]string{"git.a.test"})
+	for _, host := range []string{"git.a.test", "gitlab.com"} {
+		if !b.Bound(host, 443) {
+			t.Fatalf("%s:443 is not bound", host)
+		}
+		h := http.Header{}
+		h.Set("PRIVATE-TOKEN", p("GITLAB_TOKEN"))
+		if err := intercept.Substitute(h, host, b, func(string) (string, bool) { return "glpat-real", true }); err != nil || h.Get("Private-Token") != "glpat-real" {
+			t.Fatalf("PRIVATE-TOKEN at %s: %q, %v", host, h.Get("Private-Token"), err)
+		}
+	}
+	if b.Bound("other.test", 443) {
+		t.Fatal("other.test:443 is bound")
+	}
+	if b := intercept.NewBindings(nil); b.Bound("git.a.test", 443) {
+		t.Fatal("git.a.test:443 is bound without being named")
+	}
+}
+
 func basic(user, password string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
 }

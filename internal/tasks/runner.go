@@ -286,6 +286,27 @@ func (r *Runner) isClosed() bool {
 	return r.closed
 }
 
+// Credential answers the value task n's session holds for the variable
+// name, as the egress proxy puts it in place of its placeholder: from the
+// moment the session's start begins, resume included, until it ends; and
+// nothing, for any name, while the task is failed or archived.
+func (r *Runner) Credential(ctx context.Context, n int64, name string) (string, bool) {
+	var state string
+	var archivedAt sql.NullString
+	if err := r.db.QueryRowContext(ctx, `SELECT state, archived_at FROM outpost_tasks WHERE number = ?`, n).
+		Scan(&state, &archivedAt); err != nil || archivedAt.Valid || state == StateFailed || state == StateArchived {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.sessions[n]
+	if !ok {
+		return "", false
+	}
+	v, ok := s.given[name]
+	return v, ok
+}
+
 // session returns task n's session, made when it has none; r.mu is held.
 func (r *Runner) session(n int64) *session {
 	s, ok := r.sessions[n]

@@ -31,6 +31,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
@@ -153,6 +154,23 @@ func WithEngine(e engine.Engine) Option {
 // own.
 func WithOptions(fn func(*server.Options)) Option {
 	return func(c *config) { c.options = append(c.options, fn) }
+}
+
+// WithUpstream makes u every host the egress proxy reaches: port 80 of a
+// host goes to u's plain-HTTP listener, any other port to its TLS
+// listener, and u's certificates are the ones the proxy trusts.
+func WithUpstream(u *intercepttest.Upstream) Option {
+	return WithOptions(func(o *server.Options) {
+		o.UpstreamRoots = u.Roots()
+		o.EgressDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			target := u.Addr()
+			if _, port, _ := net.SplitHostPort(addr); port == "80" {
+				target = u.PlainAddr()
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, target)
+		}
+	})
 }
 
 // WithRecorder records every request and its answer in Server.Recorder.
