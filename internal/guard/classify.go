@@ -89,7 +89,8 @@ func Classify(call Call, ctx Context) Action {
 	case "Bash":
 		cmd := str("command")
 		a.Summary = cut(cmd)
-		c := classifier{ctx}
+		cwd := ctx.Repo
+		c := classifier{ctx: ctx, cwd: &cwd}
 		for _, f := range c.script(cmd) {
 			a.take(f)
 		}
@@ -128,13 +129,13 @@ func cut(s string) string {
 }
 
 // resolve is the cleaned absolute path of p: a path starting with ~ is
-// under the home directory, another relative one under the repository.
-func resolve(repo, p string) string {
+// under the home directory, another relative one under base.
+func resolve(base, p string) string {
 	switch {
 	case p == "~" || strings.HasPrefix(p, "~/"):
 		p = HomeDir + strings.TrimPrefix(p, "~")
 	case !strings.HasPrefix(p, "/"):
-		p = repo + "/" + p
+		p = base + "/" + p
 	}
 	return path.Clean(p)
 }
@@ -174,7 +175,13 @@ type word struct {
 	literal bool
 }
 
-type classifier struct{ ctx Context }
+// classifier classifies the commands of one call. cwd is the directory
+// they run in, from the repository on, as each cd changes it; "" once a
+// cd went where Outpost cannot tell.
+type classifier struct {
+	ctx Context
+	cwd *string
+}
 
 // network is a network finding for host when it is not allowed.
 func (c classifier) network(host string) []finding {
@@ -186,12 +193,46 @@ func (c classifier) network(host string) []finding {
 }
 
 // write is a write finding for the path p when it resolves outside the
-// repository.
+// repository, from the directory the command runs in; a relative path
+// from a directory Outpost cannot tell is an unreadable write.
 func (c classifier) write(p string) []finding {
-	if p = resolve(c.ctx.Repo, p); outside(c.ctx.Repo, p) {
+	base := c.ctx.Repo
+	if c.cwd != nil {
+		base = *c.cwd
+	}
+	if base == "" && !strings.HasPrefix(p, "/") && p != "~" && !strings.HasPrefix(p, "~/") {
+		return unreadable
+	}
+	if p = resolve(base, p); outside(c.ctx.Repo, p) {
 		return []finding{{kind: KindWrite, path: p}}
 	}
 	return nil
+}
+
+// cd follows a cd or pushd: to its literal directory, home without one,
+// and to a directory Outpost cannot tell otherwise.
+func (c classifier) cd(args []word) {
+	if c.cwd == nil {
+		return
+	}
+	var dirs []word
+	for _, a := range args {
+		switch {
+		case a.text == "-":
+			// Back to the previous directory, which Outpost does not keep.
+			dirs = append(dirs, word{text: a.text})
+		case !strings.HasPrefix(a.text, "-") || !a.literal:
+			dirs = append(dirs, a)
+		}
+	}
+	switch {
+	case len(dirs) == 0:
+		*c.cwd = HomeDir
+	case !dirs[0].literal || *c.cwd == "":
+		*c.cwd = ""
+	default:
+		*c.cwd = resolve(*c.cwd, dirs[0].text)
+	}
 }
 
 // unreadable is the finding of a command Outpost cannot read.
@@ -212,6 +253,8 @@ func (c classifier) script(src string) []finding {
 				if writesTo(r.Op) && r.Word != nil {
 					if w := wordOf(r.Word); w.literal {
 						out = append(out, c.write(w.text)...)
+					} else {
+						out = append(out, unreadable...)
 					}
 				}
 			}
@@ -299,6 +342,11 @@ func (c classifier) fallback(src string) []finding {
 	return out
 }
 
+// remoteWrites are the git remote subcommands that change a remote.
+var remoteWrites = map[string]bool{
+	"add": true, "set-url": true, "rename": true, "remove": true, "rm": true, "set-head": true, "set-branches": true,
+}
+
 // writeCommands are the commands whose path arguments they write.
 var writeCommands = map[string]bool{
 	"cp": true, "mv": true, "rm": true, "mkdir": true, "touch": true, "tee": true, "ln": true,
@@ -320,6 +368,8 @@ func (c classifier) command(ws []word) []finding {
 	switch {
 	case name == "eval":
 		out = append(out, unreadable...)
+	case name == "cd" || name == "pushd":
+		c.cd(args)
 	case name == "sh" || name == "bash" || name == "zsh" || name == "dash":
 		out = append(out, c.shell(args)...)
 	case name == "env" || name == "sudo" || name == "nohup" || name == "timeout" || name == "time" || name == "xargs":
@@ -344,7 +394,11 @@ func (c classifier) command(ws []word) []finding {
 		}
 	case writeCommands[name]:
 		for _, a := range args {
-			if a.literal && !strings.HasPrefix(a.text, "-") {
+			switch {
+			case !a.literal:
+				// A path Outpost cannot read may be anywhere.
+				out = append(out, unreadable...)
+			case !strings.HasPrefix(a.text, "-"):
 				out = append(out, c.write(a.text)...)
 			}
 		}
@@ -451,6 +505,11 @@ func (c classifier) git(args []word) []finding {
 		}
 	case "config":
 		if configWrites(texts(rest)) {
+			out = append(out, finding{kind: KindPush})
+		}
+	case "remote":
+		// Changing a remote changes where a push to origin goes.
+		if pos := positional(rest, nil); len(pos) > 0 && remoteWrites[pos[0].text] {
 			out = append(out, finding{kind: KindPush})
 		}
 	case "clone", "fetch", "pull", "ls-remote":

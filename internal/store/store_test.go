@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/txsvc/apikit"
@@ -168,5 +169,37 @@ func TestMigrate_TranscriptTakesGuardEvents(t *testing.T) {
 	var data string
 	if err := db.SqlDB.QueryRow(`SELECT data FROM outpost_transcript WHERE task_id = 't1' AND seq = 1`).Scan(&data); err != nil || data != `{"text":"kept"}` {
 		t.Fatalf("the event before the migration: %v %q", err, data)
+	}
+}
+
+func TestMigrate_GivesOlderTasksAProxySecret(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := store.Migrate(ctx, db.SqlDB); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command, health_timeout_s,
+			image, items_allowed, items_reason, weak_policy, state, state_reason, created_at)
+			VALUES ('w1', 'app', 'git', 'r', '', '', 'main', 'true', 60, 'i', 1, '', 0, 'green', '', '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt, owner_id, account_id, state, created_at)
+			VALUES ('t1', 1, 't', 'w1', 'main', 'outpost/1', 'claude-code', 'm', 'p', 'u', 'a', 'idle', '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt, owner_id, account_id, state, created_at, proxy_secret)
+			VALUES ('t2', 2, 't', 'w1', 'main', 'outpost/2', 'claude-code', 'm', 'p', 'u', 'a', 'idle', '2026-01-01T00:00:00.000Z', 'kept')`,
+	} {
+		if _, err := db.SqlDB.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := store.Migrate(ctx, db.SqlDB); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	var one, two string
+	if err := db.SqlDB.QueryRow(`SELECT (SELECT proxy_secret FROM outpost_tasks WHERE number = 1), (SELECT proxy_secret FROM outpost_tasks WHERE number = 2)`).
+		Scan(&one, &two); err != nil {
+		t.Fatal(err)
+	}
+	if len(one) != 48 || strings.Trim(one, "0123456789abcdef") != "" || two != "kept" {
+		t.Fatalf("the proxy secrets after the migration: %q and %q, want 48 hex characters and the one kept", one, two)
 	}
 }

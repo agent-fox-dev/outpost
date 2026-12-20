@@ -3,7 +3,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -463,6 +465,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := allowGuardEvents(ctx, db); err != nil {
 		return err
 	}
+	if err := giveProxySecrets(ctx, db); err != nil {
+		return err
+	}
 	// A codex task can only run in full mode, also one stored before
 	// modes existed.
 	if _, err := db.ExecContext(ctx, `UPDATE outpost_tasks SET mode = 'full' WHERE agent = 'codex' AND mode <> 'full'`); err != nil {
@@ -505,4 +510,38 @@ func allowGuardEvents(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// giveProxySecrets gives each task stored before the egress proxy existed
+// a proxy secret of its own, as a new task gets one: without one, every
+// request of its session through the proxy is refused.
+func giveProxySecrets(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM outpost_tasks WHERE proxy_secret = ''`)
+	if err != nil {
+		return fmt.Errorf("reading the tasks without a proxy secret: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		secret := make([]byte, 24)
+		if _, err := rand.Read(secret); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE outpost_tasks SET proxy_secret = ? WHERE id = ? AND proxy_secret = ''`,
+			hex.EncodeToString(secret), id); err != nil {
+			return fmt.Errorf("giving a task a proxy secret: %w", err)
+		}
+	}
+	return nil
 }

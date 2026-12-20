@@ -96,15 +96,36 @@ func (g *guarded) networkActions(t *testing.T, n int64, host string) (count int,
 	return count, id
 }
 
-func TestProxy(t *testing.T) {
-	t.Parallel()
+// newProxied is a guarded server whose proxy dials the upstream, A's task
+// n, and a client through the proxy URL its agent was given.
+func newProxied(t *testing.T) (*guarded, int64, *http.Client) {
+	t.Helper()
 	up := newUpstream(t)
 	g := newGuarded(t, func(o *server.Options) { o.EgressDial = up.dial })
 	n, _ := g.task(t, nil)
-	addr := g.Server.Server().EgressAddr()
-	_, port, err := net.SplitHostPort(addr)
+	return g, n, via(g.agentEnv(t, n)["HTTP_PROXY"])
+}
+
+// setMode sets task n's mode and waits for a turn that runs in it.
+func (g *guarded) setMode(t *testing.T, n int64, mode string) {
+	t.Helper()
+	if r := g.Do(t, http.MethodPatch, "/api/v1/tasks/"+itoa(n), g.A.Key, map[string]any{"mode": mode}); r.Status != http.StatusOK {
+		t.Fatalf("setting mode %s: status %d %s", mode, r.Status, r.Body)
+	}
+	g.send(t, n, "say 1")
+	eventually(t, "a turn in "+mode, func() bool {
+		var got string
+		_ = g.DB().SqlDB.QueryRow(`SELECT turn_mode FROM outpost_tasks WHERE number = ?`, n).Scan(&got)
+		return got == mode
+	})
+}
+
+func TestProxy(t *testing.T) {
+	t.Parallel()
+	g, n, c := newProxied(t)
+	_, port, err := net.SplitHostPort(g.Server.Server().EgressAddr())
 	if err != nil {
-		t.Fatalf("EgressAddr %q: %v", addr, err)
+		t.Fatalf("EgressAddr %q: %v", g.Server.Server().EgressAddr(), err)
 	}
 	var secret string
 	if err := g.DB().SqlDB.QueryRow(`SELECT proxy_secret FROM outpost_tasks WHERE number = ?`, n).Scan(&secret); err != nil || secret == "" {
@@ -122,7 +143,6 @@ func TestProxy(t *testing.T) {
 			t.Fatalf("the agent's %s %q, want localhost,127.0.0.1", k, env[k])
 		}
 	}
-	c := via(want)
 
 	// An allowed host passes, through a tunnel.
 	if status, body := get(t, c, "https://h.example/"); status != http.StatusOK || body != "tls h.example" {
@@ -155,19 +175,39 @@ func TestProxy(t *testing.T) {
 		t.Fatalf("a host the reviewer allows: %d %q", status, body)
 	}
 
-	// The review's timeout bounds the wait.
+	// In full every host passes, from the next turn.
+	g.setReviewer(t, n, "hang")
+	if r := g.Do(t, http.MethodPatch, "/api/v1/tasks/"+itoa(n), g.A.Key, map[string]any{"mode": "full"}); r.Status != http.StatusOK {
+		t.Fatalf("setting mode full: status %d %s", r.Status, r.Body)
+	}
+	if status, _ := get(t, c, "http://later.example/"); status != http.StatusForbidden {
+		t.Fatalf("a host before the full turn: %d, want 403", status)
+	}
+	g.setMode(t, n, "full")
+	if status, body := get(t, c, "http://anything.example/"); status != http.StatusOK || body != "plain anything.example" {
+		t.Fatalf("a host in full: %d %q", status, body)
+	}
+}
+
+func TestProxy_ReviewTimeout(t *testing.T) {
+	t.Parallel()
+	g, n, c := newProxied(t)
 	g.setReviewer(t, n, "allow-after 0.9s")
 	if status, _ := get(t, c, "http://slow.example/"); status != http.StatusOK {
 		t.Fatalf("a reviewer answering in 0.9 s: %d, want 200", status)
 	}
 	g.setReviewer(t, n, "hang")
 	start := time.Now()
-	status, _ = get(t, c, "http://hang.example/")
+	status, _ := get(t, c, "http://hang.example/")
 	if took := time.Since(start); status != http.StatusForbidden || took < time.Second {
 		t.Fatalf("a reviewer never answering: %d after %v, want 403 after the 1 s timeout", status, took)
 	}
+}
 
-	// Requests to a host whose action is undecided wait on that action.
+func TestProxy_OneActionPerHost(t *testing.T) {
+	t.Parallel()
+	g, n, c := newProxied(t)
+	g.setReviewer(t, n, "hang")
 	var wg sync.WaitGroup
 	bodies := make([]string, 3)
 	for i := range bodies {
@@ -193,6 +233,57 @@ func TestProxy(t *testing.T) {
 	if count != 1 || requests != 1 || bodies[0] != bodies[1] || bodies[1] != bodies[2] || !strings.HasPrefix(bodies[0], "403 ") {
 		t.Fatalf("three requests to one host: %d actions, %d requests, answers %q", count, requests, bodies)
 	}
+}
+
+func TestProxy_ConcurrentReviews(t *testing.T) {
+	t.Parallel()
+	g, n, c := newProxied(t)
+	g.setReviewer(t, n, "allow-after 0.5s")
+	hosts := []string{"one.example", "two.example", "three.example"}
+	var wg sync.WaitGroup
+	for _, h := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if resp, err := c.Get("http://" + h + "/"); err == nil {
+				resp.Body.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	// Each review keeps its working directory while the others start.
+	for _, h := range hosts {
+		held := g.eventWith(t, n, map[string]any{"kind": "network", "summary": "GET http://" + h + "/", "state": "held"})
+		g.eventWith(t, n, map[string]any{"id": held["id"], "state": "allowed", "by": "reviewer"})
+	}
+}
+
+func TestProxy_AgentEndsUnexpectedly(t *testing.T) {
+	t.Parallel()
+	g, n, c := newProxied(t)
+	g.WaitState(t, n, "idle")
+	g.setReviewer(t, n, "hang")
+	go func() {
+		if resp, err := c.Get("http://crash.example/"); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	held := g.eventWith(t, n, map[string]any{"kind": "network", "summary": "GET http://crash.example/", "state": "held"})
+	g.eventWith(t, n, map[string]any{"id": held["id"], "state": "asked"})
+	request, _ := g.requestOf(t, n, held["id"].(string))
+
+	// The agent's run ends on its own: what it held ends with it.
+	g.send(t, n, "exit 3")
+	g.eventWith(t, n, map[string]any{"id": held["id"], "state": "refused", "reason": "the session ended"})
+	var state string
+	if err := g.DB().SqlDB.QueryRow(`SELECT state FROM outpost_asks WHERE id = ?`, request).Scan(&state); err != nil || state != "cancelled" {
+		t.Fatalf("the request is %q (%v), want cancelled", state, err)
+	}
+}
+
+func TestProxy_HostsAllowedElsewhere(t *testing.T) {
+	t.Parallel()
+	g, n, c := newProxied(t)
 
 	// A host the reviewer allowed at the hook is the task's from then on.
 	g.setReviewer(t, n, "allow")
@@ -218,23 +309,6 @@ func TestProxy(t *testing.T) {
 		if status, body := get(t, c, "https://"+host+"/"); status != http.StatusOK || body != "tls "+host {
 			t.Fatalf("a github workspace's %s: %d %q", host, status, body)
 		}
-	}
-
-	// In full every host passes, from the next turn.
-	if r := g.Do(t, http.MethodPatch, "/api/v1/tasks/"+itoa(n), g.A.Key, map[string]any{"mode": "full"}); r.Status != http.StatusOK {
-		t.Fatalf("setting mode full: status %d %s", r.Status, r.Body)
-	}
-	if status, _ := get(t, c, "http://later.example/"); status != http.StatusForbidden {
-		t.Fatalf("a host before the full turn: %d, want 403", status)
-	}
-	g.send(t, n, "say 1")
-	eventually(t, "a turn in full", func() bool {
-		var mode string
-		_ = g.DB().SqlDB.QueryRow(`SELECT turn_mode FROM outpost_tasks WHERE number = ?`, n).Scan(&mode)
-		return mode == "full"
-	})
-	if status, body := get(t, c, "http://anything.example/"); status != http.StatusOK || body != "plain anything.example" {
-		t.Fatalf("a host in full: %d %q", status, body)
 	}
 }
 
@@ -353,5 +427,27 @@ func TestProxy_BindFails(t *testing.T) {
 	}
 	if got, want := g.agentEnv(t, n)["HTTP_PROXY"], fmt.Sprintf("http://t%d:%s@%s", n, secret, taken.Addr().String()); got != want {
 		t.Fatalf("HTTP_PROXY %q, want the configured address: %q", got, want)
+	}
+}
+
+func TestDialUpstream_RefusesTheServersOwnNetwork(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, addr := range []string{ln.Addr().String(), "localhost:" + port, "169.254.169.254:80", "[::1]:" + port, "0.0.0.0:" + port, "[fe80::1]:80"} {
+		conn, err := guard.DialUpstream(ctx, "tcp", addr)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("dialing %s through the proxy: connected", addr)
+		}
+		if !strings.Contains(err.Error(), "the egress proxy does not reach") {
+			t.Fatalf("dialing %s: %v", addr, err)
+		}
 	}
 }

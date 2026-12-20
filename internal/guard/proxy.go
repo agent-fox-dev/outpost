@@ -12,9 +12,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -60,7 +62,29 @@ func (p *Proxy) dial(ctx context.Context, network, addr string) (net.Conn, error
 	if p.Dial != nil {
 		return p.Dial(ctx, network, addr)
 	}
-	return (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, network, addr)
+	return DialUpstream(ctx, network, addr)
+}
+
+// DialUpstream dials an upstream connection of the egress proxy. It runs
+// on the server's host, not in the task's container, so it refuses the
+// addresses that reach the host itself or the cloud's metadata service:
+// loopback, link-local and unspecified ones, after the name resolved.
+func DialUpstream(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 30 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return err
+		}
+		if ip = ip.Unmap(); ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("the egress proxy does not reach %s", ip)
+		}
+		return nil
+	}}
+	return d.DialContext(ctx, network, addr)
 }
 
 func (p *Proxy) log() *slog.Logger {

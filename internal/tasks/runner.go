@@ -805,6 +805,8 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 	}
 	r.mu.Unlock()
 	if !ar.expected.Load() {
+		// The run ended on its own: the actions its session held end too.
+		r.ended(ctx, t.number, EndSession)
 		r.turnEnded(ctx, t)
 	}
 }

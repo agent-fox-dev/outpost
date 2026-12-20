@@ -18,7 +18,19 @@ the specification said something else or nothing, with where it lives.
 ## Classifying calls
 
 - `sh <file>` is not read: a script's push is left to the pre-push hook.
+  A script that passes `--no-verify` itself skips that hook too; this is
+  the limit of classifying the call and not the program it runs.
   (`internal/guard/classify.go`)
+- A Bash call's relative paths are read from the directory its `cd`s
+  lead to, from the repository on. A `cd` to a directory that is not a
+  literal (or `cd -`) makes every later relative write a write outside,
+  and so does a path argument or redirection that is not a literal. The
+  agent can write its own home, `~/.outpost/bin` included, so a write
+  there must not pass unread. (`classifier.cd`, `classifier.write`)
+- `git remote add`, `set-url`, `rename`, `remove`, `set-head` and
+  `set-branches` count as pushes, as `git config` writes do: a changed
+  `origin` would make a push of the task's own branch pass both checks.
+  (decision 8, `remoteWrites`)
 - The pre-push call (`git-pre-push`) is classified beside the other
   kinds, in `prePushRisky`. There is no `internal/guard/prepush.go`, and
   `outpost guard pre-push` lives in `internal/cli/guard.go`.
@@ -27,8 +39,24 @@ the specification said something else or nothing, with where it lives.
 
 - `Runner.OnSessionStart` and `Runner.OnEnd` are methods of the runner,
   not package-level hooks. Each server's runner keeps its own installer
-  and end handler, which parallel test servers need.
-  (`internal/tasks/hooks.go`)
+  and end handler, which parallel test servers need. The end handler
+  runs when a task is archived or its start fails ("the task ended") and
+  when it falls asleep ("the session ended"), before the session's token
+  is revoked. It also runs ("the session ended") when the agent's run
+  ends on its own, since the hooks it held died with it.
+  (`internal/tasks/hooks.go`, `archive.go`, `runner.go`, `sleep.go`)
+- The hook command is `…/outpost guard || { echo "outpost: the guard
+  could not run" >&2; exit 2; }`, not the bare `…/outpost guard` the
+  spec's check names. Claude Code treats a hook's exit code other than 2
+  as a non-blocking error and runs the call, so a guard binary that
+  cannot run (a missing file, another architecture: exit 126 or 127)
+  would let every call through unchecked. Exit 2 denies it.
+  (`internal/guard/install.go`, `HookCommand`; Deviation D2)
+- At each session's start the installer reads both the hash file and the
+  installed binary's own SHA-256 (`sha256sum`, else `shasum -a 256`), and
+  copies the binary again unless both are the server's. The agent can
+  write its home, so the hash file alone does not say the binary is
+  still Outpost's. (`Installer.Install`)
 - servertest gives every server a stand-in guard script that allows
   everything; the guard's own tests set `GuardBinary` to
   `servertest.OutpostBinary(t)`. (`internal/servertest/servertest.go`)
@@ -62,6 +90,16 @@ the specification said something else or nothing, with where it lives.
   `refused by <username>`. (`internal/guard/review.go`)
 - An action whose owner cannot be asked (the task was archived meanwhile)
   is refused with `the task ended`. (`Reviewer.askOwner`)
+- The reviewer runs with `HOME=/outpost/home`, as the spec's check says,
+  and with `CLAUDE_CONFIG_DIR` set to an empty directory of its own,
+  `~/.outpost/review-config/<action id>`, removed when it ends. With
+  `--setting-sources user` alone, Claude Code would otherwise load the
+  agent-writable `~/.claude/settings.json` and `~/.claude/CLAUDE.md`,
+  and decision 9 says nothing the agent wrote reaches the reviewer.
+  (`Reviewer.review`)
+- Reviews of one task can run at once (a held tool call and held proxy
+  requests). They share the review directory, which is emptied only when
+  no other review runs in the container. (`Reviewer.prepare`)
 - The fake agent stands in for the reviewer when called as `claude -p
   --output-format json`. It answers from `$HOME/.fake-reviewer`, and a
   hanging reviewer writes its pid so a test can see it killed.
@@ -81,6 +119,17 @@ the specification said something else or nothing, with where it lives.
 - A request still held 5 seconds past the review's timeout gets a 403
   with no request id. The review always records an outcome before that.
   (`internal/guard/proxy.go`, `reviewSlack`)
+- Every proxy action's upstream is dialled through `DialUpstream`,
+  which refuses loopback, link-local and unspecified addresses after the
+  name resolves, in either mode. The proxy runs on the server's host, so
+  without this a task could reach the server's own local services or the
+  cloud metadata endpoint, which its container would not reach. Tests
+  replace the dialer through `Options.EgressDial`.
+  (`internal/guard/proxy.go`)
+- Tasks stored before the proxy existed get a proxy secret of their own
+  at the next start: the migration gives every empty `proxy_secret` a
+  random one, without which all their proxied traffic would get 407.
+  (`internal/store/schema.go`, `giveProxySecrets`)
 - servertest servers and the outpost binary's test servers bind the proxy
   to `127.0.0.1:0`. (`internal/servertest/servertest.go`,
   `cmd/outpost/serve_test.go`)

@@ -1,6 +1,7 @@
 package guard_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -99,7 +100,7 @@ func TestInstall_HookAndBinary(t *testing.T) {
 	}
 
 	wantSettings := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{
-		map[string]any{"type": "command", "command": binPath + " guard", "timeout": float64(604800)}}}}}}
+		map[string]any{"type": "command", "command": binPath + ` guard || { echo "outpost: the guard could not run" >&2; exit 2; }`, "timeout": float64(604800)}}}}}}
 	for _, n := range []int64{auto, full} {
 		execs := execsOf(g, n)
 		setup := index(execs, 0, ".agents/setup")
@@ -174,6 +175,23 @@ func TestInstall_HookAndBinary(t *testing.T) {
 	}
 	if copies != 1 {
 		t.Fatalf("the binary was copied %d times, want once", copies)
+	}
+
+	// A binary replaced under its hash file is copied again: the check
+	// is of the binary itself.
+	bin := filepath.Join(home, ".outpost", "bin", "outpost")
+	want, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho allow\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.putToSleep(t, auto)
+	g.SendMessage(t, g.A.Key, auto, "once more", "queue")
+	g.WaitState(t, auto, "idle")
+	if got, err := os.ReadFile(bin); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the replaced binary was not copied again: %v, %d bytes", err, len(got))
 	}
 }
 

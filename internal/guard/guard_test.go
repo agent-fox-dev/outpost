@@ -255,3 +255,23 @@ func TestGuard_Rejects(t *testing.T) {
 		t.Fatal("wait 60 did not answer once the action was decided")
 	}
 }
+
+func TestGuard_FailsClosed(t *testing.T) {
+	t.Parallel()
+	g := newGuarded(t)
+	n, _ := g.task(t, nil)
+	g.WaitState(t, n, "idle")
+	// The guard cannot run: its binary is one the container cannot execute.
+	vol := g.Local.VolumeDir(tasks.ContainerName(n))
+	if err := os.WriteFile(filepath.Join(vol, "home", ".outpost", "bin", "outpost"), []byte("#!/bin/sh\nexit 126\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.send(t, n, "tool Bash "+toJSON(map[string]string{"command": "touch ran"}))
+	g.WaitState(t, n, "idle")
+	if _, err := os.Stat(filepath.Join(vol, "repo", "ran")); err == nil {
+		t.Fatal("the call ran without its guard")
+	}
+	if results := g.toolResults(t, n); len(results) == 0 || results[len(results)-1] != "outpost: the guard could not run" {
+		t.Fatalf("the call's result %q, want \"outpost: the guard could not run\"", results)
+	}
+}

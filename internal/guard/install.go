@@ -63,12 +63,20 @@ type Installer struct {
 	stamp string
 }
 
+// HookCommand is the PreToolUse hook's command. A hook that fails with
+// any status but 2 lets the call run, so a guard that cannot run at all (a
+// binary the container cannot execute, or none) blocks it with exit 2.
+const HookCommand = BinPath + ` guard || { echo "` + MsgGuardFailed + `" >&2; exit 2; }`
+
+// MsgGuardFailed is the denial of a call whose guard could not run.
+const MsgGuardFailed = "outpost: the guard could not run"
+
 // Settings is the agent's --settings: a PreToolUse hook running the guard
 // for every tool.
 func Settings() string {
 	data, _ := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
 		"matcher": "*",
-		"hooks":   []any{map[string]any{"type": "command", "command": BinPath + " guard", "timeout": HookTimeout}},
+		"hooks":   []any{map[string]any{"type": "command", "command": HookCommand, "timeout": HookTimeout}},
 	}}}})
 	return string(data)
 }
@@ -84,11 +92,14 @@ func (in *Installer) Install(ctx context.Context, s tasks.SessionStart) (agent.G
 	run := func(cmd []string, stdin io.Reader, workdir string) (string, error) {
 		return execIn(ctx, s.Engine, s.ContainerID, cmd, stdin, workdir)
 	}
-	have, err := run([]string{"sh", "-c", "cat " + sumPath + " 2>/dev/null || true"}, nil, "")
+	// The hash file says which binary was copied, and the binary's own
+	// hash that nothing replaced it since: the agent can write its home.
+	have, err := run([]string{"sh", "-c", "cat " + sumPath + " 2>/dev/null; echo; { sha256sum " + BinPath + " || shasum -a 256 " +
+		BinPath + "; } 2>/dev/null; true"}, nil, "")
 	if err != nil {
 		return agent.Guard{}, err
 	}
-	if strings.TrimSpace(have) != sum {
+	if fields := strings.Fields(have); len(fields) < 2 || fields[0] != sum || fields[1] != sum {
 		f, err := os.Open(in.Binary)
 		if err != nil {
 			return agent.Guard{}, err

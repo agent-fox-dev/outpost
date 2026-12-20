@@ -462,6 +462,18 @@ func (l *Local) FailStart(msg string) {
 	l.failStart = msg
 }
 
+// execFailure is the error FailExec set for the command, nil for none.
+// The caller holds l.mu.
+func (l *Local) execFailure(cmd []string) error {
+	line := strings.Join(cmd, " ")
+	for match, msg := range l.failExec {
+		if strings.Contains(line, match) {
+			return errors.New(msg)
+		}
+	}
+	return nil
+}
+
 // FailExec makes every later exec whose command line, its words joined
 // by spaces, contains match fail with msg, until Clear.
 func (l *Local) FailExec(match, msg string) {
@@ -670,12 +682,9 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
 		l.mu.Unlock()
 		return nil, fmt.Errorf("no running container %s", id)
 	}
-	line := strings.Join(spec.Cmd, " ")
-	for match, msg := range l.failExec {
-		if strings.Contains(line, match) {
-			l.mu.Unlock()
-			return nil, errors.New(msg)
-		}
+	if err := l.execFailure(spec.Cmd); err != nil {
+		l.mu.Unlock()
+		return nil, err
 	}
 	noGit := l.noGit[c.rec.Image]
 	pathDirs := slices.Clone(l.pathDirs)

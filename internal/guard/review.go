@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
@@ -32,6 +33,11 @@ const (
 // ReviewDir is where the reviewer runs: an empty directory, so that
 // nothing the agent wrote is in its context.
 const ReviewDir = HomeDir + "/.outpost/review"
+
+// ReviewConfigDir holds each review's own empty Claude Code configuration
+// directory, so that the user settings and memory the agent can write in
+// its home are no part of the reviewer's context.
+const ReviewConfigDir = HomeDir + "/.outpost/review-config"
 
 // sourcePrefix marks the requests that ask the owner about an action.
 const sourcePrefix = "guard"
@@ -82,6 +88,9 @@ type Reviewer struct {
 	Engine  engine.Engine
 	Timeout time.Duration
 	Logger  *slog.Logger
+
+	mu      sync.Mutex
+	running map[string]int // reviews running, by container
 }
 
 func (rv *Reviewer) log() *slog.Logger {
@@ -170,10 +179,12 @@ func (rv *Reviewer) review(ctx context.Context, a held) (allow bool, reason, una
 	if env == nil {
 		env = map[string]string{}
 	}
-	env["HOME"], env["PATH"] = HomeDir, agent.Path
-	if _, err := execIn(ctx, rv.Engine, a.container, []string{"sh", "-c", "rm -rf " + ReviewDir + " && mkdir -p " + ReviewDir}, nil, ""); err != nil {
+	config := ReviewConfigDir + "/" + a.id
+	env["HOME"], env["PATH"], env["CLAUDE_CONFIG_DIR"] = HomeDir, agent.Path, config
+	if err := rv.prepare(ctx, a.container, config); err != nil {
 		return false, "", err.Error()
 	}
+	defer rv.finish(a.container, config)
 	out, err := rv.run(ctx, a.container, engine.ExecSpec{
 		Cmd: []string{"claude", "-p", reviewPrompt(a), "--model", m.Model, "--output-format", "json", "--setting-sources", "user"},
 		Env: env, Workdir: ReviewDir, User: agent.User,
@@ -186,6 +197,40 @@ func (rv *Reviewer) review(ctx context.Context, a held) (allow bool, reason, una
 		return false, err.Error(), ""
 	}
 	return allow, reason, ""
+}
+
+// prepare makes the review's empty directories: its configuration
+// directory, and the directory it runs in, emptied only when no other
+// review runs in the container, since they share it.
+func (rv *Reviewer) prepare(ctx context.Context, container, config string) error {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+	script := "rm -rf " + config + " && mkdir -p " + config + " " + ReviewDir
+	if rv.running[container] == 0 {
+		script = "rm -rf " + ReviewDir + " && " + script
+	}
+	if _, err := execIn(ctx, rv.Engine, container, []string{"sh", "-c", script}, nil, ""); err != nil {
+		return err
+	}
+	if rv.running == nil {
+		rv.running = map[string]int{}
+	}
+	rv.running[container]++
+	return nil
+}
+
+// finish removes the review's configuration directory once it ended.
+func (rv *Reviewer) finish(container, config string) {
+	rv.mu.Lock()
+	if rv.running[container]--; rv.running[container] <= 0 {
+		delete(rv.running, container)
+	}
+	rv.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := execIn(ctx, rv.Engine, container, []string{"rm", "-rf", config}, nil, ""); err != nil {
+		rv.log().Warn("removing a review's configuration", "dir", config, "error", err)
+	}
 }
 
 // run runs the reviewer's exec, killed when it has not answered within

@@ -349,9 +349,11 @@ found`.
   `scripts` (`{name, exit_code, output_tail}`, its last 200 lines) and the
   transcript, and the task goes on. `POST /api/v1/tasks/{n}/setup` runs
   `.agents/setup` again in the running container (202). Claude Code runs as
-  `claude --settings <the guard's hook> --setting-sources user -p
-  --input-format stream-json --output-format stream-json --verbose
-  --permission-mode bypassPermissions --model <model>` with
+  `claude -p --input-format stream-json --output-format stream-json
+  --verbose --permission-mode bypassPermissions --model <model>
+  --mcp-config <the session's MCP server> --settings <the guard's hook>
+  --setting-sources user --session-id <id>` (`--resume <id>` once it has
+  run) with
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`; Codex as `codex exec
   --json --dangerously-bypass-approvals-and-sandbox --model <model>` with
   `OPENAI_API_KEY` (and `CODEX_API_KEY`) or `$HOME/.codex/auth.json`.
@@ -468,9 +470,11 @@ task's mode decides is whether its **risky actions** wait for a check.
   session cannot change its task's settings`). A change applies from the
   task's next turn.
 - **Risky actions.** A tool call is a `push` (a `git push`, a `git config`
-  write or `git -c`), a `network` action (a request to a host the task may
+  write, `git -c` or a `git remote` change), a `network` action (a request to a host the task may
   not reach) or a `write` (a file written outside `/outpost/repo`, its
-  `.git` and `.claude` counting as outside). A host the task may reach is
+  `.git` and `.claude` counting as outside; relative paths are read from
+  the directory each `cd` leads to, and a path or `cd` that is not a
+  literal counts as a write outside). A host the task may reach is
   `api.anthropic.com`, `api.openai.com`, the host of the workspace's clone
   URL, for Parley and GitHub the host of its hub URL (so a GitHub workspace
   allows `github.com` and `api.github.com`), the host of the session URL,
@@ -478,6 +482,9 @@ task's mode decides is whether its **risky actions** wait for a check.
   since.
 - **The guard.** Each Claude Code tool call first runs `outpost guard`,
   copied into the task's volume, through Claude Code's `PreToolUse` hook.
+  The binary is copied again at a session's start whenever its own
+  SHA-256 is not the server's. A guard that cannot run (exit code other
+  than 0) denies the call with `outpost: the guard could not run`.
   It posts the call to `POST /api/v1/tasks/{n}/guard` with the session
   token, which answers 201 `{id, kind, state, by, reason}`: `allowed` by
   `mode` (in `full`) or by `rules` (no risky action), or `held`. A held
@@ -495,8 +502,9 @@ task's mode decides is whether its **risky actions** wait for a check.
 - **The reviewer, then the owner.** A held action is reviewed by the
   workspace's `models.reviewer` (an Anthropic model), run as `claude -p
   --output-format json --setting-sources user` in the task's container,
-  in an empty directory, with the owner's own `claude-code` account. It
-  has 60 seconds. When it allows, the action is `allowed` by `reviewer`.
+  in an empty directory, with the owner's own `claude-code` account and a
+  `CLAUDE_CONFIG_DIR` of its own, empty, so that no settings or memory the
+  agent wrote into its home reach it. It has 60 seconds. When it allows, the action is `allowed` by `reviewer`.
   Otherwise the owner gets a `confirm` request `Allow <kind>: <summary>?`
   in the inbox, with the reason the reviewer refused, `the reviewer gave
   no verdict`, `the reviewer did not answer within 1m0s`, or `reviewer
@@ -507,8 +515,9 @@ task's mode decides is whether its **risky actions** wait for a check.
   <username>`), by the owner's username; the agent is sent no message.
   An allowed network action allows its host to the task from then on.
   When the task is archived or fails, its undecided actions are refused
-  with `the task ended`; when it sleeps or the server restarts, with `the
-  session ended`; their requests are cancelled.
+  with `the task ended`; when it sleeps, its agent's run ends on its own
+  or the server restarts, with `the session ended`; their requests are
+  cancelled.
 - **The egress proxy.** Every Claude Code session gets `HTTP_PROXY`,
   `HTTPS_PROXY` (and their lower-case forms) set to
   `http://t<n>:<secret>@<session host>:<egress port>` and `NO_PROXY`
@@ -517,12 +526,16 @@ task's mode decides is whether its **risky actions** wait for a check.
   realm="outpost"`, and passes nothing, for missing or wrong credentials
   or those of an archived task. In `full` every host passes. In `auto` a
   host the task may reach passes; any other is a network action, held
-  for the reviewer for at most its 60 seconds, and passes when it allows.
+  for the reviewer's timeout and 5 seconds more at most, and passes when
+  it allows.
   Otherwise the proxy answers 403 `outpost: <host> is not allowed for task
   <n>; request <id> asks <username>`, and the program can try again once
   the owner answers yes. Requests to one host share its undecided action.
-  A program that ignores the proxy variables reaches the network
-  unchecked: the container is the boundary.
+  The proxy dials from the server's host, so it never connects to a
+  loopback, link-local (such as the cloud metadata address
+  `169.254.169.254`) or unspecified address, in either mode. A program
+  that ignores the proxy variables reaches the network unchecked: the
+  container is the boundary.
 - **The transcript.** Each risky action appends `guard` events: `{id,
   kind, summary, state: "held"}`, then `{id, state: "asked", request_id,
   reason}` when the owner is asked, then `{id, state: "allowed" or

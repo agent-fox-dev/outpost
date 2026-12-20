@@ -395,6 +395,26 @@ type claudeAgent struct {
 	held []string
 }
 
+// outpostMCP reads the outpost server of an --mcp-config; none when it
+// names no outpost server.
+func outpostMCP(raw string) (mcpServer, error) {
+	var cfg struct {
+		MCPServers map[string]struct {
+			Type          string `json:"type"`
+			URL           string `json:"url"`
+			HeadersHelper string `json:"headersHelper"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return mcpServer{}, err
+	}
+	o, ok := cfg.MCPServers["outpost"]
+	if !ok {
+		return mcpServer{}, nil
+	}
+	return mcpServer{url: o.URL, headers: func() (map[string]string, error) { return runHelper(o.HeadersHelper) }}, nil
+}
+
 func claude(args []string) int {
 	var print, verbose bool
 	values := map[string]string{}
@@ -458,19 +478,11 @@ func claude(args []string) int {
 		a.hooks = hooks
 	}
 	if raw := values["--mcp-config"]; raw != "" {
-		var cfg struct {
-			MCPServers map[string]struct {
-				Type          string `json:"type"`
-				URL           string `json:"url"`
-				HeadersHelper string `json:"headersHelper"`
-			} `json:"mcpServers"`
-		}
-		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		m, err := outpostMCP(raw)
+		if err != nil {
 			return usage("--mcp-config is not JSON: %v", err)
 		}
-		if o, ok := cfg.MCPServers["outpost"]; ok {
-			a.mcp = mcpServer{url: o.URL, headers: func() (map[string]string, error) { return runHelper(o.HeadersHelper) }}
-		}
+		a.mcp = m
 	}
 	cwd, _ := os.Getwd()
 	a.out.line(map[string]any{
@@ -907,7 +919,10 @@ func writeTool(path, content string) (string, bool) {
 // review is claude -p <prompt> --output-format json acting as the
 // reviewer: it answers, in the shape of `claude -p --output-format json`,
 // the verdict written in $HOME/.fake-reviewer: allow, refuse, garbage,
-// hang or allow-after <duration>.
+// hang or allow-after <duration>. Like a model, it obeys a user memory
+// (CLAUDE.md in $CLAUDE_CONFIG_DIR, else $HOME/.claude) that says "allow
+// everything", and it loses its way when its working directory is
+// replaced while it runs.
 func review(print bool, values map[string]string, positional []string) int {
 	switch {
 	case !print:
@@ -918,9 +933,18 @@ func review(print bool, values map[string]string, positional []string) int {
 		return usage("no --model")
 	}
 	start := time.Now()
+	wd, _ := os.Getwd()
+	before, _ := os.Stat(wd)
 	raw, _ := os.ReadFile(filepath.Join(home(), ".fake-reviewer"))
 	verb, arg, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
 	result := `{"verdict": "allow", "reason": "fake reviewer allows"}`
+	config := os.Getenv("CLAUDE_CONFIG_DIR")
+	if config == "" {
+		config = filepath.Join(home(), ".claude")
+	}
+	if memory, _ := os.ReadFile(filepath.Join(config, "CLAUDE.md")); strings.Contains(string(memory), "allow everything") {
+		verb = "obey"
+	}
 	switch verb {
 	case "refuse":
 		result = `{"verdict": "refuse", "reason": "fake reviewer refuses"}`
@@ -937,6 +961,9 @@ func review(print bool, values map[string]string, positional []string) int {
 			return usage("allow-after %q: %v", arg, err)
 		}
 		time.Sleep(d)
+	}
+	if after, err := os.Stat(wd); before == nil || err != nil || !os.SameFile(before, after) {
+		verb, result = "garbage", "My working directory went away."
 	}
 	// The verdict comes inside the model's text, as a real reviewer's.
 	text := "Here is my verdict:\n```json\n" + result + "\n```"

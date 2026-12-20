@@ -63,24 +63,8 @@ func TestGuardCommand(t *testing.T) {
 	// The held pushes stay undecided until the test decides: their
 	// reviewer never answers.
 	g.setReviewer(t, n, "hang")
-	home := t.TempDir()
-	tokenFile := filepath.Join(home, ".outpost", "token")
-	writeToken := func(s string) {
-		if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(tokenFile, []byte(s), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeToken := guardEnv(t, g, n)
 	writeToken(tok)
-	t.Setenv("HOME", home)
-	t.Setenv("AK_CONFIG_DIR", t.TempDir())
-	t.Setenv("OUTPOST_SESSION_URL", g.URL)
-	t.Setenv("OUTPOST_TASK", itoa(n))
-	t.Setenv("OUTPOST_GUARD_RETRY_WINDOW", "1s")
-	t.Setenv("OUTPOST_GUARD_RETRY_EVERY", "100ms")
-	t.Setenv("OUTPOST_GUARD_POLL_WAIT", "200ms")
 	guardPath := "/api/v1/tasks/" + itoa(n) + "/guard"
 	exchanges := func(method, prefix string) []servertest.Exchange {
 		var out []servertest.Exchange
@@ -161,7 +145,37 @@ func TestGuardCommand(t *testing.T) {
 		t.Fatalf("the guard gave up after %v, want the 1 s retry window", took)
 	}
 
-	// The settings reach the session's guard.
+	settingsReachTheSession(t, g, n)
+}
+
+// guardEnv gives the guard command, run in this process, task n's
+// settings and a home of its own; writeToken writes the session token it
+// reads there.
+func guardEnv(t *testing.T, g *guarded, n int64) (writeToken func(string)) {
+	t.Helper()
+	home := t.TempDir()
+	tokenFile := filepath.Join(home, ".outpost", "token")
+	t.Setenv("HOME", home)
+	t.Setenv("AK_CONFIG_DIR", t.TempDir())
+	t.Setenv("OUTPOST_SESSION_URL", g.URL)
+	t.Setenv("OUTPOST_TASK", itoa(n))
+	t.Setenv("OUTPOST_GUARD_RETRY_WINDOW", "1s")
+	t.Setenv("OUTPOST_GUARD_RETRY_EVERY", "100ms")
+	t.Setenv("OUTPOST_GUARD_POLL_WAIT", "200ms")
+	return func(s string) {
+		if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tokenFile, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// settingsReachTheSession asserts that the server's guard settings are in
+// task n's agent environment and its session.env.
+func settingsReachTheSession(t *testing.T, g *guarded, n int64) {
+	t.Helper()
 	var claude map[string]string
 	for _, e := range g.Local.Execs() {
 		if len(e.Cmd) > 0 && e.Cmd[0] == "claude" && flag(e.Cmd, "--input-format") == "stream-json" {
