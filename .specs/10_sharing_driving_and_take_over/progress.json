@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "sharing_driving_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-12-20T21:34:36Z",
+  "updated_at": "2026-12-20T21:40:26Z",
   "activation": {
     "profile": "full",
     "intent_hash": "454124597ed597822140fbfeb196e056a878df4e7c534b0bb600bcc082599ac7",
@@ -779,7 +779,79 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "changed_after_red": "a stop answers 200 with the task view, not 204: the stop row and the takeover --stop expectation were corrected",
+          "tests": [
+            {
+              "test": "./internal/cli:TestShareCommands",
+              "failed": {
+                "at": "2026-12-20T21:37:23Z",
+                "tree": "9f185150d76a897d60fa2115cf771d11ecf51acd",
+                "commit": "447a23248a086e2602a34dbcda97a8d263055203",
+                "patch": "e7e511ae69c280ac4eac7d3a8887f27d1095413ad12a480cbe56be8521262b3e"
+              },
+              "passed": {
+                "at": "2026-12-20T21:40:20Z",
+                "tree": "851051a8bbdb1b0418ef0d659ffc8f4326772917"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/share_test.go",
+              "red": "1181820fda9b0f76ff7348a64778262344ab5c92a8225f2635b6e58c82c25029",
+              "green": "a7400937eb768d5a0e62c0c5190de00bf4b63e06f452ef1faae69f1075e58d5e"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "changed_after_red": "the file's stop row and takeover --stop expectation of REQ-6.1 were corrected; this test is unchanged",
+          "tests": [
+            {
+              "test": "./internal/cli:TestShareCommands_Errors",
+              "failed": {
+                "at": "2026-12-20T21:37:23Z",
+                "tree": "9f185150d76a897d60fa2115cf771d11ecf51acd",
+                "commit": "447a23248a086e2602a34dbcda97a8d263055203",
+                "patch": "e7e511ae69c280ac4eac7d3a8887f27d1095413ad12a480cbe56be8521262b3e"
+              },
+              "passed": {
+                "at": "2026-12-20T21:40:20Z",
+                "tree": "851051a8bbdb1b0418ef0d659ffc8f4326772917"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/share_test.go",
+              "red": "1181820fda9b0f76ff7348a64778262344ab5c92a8225f2635b6e58c82c25029",
+              "green": "a7400937eb768d5a0e62c0c5190de00bf4b63e06f452ef1faae69f1075e58d5e"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "ed8702ff9bd17230d36e3e6fc1575893a9866a3a4a854a9356c9dcd0d6e54309"
+        },
+        {
+          "path": "internal/cli/share.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/share_test.go",
+          "sha256": "1181820fda9b0f76ff7348a64778262344ab5c92a8225f2635b6e58c82c25029"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "8da08c071c6907bd28094080724e29e7e88c4a6488d7fa7d64a4404041f01881"
+        }
+      ]
     },
     {
       "id": 7,
