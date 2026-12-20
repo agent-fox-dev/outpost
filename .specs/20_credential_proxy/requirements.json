@@ -1,0 +1,633 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "20",
+  "spec_name": "credential_proxy",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "The egress proxy intercepts bound hosts",
+      "rationale": "A placeholder can only be replaced by a proxy that reads the request, and only the requests to a credential's own provider may be read.",
+      "system": "egress proxy",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "09's egress proxy lets through a CONNECT to a bound host",
+          "action": "answer 200, present a leaf certificate for that host name signed by Outpost's CA, and forward each request of the connection to the host over TLS verified with the upstream roots, keeping the connection open for the next request",
+          "contract": "the client's TLS verifies against the CA for that host name only; two requests on one connection both reach the host",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an intercept.Interceptor built in the test with a fresh CA, the default bindings, a map-backed Source for task 1 holding a value for every variable of the binding table, a Dial that sends every host to one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so, and Roots set to that Upstream's Roots()"
+            ],
+            "pseudocode": "in internal/intercept/intercept_test.go, a table over every host of the binding table: ServeConnect task 1 to <host>:443 on one end of a net.Pipe; on the other read the 200, complete TLS with roots from CA.CertPEM() alone and ServerName the host; send two requests on the connection; assert both reached the host's test server; assert verifying the leaf for another host name fails"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "09's egress proxy lets through a CONNECT to a host no credential is bound to, or to a bound host on a port other than 443",
+          "action": "tunnel the connection untouched, as 09 does",
+          "contract": "the client completes TLS with the host's own certificate and the host receives the request exactly as sent, a placeholder in it included",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go, a full-mode task: CONNECT example.test:443 through the egress proxy with the task's proxy credentials; complete TLS trusting only u.Roots(); send Authorization: Bearer outpost:credential:GH_TOKEN; assert the handshake verified against u's certificate for example.test and not against Server.ProxyCA(), and u recorded the header unchanged; CONNECT api.github.com:8443 the same way; assert it is tunnelled likewise"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "09's egress proxy refuses a CONNECT to a bound host",
+          "action": "leave the CONNECT to 09's answer and intercept nothing",
+          "contract": "the client receives 09's 407 or 403; no upstream connection is opened",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go, a table over {no proxy credentials, an archived task's proxy credentials, an auto-mode task whose fake reviewer answers refuse}: CONNECT api.github.com:443 through the egress proxy; assert 09's answer (407, 407, 403) and that u recorded no connection for api.github.com"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "unwanted",
+          "condition": "a bound host the proxy intercepts for cannot be reached, or its certificate does not verify against the upstream roots",
+          "action": "answer the CONNECT with an error and keep serving other connections",
+          "contract": "HTTP 502 with the body \"upstream <host>: <reason>\"; nothing is sent to that host",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/intercept/intercept_test.go, a table over {Dial for api.anthropic.com returns a refused connection, Dial sends api.anthropic.com to a TLS server whose certificate Roots does not trust}: ServeConnect it; assert 502, a body with the prefix \"upstream api.anthropic.com: \", and that the untrusted server received no request; then assert a ServeConnect to api.openai.com still answers 200"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "event_driven",
+          "condition": "a plain-HTTP request in 09's absolute-URI form carries a placeholder",
+          "action": "forward the request with any placeholder in it unchanged",
+          "contract": "the host receives outpost:credential:<NAME> unchanged",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go, a full-mode task: send GET http://api.anthropic.com/v1/ping in absolute-URI form through the egress proxy with the task's proxy credentials and x-api-key: outpost:credential:ANTHROPIC_API_KEY; assert u's plain-HTTP listener recorded the placeholder unchanged"
+          }
+        },
+        {
+          "id": "REQ-1.6",
+          "pattern": "event_driven",
+          "condition": "the server starts and outpost_proxy_ca holds no CA",
+          "action": "create an ECDSA P-256 CA certificate valid for 10 years, store its key in PKCS #8 DER sealed by the vault in the table outpost_proxy_ca, and use the same CA on every later start",
+          "contract": "after a restart on the same directories Server.ProxyCA() is byte-identical; the stored key opens only through the vault",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/intercept/ca_test.go: start servertest.New WithDirs on two temporary directories; read ProxyCA(); assert an ECDSA P-256 IsCA certificate whose NotAfter is 10 years ahead within a day; read sealed_key from outpost_proxy_ca and assert x509.ParsePKCS8PrivateKey and x509.ParseECPrivateKey both fail on it, and x509.ParsePKCS8PrivateKey succeeds on Vault().Open(sealed_key) giving the certificate's public key; restart WithDirs on the same directories; assert ProxyCA() is byte-identical"
+          }
+        },
+        {
+          "id": "REQ-1.7",
+          "pattern": "unwanted",
+          "condition": "the server holds a stored CA and its secret key file is missing",
+          "action": "refuse to start, as for any sealed value",
+          "contract": "outpost serve exits with code 1 and vault.Load's error \"secret key missing: <path>\"; no new secret key is created",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/outpost/serve_test.go, with newInstallDirs: run serve once and stop it, so the CA is stored; delete the configuration directory's secret.key; run serve again; assert exit code 1, stderr holding \"secret key missing: \", and no new secret.key written"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Placeholders become credentials only at their own provider",
+      "rationale": "The real value must leave the server towards its own provider and nowhere else.",
+      "system": "egress proxy",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "an intercepted request to a bound host carries, as the whole credential of Authorization's Bearer or token scheme, the whole password of its Basic scheme, or the whole value of another header bound at that host, the placeholder of a credential of the task bound to the CONNECT's host",
+          "action": "replace the placeholder with the value the runner gives for that task and variable, forward the request to the host of the CONNECT, and relay the upstream's answer unchanged, writing each part of it to the client as it arrives",
+          "contract": "the upstream receives the stored value in that place and the rest of the request byte for byte; the client receives the upstream's status, headers and body",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an intercept.Interceptor built in the test with a fresh CA, the default bindings, a map-backed Source for task 1 holding a value for every variable of the binding table, a Dial that sends every host to one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so, and Roots set to that Upstream's Roots()"
+            ],
+            "pseudocode": "in internal/intercept/intercept_test.go, a table over {api.anthropic.com x-api-key: <ANTHROPIC_API_KEY>, api.anthropic.com Authorization: Bearer <CLAUDE_CODE_OAUTH_TOKEN>, api.openai.com Authorization: Bearer <OPENAI_API_KEY>, chatgpt.com Authorization: Bearer <CODEX_API_KEY>, chatgpt.com Authorization: Bearer <CODEX_ACCESS_TOKEN>, generativelanguage.googleapis.com x-goog-api-key: <GEMINI_API_KEY>, generativelanguage.googleapis.com Authorization: Bearer <GOOGLE_API_KEY>, openrouter.ai Authorization: Bearer <OPENROUTER_API_KEY>, api.github.com Authorization: token <GH_TOKEN>, github.com Authorization: Basic x-access-token:<GITHUB_TOKEN>, uploads.github.com Authorization: Bearer <GITHUB_TOKEN>, gitlab.com PRIVATE-TOKEN: <GITLAB_TOKEN>, gitlab.com Authorization: Basic oauth2:<GITLAB_TOKEN>}: send it on an intercepted connection with the placeholder; assert the upstream saw the real value in that place and the same method, path, query, other headers and body; assert the client got the upstream's status 201, its header X-Upstream and its body; and an upstream answering text/event-stream that sends its second event only after the client has read the first: assert the client reads the first event before the second is sent; and a connection to api.github.com whose request says Host: evil.test with Authorization: token <GH_TOKEN placeholder>: assert u recorded it on the TLS server name api.github.com with the real token, and recorded no request for evil.test"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "an intercepted request carries a placeholder anywhere but the whole value of a place where a credential bound to the CONNECT's host is read: in a header no binding of the CONNECT's host names, the path, the query, the body, or inside a longer value of a bound header",
+          "action": "forward the request with that placeholder as it is",
+          "contract": "the upstream receives outpost:credential:<NAME> unchanged in that part",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/intercept/intercept_test.go beside the check of REQ-2.1, a table over {header X-Debug, path /v1/outpost:credential:ANTHROPIC_API_KEY, query ?k=<placeholder>, JSON body field, x-api-key: sk-outpost:credential:ANTHROPIC_API_KEY, Authorization: Bearer x-outpost:credential:ANTHROPIC_API_KEY}: send to api.anthropic.com with the ANTHROPIC_API_KEY placeholder there and none elsewhere; assert u recorded the text unchanged and no part of the request holds the real value"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "unwanted",
+          "condition": "an intercepted request carries, as the whole value of a place where a credential bound to the CONNECT's host is read, a placeholder of a credential not bound to that host, whatever the request's Host header says, or of a credential the runner does not give for the task",
+          "action": "refuse the request and forward nothing",
+          "contract": "HTTP 403 with the body \"credential <NAME> is not for <host>\"; the upstream receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in internal/intercept/intercept_test.go, a table over {GH_TOKEN placeholder in x-api-key to api.anthropic.com, ANTHROPIC_API_KEY placeholder in Authorization: Bearer to api.github.com, GITLAB_TOKEN placeholder in PRIVATE-TOKEN to gitlab.com with a Source lacking GITLAB_TOKEN, a connection to api.github.com whose request says Host: api.anthropic.com and carries the ANTHROPIC_API_KEY placeholder in x-api-key}: send it; assert 403 with the body \"credential <NAME> is not for <host>\", <host> being the CONNECT target; assert no upstream recorded a request"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "optional",
+          "condition": "--proxy-gitlab-host or OUTPOST_PROXY_GITLAB_HOSTS names one or more hosts",
+          "action": "bind GITLAB_TOKEN to each host named by --proxy-gitlab-host, else by OUTPOST_PROXY_GITLAB_HOSTS split at commas with spaces around a name dropped, and to gitlab.com still",
+          "contract": "the flag's hosts win over the variable's; a request to a named host with the GITLAB_TOKEN placeholder in PRIVATE-TOKEN reaches it with the real value",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in cmd/outpost/serve_test.go, a table over {flag git.a.test twice with gl.b.test, env \" git.a.test , gl.b.test \", both flag git.a.test and env gl.b.test}: assert serveOptions(cmd, getenv).ProxyGitLabHosts is {git.a.test, gl.b.test}, {git.a.test, gl.b.test} and {git.a.test}; in internal/intercept/intercept_test.go: NewBindings([git.a.test]) binds GITLAB_TOKEN in PRIVATE-TOKEN at git.a.test and at gitlab.com, and leaves other.test unbound; in internal/tasks/proxy_e2e_test.go, the server built WithOptions setting ProxyGitLabHosts to [git.a.test] and u serving git.a.test and gitlab.com, a full-mode task with the member secret GITLAB_TOKEN: the fake agent curls both hosts with PRIVATE-TOKEN: $GITLAB_TOKEN; assert u recorded the real value at both"
+          }
+        },
+        {
+          "id": "REQ-2.5",
+          "pattern": "ubiquitous",
+          "action": "for any user name and credential value, turn an Authorization: Basic header whose password is a placeholder into the Basic encoding of the same user name and the credential's value",
+          "contract": "base64 decoding of the forwarded header gives <user>:<value>",
+          "check": {
+            "kind": "property",
+            "pseudocode": "in internal/intercept/substitute_test.go with rapid: draw a user name of 0 to 64 printable bytes without a colon and a value of 1 to 512 printable bytes; build Basic base64(user:outpost:credential:GITHUB_TOKEN); run Substitute for host github.com with a lookup giving the value; assert the decoded header is user:value"
+          }
+        },
+        {
+          "id": "REQ-2.6",
+          "pattern": "ubiquitous",
+          "action": "never write a credential's value, a proxy secret or a request's header values to the server's log",
+          "contract": "the log holds none of the bytes of any credential value or header value the proxy handled",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go, the server built WithOptions setting Log to a debug-level slog logger on a buffer: run full-mode tasks through the egress proxy sending the requests of the checks of REQ-1.2, REQ-1.4, REQ-2.1 and REQ-2.3 (CONNECTs to bound and unbound hosts, substituted and refused requests); assert the buffer contains none of the credential values, placeholders, proxy secrets, Proxy-Authorization values or other header values sent"
+          }
+        },
+        {
+          "id": "REQ-2.7",
+          "pattern": "event_driven",
+          "condition": "a task fails or is archived",
+          "action": "give no credential for the task from then on, so its placeholders are refused",
+          "contract": "a placeholder of the failed task answers 403 \"credential <NAME> is not for <host>\"; the archived task's proxy credentials answer 09's 407; the upstream receives nothing",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go: a task whose start fails at its setup script, its owner having a personal claude-code account; before any retry, a table over {x-api-key: outpost:credential:ANTHROPIC_API_KEY, x-api-key: outpost:credential:REVIEWER_ANTHROPIC_API_KEY}: CONNECT api.anthropic.com through the egress proxy with the task's proxy credentials and send it; assert 403 \"credential <NAME> is not for api.anthropic.com\" and u recorded nothing; archive the task; assert the same CONNECT now answers 407"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "The session trusts the proxy",
+      "rationale": "A client that does not trust Outpost's CA refuses the intercepted connection, and the agent stops working.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a session starts, at every start",
+          "action": "write /outpost/home/.outpost/ca.pem, the CA certificate, and /outpost/home/.outpost/ca-bundle.pem, the first of the bundle paths that exists in the container, read through an exec in the container, (by default /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt and /etc/ssl/cert.pem, in that order) followed by the CA certificate, both mode 0644, before the first script runs",
+          "contract": "both files exist with those contents and modes when .agents/setup runs",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/scripts_test.go, a table over bundle paths {all three exist, only the second, only the third} given WithCABundlePaths as temporary files of distinct contents, with a setup script that copies $HOME/.outpost/*.pem into the repository's .setup-saw directory: start a task; assert ca.pem equals Server.ProxyCA(), ca-bundle.pem equals the first existing file followed by the CA, both mode 0644, and setup's copies equal them; then delete both files from the volume, make the task fail with a resume script that fails while a marker file exists, remove the marker and retry; assert both files were written again before resume ran; assert the engine recorded an exec in the task's container naming the bundle paths before setup ran"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "unwanted",
+          "condition": "none of the bundle paths exists in the container",
+          "action": "write ca-bundle.pem with the CA certificate alone and tell the member",
+          "contract": "ca-bundle.pem equals ca.pem; the transcript has the notice \"the image has no CA bundle; only Outpost's CA is trusted\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/tasks/scripts_test.go beside the check of REQ-3.1: WithCABundlePaths naming three paths that do not exist; start a task; assert ca-bundle.pem equals ca.pem and the transcript holds the notice exactly once"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "an exec of a session starts",
+          "action": "give .agents/resume, the services 07 starts, 07's terminal exec and the agent of either driver 09's proxy variables HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, NO_PROXY and no_proxy with 09's values, NODE_EXTRA_CA_CERTS set to /outpost/home/.outpost/ca.pem, and SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE and GIT_SSL_CAINFO set to /outpost/home/.outpost/ca-bundle.pem, and give none of these eleven variables to the clone or .agents/setup",
+          "contract": "resume's, each service's, the terminal's and the agent's recorded environment hold the eleven variables with those values; setup's and the clone's hold none of them",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go, extending TestStartSession_Isolation, for a claude-code and a codex task with a .agents/services.yaml declaring one service: setup and resume write their environment to files; start the task and open a terminal (07); assert resume's, the service exec's and the terminal exec's recorded Env, and the fake agent's recorded environment, hold the eleven variables with those values, the proxy URL being http://t<n>:<proxy_secret>@<session host>:<egress port>; assert setup's environment and the engine's recorded clone exec hold none of them"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "a member's or team's secret is named like one of the eleven proxy and CA variables",
+          "action": "leave the secret out of the session and tell the member",
+          "contract": "resume's and the agent's variable holds Outpost's value, and the transcript has the notice \"secret <NAME> is named like a variable Outpost sets; not given\"",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/tasks/start_test.go, beside the test of 05's reserved names, a table over the eleven names HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, NO_PROXY, no_proxy, NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE, GIT_SSL_CAINFO: set a member secret of that name; start a task; assert resume's and the agent's variable is Outpost's value and the transcript has the notice for it"
+          }
+        },
+        {
+          "id": "REQ-3.5",
+          "pattern": "optional",
+          "condition": "the server's engine is Podman",
+          "action": "let a process in the task's container reach the egress proxy at the URL 09 gives it and trust a bound host's intercepted certificate through ca-bundle.pem",
+          "contract": "curl, with only the session's variables, receives the upstream's answer, and the upstream sees the real credential",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the build tag podman and a reachable Podman socket"
+            ],
+            "pseudocode": "in internal/tasks/podman_test.go, extending TestPodman_TaskRunsInItsContainer: the server's EgressAddr and session URL on reachableAddress(t), as its git server already is; the test image with curl added; WithUpstream(u) with u serving api.openai.com on reachableAddress(t); a codex task (full mode, so 09 installs no hook and no outpost binary is needed in the container) on an API-key account; the fake agent's prompt tool Bash running curl -s https://api.openai.com/v1/ping -H \"Authorization: Bearer $OPENAI_API_KEY\"; assert the tool output is u's answer and u saw the account's real key",
+            "environment": "podman"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Codex with a ChatGPT login refreshes on the server",
+      "rationale": "The ChatGPT login's refresh token outlives the session, so it is the credential most worth keeping out of the container.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a session starts with a Codex account of kind subscription",
+          "action": "write the container's $HOME/.codex/auth.json, mode 0600, with auth_mode chatgptAuthTokens, OPENAI_API_KEY null, tokens.access_token outpost:credential:CODEX_ACCESS_TOKEN, tokens.refresh_token empty, tokens.account_id the login's account id, tokens.id_token an unsigned JWT whose header has alg none, whose payload holds iss https://auth.openai.com, aud codex, exp one hour ahead, and the real id token's email and https://api.openai.com/auth claims, and whose signature is placeholder, and last_refresh the time of writing",
+          "contract": "the file parses to that shape and holds none of the login's access, refresh and id tokens",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()",
+              "the server built WithClock(clock), 07's servertest.Clock"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go: connect the account with the server's ConnectAccountCredential and servertest.CodexAuthJSON(t, clock.Now().Add(2*time.Hour)); start a task; parse the volume's home/.codex/auth.json; assert each field, the mode 0600, the decoded id token's header and claims, and that none of the three real tokens is in the file's bytes; in internal/accounts/codexlogin_test.go assert ContainerAuthJSON gives the same shape for fixed tokens and time"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "a Codex login's access token expires in less than 5 minutes, or its exp cannot be read, when a session starts",
+          "action": "refresh the login at the token URL (by default https://auth.openai.com/oauth/token) with the form grant_type refresh_token, client_id app_EMoamEEZ73f0CkXaXp7hrann and the refresh token, store the answer's access, refresh and id tokens sealed in the account, and use the new access token",
+          "contract": "the token endpoint receives one POST with those form fields; the account's stored login holds the answer's tokens, the rotated refresh token included",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/codexlogin_test.go, CodexLogins with TokenURL empty (the default), a Client whose transport dials every host to an intercepttest.Upstream serving auth.openai.com and trusts its Roots, the Upstream answering new tokens and a rotated refresh token at /oauth/token, and Now fixed: a table over access tokens expiring {1 minute, 4 minutes 59 seconds, 5 minutes, 6 minutes ahead, a token that is not a JWT}: call Current; for 1 minute, 4:59 and the non-JWT token assert one POST to https://auth.openai.com/oauth/token with the three form fields and that Vault().Open of the account's stored credential parses with ParseAuthJSON to the answer's tokens and the old account id; for 5 and 6 minutes assert no POST"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "an intercepted request to api.openai.com or chatgpt.com carries the CODEX_ACCESS_TOKEN placeholder in Authorization: Bearer",
+          "action": "refresh the login first when its access token expires in less than 5 minutes, then forward the request with the current access token",
+          "contract": "the upstream receives Authorization: Bearer <the access token stored after any refresh>",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go, the server built WithClock with u serving auth.openai.com and chatgpt.com: a codex task whose login is servertest.CodexAuthJSON(t, clock.Now().Add(10*time.Minute)), the clock being 07's servertest.Clock; send a request with the CODEX_ACCESS_TOKEN placeholder to chatgpt.com through the egress proxy; assert the upstream saw that token and no refresh happened; move the clock 5 minutes on (5 minutes left); send again; assert no refresh; move it 1 minute more (4 minutes left); send again; assert one refresh and the upstream saw the new token"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "event_driven",
+          "condition": "two tasks of one Codex account need a refresh at the same time",
+          "action": "refresh the login once and give both the new access token",
+          "contract": "the token endpoint receives one POST; both callers get the new token",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/accounts/codexlogin_test.go: the test token endpoint answering after 200 ms; two goroutines call CodexLogins.Current for one account whose token expires in 1 minute; assert one POST and both got the new access token"
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "unwanted",
+          "condition": "a refresh, at a session's start or for a request, answers other than 200, or does not answer within 10 seconds",
+          "action": "store nothing, forward the request with the old access token, and tell the member at most once an hour per task",
+          "contract": "the stored login is unchanged; the upstream receives the old token; the transcript has the notice \"the ChatGPT login of account <id> could not be refreshed: <reason>; reconnect the account\" at most once an hour",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go, the server built with u serving auth.openai.com and chatgpt.com, its refresh timeout of 10 s scaled to 100 ms WithCodexRefreshTimeout, and WithClock: a table over {endpoint answers 400, endpoint answers after 110 ms (11 s scaled), endpoint answers 200 after 90 ms (9 s scaled)}: a codex task whose token expires in 1 minute, whose start therefore tries a refresh and goes on with the old tokens; send two requests to chatgpt.com; for 400 and 110 ms assert the stored login is unchanged, both upstream requests carry the old token and the transcript has the notice once; move the clock 59 minutes on and send again; assert still one notice; move it 2 minutes more and send again; assert a second notice; for 90 ms assert the refresh was stored and no notice was posted; and in internal/accounts/codexlogin_test.go, CodexLogins with Timeout zero and a Client whose transport records its request's context deadline: assert the deadline is 10 s after the call"
+          }
+        },
+        {
+          "id": "REQ-4.6",
+          "pattern": "unwanted",
+          "condition": "a Codex account's auth.json lacks tokens.access_token, tokens.refresh_token or tokens.account_id",
+          "action": "fail the session's start",
+          "contract": "the task fails with the reason \"codex login: auth.json lacks <field>\"; no auth.json is written in the container",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/tasks/start_test.go, a table over tokens.access_token, tokens.refresh_token and tokens.account_id, each removed from servertest.CodexAuthJSON's file: connect the account with it; create a task; wait for failed; assert the failure reason is exactly \"codex login: auth.json lacks <field>\" and the volume holds no home/.codex/auth.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "The agent's credential stays on the server",
+      "rationale": "The agent's credential is the one the issue showed any script can take.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a session's agent starts with a Claude Code API key, a Claude Code subscription token or a Codex API key",
+          "action": "give the agent the placeholder of its credential's variables in place of the credential: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, or OPENAI_API_KEY and CODEX_API_KEY, and answer them with the credential of the account the current turn runs on (10)",
+          "contract": "the agent's recorded environment holds outpost:credential:<NAME> in each of its credential's variables",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go, changing TestStartSession_AgentCredential: for the cases claude-code api_key, claude-code subscription and codex api_key, assert run.Env of each variable is outpost:credential:<variable> instead of servertest.AccountCredential"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "ubiquitous",
+          "action": "never put the agent's credential in an exec's environment, an exec's command line, or a file in the task's container",
+          "contract": "no recorded exec environment or argument, and no file under the task's volume, holds the bytes of the account's credential",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/tasks/start_test.go beside TestStartSession_AgentCredential, a table over the four account kinds of that test, the codex subscription connected with the server's ConnectAccountCredential and servertest.CodexAuthJSON: start a task and run one turn; assert no exec the engine recorded has the credential's bytes (for the subscription, any of its three tokens) in its Env values or Cmd, and walk the volume directory asserting no file contains them"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "event_driven",
+          "condition": "the agent sends a request through the egress proxy to its provider's host with its placeholder",
+          "action": "deliver the request to the provider with the account's credential",
+          "contract": "the provider receives the account's real credential",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go beside the test of PATH-1, a table over {claude-code api_key: curl api.anthropic.com with x-api-key: $ANTHROPIC_API_KEY, claude-code subscription: curl api.anthropic.com with Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN, codex api_key: curl api.openai.com with Authorization: Bearer $OPENAI_API_KEY, codex api_key: curl chatgpt.com with Authorization: Bearer $CODEX_API_KEY}: the fake agent runs it through tool Bash; assert u saw the account's real credential in that place; then a second member with an account of the same agent and kind sends the next message (10) running the same tool; assert u saw the second member's credential"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "event_driven",
+          "condition": "09's reviewer runs in the task's container",
+          "action": "give 09's reviewer exec, in place of the owner's personal claude-code credential, ANTHROPIC_API_KEY set to outpost:credential:REVIEWER_ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN set to outpost:credential:REVIEWER_CLAUDE_CODE_OAUTH_TOKEN, with the eleven proxy and CA variables, and answer those two placeholders, bound to api.anthropic.com like their variables, with the owner's personal credential",
+          "contract": "the reviewer exec holds the placeholder, never the owner's credential; its request reaches api.anthropic.com with the owner's credential",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/guard/review_test.go, extending 09's reviewer test, a table over the owner's personal claude-code account kinds {api_key, subscription}, on an auto-mode task whose own agent uses a team key: hold an action so the reviewer runs; assert the reviewer exec's recorded Env holds the REVIEWER_ placeholder and the eleven variables, and that no recorded exec Env, Cmd or volume file holds the owner's credential; call the runner's Credential(ctx, n, REVIEWER_<variable>) and assert it gives the owner's credential while Credential(ctx, n, ANTHROPIC_API_KEY) gives the team key; send the REVIEWER_ placeholder through an Interceptor using the runner as its Source to api.anthropic.com and assert u recorded the owner's credential"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "Provider secrets reach the session as placeholders",
+      "rationale": "A member's GitHub or model key in a secret is as exposed as the agent's credential.",
+      "system": "Outpost server",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "a session receives a member's or team's secret named GEMINI_API_KEY, GOOGLE_API_KEY, OPENROUTER_API_KEY, GH_TOKEN, GITHUB_TOKEN or GITLAB_TOKEN",
+          "action": "give .agents/resume and the agent the secret's placeholder in that variable in place of its value, and give it to no other exec",
+          "contract": "resume's and the agent's environment hold outpost:credential:<NAME>; setup's and the clone's hold no such variable; no file or exec of the container holds the value",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/start_test.go, a table over the six names, half as member secrets and half as team secrets: set the secret; start a task whose setup and resume write their environment to files; assert resume's and the agent's variable is the placeholder, setup's and the clone's environment lack it, and the value appears in no recorded exec environment or volume file"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "event_driven",
+          "condition": "a session receives a secret of any other name",
+          "action": "give .agents/resume and the agent its value, as before this package",
+          "contract": "resume's and the agent's environment hold the secret's value under its name",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/tasks/start_test.go beside the check of REQ-6.1: a member secret NPM_TOKEN; start a task; assert resume's and the agent's NPM_TOKEN is its value"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "event_driven",
+          "condition": "a provider secret is given to a session as its placeholder",
+          "action": "record its use in the audit log as for any secret given",
+          "contract": "one secret.use audit entry for the secret, with the task's owner as actor and the task's number in its details",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in internal/tasks/start_test.go beside the check of REQ-6.1: set a member secret GH_TOKEN and a team secret GEMINI_API_KEY; start a task; assert GET /team/audit lists one secret.use entry for each, with the owner as actor and details.task the task's number"
+          }
+        },
+        {
+          "id": "REQ-6.4",
+          "pattern": "event_driven",
+          "condition": "a request of .agents/resume or the agent carries a provider secret's placeholder through the egress proxy to a host the secret is bound to",
+          "action": "deliver the request to the host with the secret's value",
+          "contract": "the host receives the secret's real value",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a servertest server on the local test engine with the fake agent and a git workspace, built WithUpstream(u) with u one intercepttest.Upstream serving every host the check names, its Roots() trusted where a check says so",
+              "every claude-code task of the check created with mode full (09), so that 09's host review holds no provider host, unless the check says auto; the fake agent runs a shell command through 09's prompt form tool Bash {\"command\": <command>}",
+              "the task's proxy credentials, where a check sends through the egress proxy itself, are t<n>:<proxy_secret> read from outpost_tasks, sent to Server.EgressAddr()"
+            ],
+            "pseudocode": "in internal/tasks/proxy_e2e_test.go beside the test of PATH-2, a table over {GEMINI_API_KEY team secret to generativelanguage.googleapis.com in x-goog-api-key, GOOGLE_API_KEY member secret there in Authorization: Bearer, OPENROUTER_API_KEY team secret to openrouter.ai, GITHUB_TOKEN team secret to github.com in Basic x-access-token, GITLAB_TOKEN member secret to gitlab.com in PRIVATE-TOKEN}: the fake agent runs the curl through tool Bash; assert the host's test server saw the secret's real value in that place; and a .agents/resume that runs curl -s https://api.github.com/user -H \"Authorization: token $GH_TOKEN\" with a member secret GH_TOKEN: assert u saw the real token before the agent started"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "An agent's request reaches Anthropic with the member's key, which the repository's code cannot read",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "connects a Claude Code API-key account and creates a task whose prompt makes the agent run a tool"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "starts the session: writes the CA files, runs the scripts and starts the agent with the placeholder, 09's proxy variables and the CA variables"
+        },
+        {
+          "actor": "agent",
+          "action": "runs the tool, which prints its environment and sends a request to https://api.anthropic.com with x-api-key set to $ANTHROPIC_API_KEY"
+        },
+        {
+          "actor": "egress proxy",
+          "action": "lets the CONNECT through, intercepts it, replaces the placeholder with the member's key and forwards the request"
+        },
+        {
+          "actor": "provider",
+          "action": "receives the request with the member's real key and answers it"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Outpost server",
+          "egress proxy with its interception",
+          "local test engine running real processes",
+          "fake agent",
+          "curl"
+        ],
+        "setup": [
+          "a servertest server on the local test engine, built WithUpstream(u) with u an intercepttest.Upstream serving api.anthropic.com; a full-mode claude-code task; the session URL and egress proxy on loopback, as servertest binds them"
+        ],
+        "end_state": [
+          "u saw x-api-key equal to the member's real key",
+          "the fake agent's tool output holds u's answer",
+          "the tool's printed environment holds outpost:credential:ANTHROPIC_API_KEY and not the key"
+        ],
+        "pseudocode": "in internal/tasks/proxy_e2e_test.go: create the task with the prompt tool Bash {\"command\": \"env && curl -s https://api.anthropic.com/v1/ping -H \\\"x-api-key: $ANTHROPIC_API_KEY\\\"\"}; wait for idle; read the tool's output from the transcript; assert the three end states"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A GitHub secret works at GitHub and is refused anywhere else",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "sets the personal secret GH_TOKEN and creates a task"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "gives the agent GH_TOKEN as its placeholder"
+        },
+        {
+          "actor": "agent",
+          "action": "sends the placeholder to https://api.github.com, then the same placeholder to https://api.anthropic.com"
+        },
+        {
+          "actor": "egress proxy",
+          "action": "forwards the first with the real token and refuses the second with 403"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Outpost server",
+          "egress proxy with its interception",
+          "local test engine running real processes",
+          "fake agent",
+          "curl"
+        ],
+        "setup": [
+          "WithUpstream(u) with u one intercepttest.Upstream serving api.github.com and api.anthropic.com; a full-mode claude-code task"
+        ],
+        "end_state": [
+          "u, for api.github.com, saw Authorization: token <the real GH_TOKEN>",
+          "u, for api.anthropic.com, saw no request, and the tool output holds \"credential GH_TOKEN is not for api.anthropic.com\""
+        ],
+        "pseudocode": "in internal/tasks/proxy_e2e_test.go beside the test of PATH-1: the prompt is tool Bash {\"command\": \"curl -s https://api.github.com/user -H \\\"Authorization: token $GH_TOKEN\\\"\"} ; tool Bash {\"command\": \"curl -s https://api.anthropic.com/v1/ping -H \\\"x-api-key: $GH_TOKEN\\\"\"}; assert the end states"
+      }
+    },
+    {
+      "id": "PATH-3",
+      "title": "A Codex ChatGPT login is refreshed on the server and used through the proxy",
+      "steps": [
+        {
+          "actor": "member",
+          "action": "connects a Codex subscription account whose access token expires in 1 minute, and creates a task"
+        },
+        {
+          "actor": "Outpost server",
+          "action": "refreshes the login at the token endpoint, stores the rotated tokens and writes an auth.json of placeholders into the container"
+        },
+        {
+          "actor": "agent",
+          "action": "sends a request to https://chatgpt.com with the access token of its auth.json"
+        },
+        {
+          "actor": "egress proxy",
+          "action": "forwards it with the refreshed access token"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "Outpost server",
+          "egress proxy with its interception",
+          "accounts' Codex login refresh",
+          "local test engine running real processes",
+          "fake agent",
+          "curl"
+        ],
+        "setup": [
+          "the server built WithUpstream(u) and WithClock, u one intercepttest.Upstream serving auth.openai.com, whose /oauth/token answers new tokens, and chatgpt.com"
+        ],
+        "end_state": [
+          "u, for auth.openai.com, received one refresh",
+          "u, for chatgpt.com, saw Authorization: Bearer <the refreshed access token>",
+          "the container's auth.json holds none of the old or new real tokens"
+        ],
+        "pseudocode": "in internal/tasks/proxy_e2e_test.go beside the test of PATH-1: a codex task whose prompt is tool Bash running curl -s https://chatgpt.com/backend-api/ping -H \"Authorization: Bearer $(sed -n 's/.*\"access_token\": *\"\\([^\"]*\\)\".*/\\1/p' $HOME/.codex/auth.json)\"; assert the end states"
+      }
+    }
+  ]
+}

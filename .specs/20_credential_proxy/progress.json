@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/progress.v3.json",
+  "spec_id": "20",
+  "spec_name": "credential_proxy",
+  "schema_version": 3,
+  "updated_at": "",
+  "activation": {
+    "profile": "full",
+    "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
+    "contract_hash": {
+      "requirements.json": "7d64e304411c4ea6cfdf734ec2e947a8d448995e065f24e0de940f12c07b148f",
+      "tasks.json": "daf313b92141d697b39a6507bc22d1c2535fdf90a6581073afd629303ea6fffa"
+    }
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "state": "pending"
+    },
+    {
+      "id": 2,
+      "state": "pending"
+    },
+    {
+      "id": 3,
+      "state": "pending"
+    },
+    {
+      "id": 4,
+      "state": "pending"
+    },
+    {
+      "id": 5,
+      "state": "pending"
+    },
+    {
+      "id": 6,
+      "state": "pending"
+    },
+    {
+      "id": 7,
+      "state": "pending"
+    }
+  ]
+}
