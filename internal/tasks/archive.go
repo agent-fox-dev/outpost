@@ -14,6 +14,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/events"
 )
 
 // StateArchived is the state of an archived task.
@@ -41,23 +42,35 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 		return errArchived
 	}
 	err = r.write(func() error {
-		tx, err := r.db.BeginTx(ctx, nil)
-		if err != nil {
+		return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+			var from string
+			if err := tx.QueryRowContext(ctx, `SELECT state FROM outpost_tasks WHERE id = ?`, t.id).Scan(&from); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET state = ?, archived_at = ? WHERE id = ?`,
+				StateArchived, now(), t.id); err != nil {
+				return err
+			}
+			list, err := queuedIn(ctx, tx, t.id)
+			if err != nil {
+				return err
+			}
+			for _, id := range list {
+				if _, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ? WHERE id = ?`, MessageCancelled, id); err != nil {
+					return err
+				}
+				if err := publishMessage(ctx, tx, t.number, t.ownerID, id, MessageCancelled); err != nil {
+					return err
+				}
+			}
+			_, err = events.Publish(ctx, tx, events.Task(events.TaskArchived, t.number, t.ownerID,
+				map[string]any{"number": t.number, "from": from}))
 			return err
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET state = ?, archived_at = ? WHERE id = ?`,
-			StateArchived, now(), t.id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ? WHERE task_id = ? AND state = ?`,
-			MessageCancelled, t.id, MessageQueued); err != nil {
-			return err
-		}
-		return tx.Commit()
+		})
 	})
 	var done chan struct{}
 	if err == nil {
+		r.revoke(ctx, n)
 		r.mu.Lock()
 		if s, ok := r.sessions[n]; ok && s.cancel != nil {
 			s.cancel()
@@ -80,6 +93,9 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 			r.log.Warn("the start of an archived task did not end", "task", n)
 		}
 		wait.Stop()
+		// A start that issued its token after the revocation above has
+		// ended now: its token goes too.
+		r.revoke(ctx, n)
 	}
 	r.stopAgent(n)
 	// The session, and the secrets it was given with it, go too.
@@ -97,6 +113,26 @@ func (r *Runner) Archive(ctx context.Context, n int64) error {
 	}
 	r.admitWaiting(ctx)
 	return nil
+}
+
+// queuedIn reads the ids of the messages queued for the task in tx, oldest
+// first.
+func queuedIn(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY created_at, rowid`, taskID, MessageQueued)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // archive serves POST /tasks/:n/archive: 200 with the task archived.

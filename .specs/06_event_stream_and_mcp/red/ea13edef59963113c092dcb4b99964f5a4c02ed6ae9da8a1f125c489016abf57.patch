@@ -1,0 +1,933 @@
+diff --git a/cmd/outpost/e2e_test.go b/cmd/outpost/e2e_test.go
+index 0db5b69..005a8eb 100644
+--- a/cmd/outpost/e2e_test.go
++++ b/cmd/outpost/e2e_test.go
+@@ -114,6 +114,13 @@ func startAndJoin(t *testing.T) *joinedTeam {
+ // startAndJoinWith is startAndJoin with the extra environment variables
+ // given to `outpost serve`.
+ func startAndJoinWith(t *testing.T, extraEnv ...string) *joinedTeam {
++	t.Helper()
++	return startAndJoinServing(t, nil, extraEnv...)
++}
++
++// startAndJoinServing is startAndJoinWith with extra arguments to
++// `outpost serve`.
++func startAndJoinServing(t *testing.T, args []string, extraEnv ...string) *joinedTeam {
+ 	t.Helper()
+ 	j := &joinedTeam{d: newInstallDirs(t), oauth: testutil.NewFakeOAuth(t)}
+ 	writeConfig(t, j.d, fmt.Sprintf(`[server]
+@@ -129,7 +136,7 @@ authorize_url = %q
+ token_url = %q
+ userinfo_url = %q
+ `, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
+-	j.s = startServe(t, j.d, []string{"--admin-email", e2eAdminEmail}, extraEnv...)
++	j.s = startServe(t, j.d, append([]string{"--admin-email", e2eAdminEmail}, args...), extraEnv...)
+ 	tokens := adminTokenPattern.FindAllString(j.s.stdout.String(), -1)
+ 	if len(tokens) != 1 {
+ 		t.Fatalf("the first start printed %d admin tokens, want 1", len(tokens))
+@@ -547,10 +554,16 @@ type transcriptEvent struct {
+ // and .agents/resume echo their names, and the member holds a claude-code
+ // API key account. It returns the team and the volumes' directory.
+ func taskServing(t *testing.T, extraEnv ...string) (*joinedTeam, string) {
++	t.Helper()
++	return taskServingWith(t, nil, extraEnv...)
++}
++
++// taskServingWith is taskServing with extra arguments to `outpost serve`.
++func taskServingWith(t *testing.T, args []string, extraEnv ...string) (*joinedTeam, string) {
+ 	t.Helper()
+ 	volumes := t.TempDir()
+ 	env := append([]string{localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH=" + agenttest.Install(t), "TMPDIR=" + volumes}, extraEnv...)
+-	j := startAndJoinWith(t, env...)
++	j := startAndJoinServing(t, args, env...)
+ 	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+ 
+ 	repo := gitrepo.New(t)
+diff --git a/cmd/outpost/serve_test.go b/cmd/outpost/serve_test.go
+index 797cabe..c81662b 100644
+--- a/cmd/outpost/serve_test.go
++++ b/cmd/outpost/serve_test.go
+@@ -10,6 +10,7 @@ import (
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"net/http/httptest"
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+@@ -790,3 +791,46 @@ func TestServe_TaskLimitsFromFlagsOrEnvironment(t *testing.T) {
+ 		t.Fatal("a value that is not a number was taken")
+ 	}
+ }
++
++// mcpRecorder is a listener that records the MCP requests sessions send,
++// each answered with an empty JSON-RPC result.
++type mcpRecorder struct {
++	mu    sync.Mutex
++	calls []string // "<method> <path> <Authorization>"
++}
++
++func (m *mcpRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
++	m.mu.Lock()
++	m.calls = append(m.calls, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
++	m.mu.Unlock()
++	w.Header().Set("Content-Type", "application/json")
++	_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
++}
++
++func (m *mcpRecorder) list() []string {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return append([]string(nil), m.calls...)
++}
++
++func TestServe_SessionURL(t *testing.T) {
++	for _, viaFlag := range []bool{true, false} {
++		rec := &mcpRecorder{}
++		l := httptest.NewServer(rec)
++		t.Cleanup(l.Close)
++		var args, env []string
++		if viaFlag {
++			args = []string{"--session-url", l.URL}
++		} else {
++			env = []string{"OUTPOST_SESSION_URL=" + l.URL}
++		}
++		j, _ := taskServingWith(t, args, env...)
++		cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web",
++			"--agent", "claude-code", "--model", "sonnet", "--prompt", `mcp get_task {"number":1}`)
++		waitTask(t, j, j.memberKey, 1, "idle")
++		calls := rec.list()
++		if len(calls) != 1 || !strings.HasPrefix(calls[0], "POST /api/v1/mcp Bearer ak_pat_") {
++			t.Fatalf("session URL from the flag %v: the listener received %q, want one POST /api/v1/mcp with a Bearer token", viaFlag, calls)
++		}
++	}
++}
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index 4d283a5..b05fb75 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -96,6 +96,15 @@ type Session struct {
+ 	// Code's at Start, Codex's when its turn's thread starts. It must not
+ 	// block on the run.
+ 	OnSession func(id string)
++	// MCP is Outpost's MCP server for the agent; a zero URL configures
++	// none.
++	MCP MCP
++}
++
++// MCP is where the agent reaches Outpost's MCP server.
++type MCP struct {
++	URL           string
++	HeadersHelper string
+ }
+ 
+ // reportSession calls s.OnSession with id, when both are set.
+diff --git a/internal/agent/claude.go b/internal/agent/claude.go
+index 5708075..0d4ec73 100644
+--- a/internal/agent/claude.go
++++ b/internal/agent/claude.go
+@@ -304,3 +304,6 @@ func (r *claudeRun) Close() {
+ 	_ = r.proc.Kill()
+ 	_ = r.proc.Stdin().Close()
+ }
++
++// ClaudeMCPConfig is the --mcp-config of m.
++func ClaudeMCPConfig(m MCP) string { return "" }
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 5346af8..4c6b325 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -68,6 +68,13 @@ type Options struct {
+ 	// EventKeepalive is how often an idle event stream sends a comment
+ 	// line; zero means events.KeepaliveEvery.
+ 	EventKeepalive time.Duration
++	// SessionURL is the URL sessions reach the server at, from
++	// --session-url; empty means OUTPOST_SESSION_URL, else the bound port
++	// on host.containers.internal.
++	SessionURL string
++	// SessionRenewEvery is how often the running sessions' tokens are
++	// checked; zero means sessions.RenewEvery.
++	SessionRenewEvery time.Duration
+ }
+ 
+ // StartError is a failure met before the server serves. `outpost serve`
+@@ -399,6 +406,12 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
+ // archived long ago.
+ func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }
+ 
++// SessionURL is the URL sessions reach the server at.
++func (s *Server) SessionURL() string { return "" }
++
++// SessionRenewEvery is how often the running sessions' tokens are checked.
++func (s *Server) SessionRenewEvery() time.Duration { return 0 }
++
+ // EventKeepalive is how often an idle event stream sends a comment line.
+ func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }
+ 
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 8fa1e1d..1275a45 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -566,10 +566,12 @@ type Exchange struct {
+ 	Path   string
+ 	// Query is the request's raw query string, without the "?"; "" for
+ 	// none.
+-	Query        string
+-	RequestBody  []byte
+-	Status       int
+-	ResponseBody []byte
++	Query       string
++	RequestBody []byte
++	// Authorization is the request's Authorization header.
++	Authorization string
++	Status        int
++	ResponseBody  []byte
+ }
+ 
+ // Recorder records the exchanges of a server built WithRecorder.
+diff --git a/internal/sessions/helpers_test.go b/internal/sessions/helpers_test.go
+new file mode 100644
+index 0000000..08c0070
+--- /dev/null
++++ b/internal/sessions/helpers_test.go
+@@ -0,0 +1,98 @@
++package sessions_test
++
++import (
++	"context"
++	"database/sql"
++	"net/http"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
++)
++
++// apikitTime is how apikit writes times.
++const apikitTime = "2006-01-02T15:04:05Z"
++
++// homeOf is the agent's home directory of task n, in its volume.
++func homeOf(t testing.TB, s *servertest.Sessions, n int64) string {
++	t.Helper()
++	dir := s.Local.VolumeDir(tasks.ContainerName(n))
++	if dir == "" {
++		t.Fatalf("task %d has no volume", n)
++	}
++	return filepath.Join(dir, "home")
++}
++
++// tokenOf reads task n's token file, failing unless its mode is 0600.
++func tokenOf(t testing.TB, s *servertest.Sessions, n int64) string {
++	t.Helper()
++	path := filepath.Join(homeOf(t, s, n), ".outpost", "token")
++	fi, err := os.Stat(path)
++	if err != nil {
++		t.Fatalf("task %d's token file: %v", n, err)
++	}
++	if fi.Mode().Perm() != 0o600 {
++		t.Fatalf("task %d's token file has mode %v, want 0600", n, fi.Mode().Perm())
++	}
++	b, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(b)
++}
++
++// tokenID is the token's id: ak_pat_<id>_<secret>.
++func tokenID(tok string) string {
++	if len(tok) < len("ak_pat_")+8 {
++		return ""
++	}
++	return tok[len("ak_pat_") : len("ak_pat_")+8]
++}
++
++// status is the status of GET path with the credential.
++func status(t testing.TB, s *servertest.Server, credential, path string) int {
++	t.Helper()
++	return s.Do(t, http.MethodGet, path, credential, nil).Status
++}
++
++// revokedAt reads the pats row's revoked_at of the token.
++func revokedAt(t testing.TB, s *servertest.Server, tok string) sql.NullString {
++	t.Helper()
++	var at sql.NullString
++	if err := s.DB().SqlDB.QueryRow(`SELECT revoked_at FROM pats WHERE token_id = ?`, tokenID(tok)).Scan(&at); err != nil {
++		t.Fatalf("reading the token's pats row: %v", err)
++	}
++	return at
++}
++
++// expireAt sets the expiry of the token in pats and outpost_session_tokens.
++func expireAt(t testing.TB, s *servertest.Server, tok string, at time.Time) {
++	t.Helper()
++	v := at.UTC().Format(apikitTime)
++	for _, q := range []string{
++		`UPDATE pats SET expires_at = ? WHERE token_id = ?`,
++		`UPDATE outpost_session_tokens SET expires_at = ? WHERE token_id = ?`,
++	} {
++		if _, err := s.DB().SqlDB.Exec(q, v, tokenID(tok)); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++// waitFor polls cond every 20 ms until it holds, failing after the
++// timeout.
++func waitFor(t testing.TB, what string, timeout time.Duration, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(timeout)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("after %v: %s", timeout, what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++var ctx = context.Background()
+diff --git a/internal/sessions/limit_test.go b/internal/sessions/limit_test.go
+new file mode 100644
+index 0000000..506fc15
+--- /dev/null
++++ b/internal/sessions/limit_test.go
+@@ -0,0 +1,112 @@
++package sessions_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// rows counts the rows a refused request could have written.
++func rows(t testing.TB, s *servertest.Server) string {
++	t.Helper()
++	var tasks, messages, pats int
++	if err := s.DB().SqlDB.QueryRow(`SELECT (SELECT COUNT(*) FROM outpost_tasks), (SELECT COUNT(*) FROM outpost_messages),
++		(SELECT COUNT(*) FROM pats)`).Scan(&tasks, &messages, &pats); err != nil {
++		t.Fatal(err)
++	}
++	return fmt.Sprintf("%d tasks, %d messages, %d PATs", tasks, messages, pats)
++}
++
++func TestSessionToken_LimitedToItsTask(t *testing.T) {
++	s := servertest.NewSessions(t)
++	one := s.CreateTask(t, s.A.Key, "say 1")
++	two := s.CreateTask(t, s.A.Key, "say 1")
++	s.WaitState(t, one, "idle")
++	s.WaitState(t, two, "idle")
++	if one != 1 || two != 2 {
++		t.Fatalf("tasks %d and %d, want 1 and 2", one, two)
++	}
++	tok := tokenOf(t, s, 1)
++	const limited = "this token is limited to task 1"
++	wsID := s.WorkspaceID(t)
++
++	for _, tc := range []struct {
++		method, path string
++		body         any
++		status       int
++	}{
++		{"GET", "/api/v1/tasks/1", nil, 200},
++		{"GET", "/api/v1/tasks/2", nil, 403},
++		{"POST", "/api/v1/tasks/2/messages", map[string]any{"text": "hi"}, 403},
++		{"POST", "/api/v1/tasks", map[string]any{"workspace": "app", "agent": "claude-code", "model": "sonnet", "prompt": "hi"}, 403},
++		{"GET", "/api/v1/tasks", nil, 403},
++		{"GET", "/api/v1/workspaces", nil, 200},
++		{"GET", "/api/v1/workspaces/" + wsID, nil, 200},
++		{"GET", "/api/v1/workspaces/" + wsID + "/issues", nil, 403},
++		{"GET", "/api/v1/me/accounts", nil, 403},
++		{"POST", "/api/v1/user/tokens", map[string]any{"name": "more", "permissions": []string{"tasks:read"}}, 403},
++		{"GET", "/api/v1/user", nil, 403},
++	} {
++		before := rows(t, s.Server)
++		r := s.Do(t, tc.method, tc.path, tok, tc.body)
++		if r.Status != tc.status || (tc.status == 403 && r.ErrorMessage() != limited) {
++			t.Fatalf("%s %s: status %d %q, want %d (%s)", tc.method, tc.path, r.Status, r.ErrorMessage(), tc.status, r.Body)
++		}
++		if after := rows(t, s.Server); after != before {
++			t.Fatalf("%s %s changed the store: %s, then %s", tc.method, tc.path, before, after)
++		}
++	}
++
++	// The event stream: only its own task's.
++	for _, tc := range []struct {
++		query  string
++		status int
++	}{{"?task=1", 200}, {"", 403}, {"?task=2", 403}} {
++		c := eventsStream(t, s, tok, tc.query)
++		if c != tc.status {
++			t.Fatalf("GET /api/v1/events%s: status %d, want %d", tc.query, c, tc.status)
++		}
++	}
++
++	// A tool call is dispatched through the same limit.
++	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
++		"params": map[string]any{"name": "get_task", "arguments": map[string]any{"number": 2}}})
++	r := s.DoRaw(t, http.MethodPost, "/api/v1/mcp", tok, b)
++	var a struct {
++		Result struct {
++			Content []struct {
++				Text string `json:"text"`
++			} `json:"content"`
++			IsError bool `json:"isError"`
++		} `json:"result"`
++	}
++	r.JSON(t, &a)
++	if r.Status != 200 || !a.Result.IsError || len(a.Result.Content) != 1 || a.Result.Content[0].Text != limited {
++		t.Fatalf("get_task 2 through MCP: status %d: %s", r.Status, r.Body)
++	}
++
++	// The credential decides, not the header's form.
++	if r := s.Do(t, http.MethodGet, "/api/v1/tasks/2", "Bearer "+tok, nil); r.Status != 403 || r.ErrorMessage() != limited {
++		t.Fatalf("Bearer Bearer <tok>: status %d %q, want 403 %q", r.Status, r.ErrorMessage(), limited)
++	}
++}
++
++// eventsStream opens GET /api/v1/events with the query and answers its
++// status, closing it at once.
++func eventsStream(t testing.TB, s *servertest.Sessions, credential, query string) int {
++	t.Helper()
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/api/v1/events"+query, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	req.Header.Set("Authorization", "Bearer "+credential)
++	resp, err := http.DefaultClient.Do(req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	resp.Body.Close()
++	return resp.StatusCode
++}
+diff --git a/internal/sessions/realagent_test.go b/internal/sessions/realagent_test.go
+new file mode 100644
+index 0000000..d269c36
+--- /dev/null
++++ b/internal/sessions/realagent_test.go
+@@ -0,0 +1,64 @@
++package sessions_test
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/sessions"
++)
++
++// TestRealClaude_ReachesMCP runs the installed Claude Code with the MCP
++// configuration Outpost gives sessions, when it and an API key are there.
++func TestRealClaude_ReachesMCP(t *testing.T) {
++	key := os.Getenv("ANTHROPIC_API_KEY")
++	claude, err := exec.LookPath("claude")
++	if key == "" || err != nil {
++		t.Skip("needs ANTHROPIC_API_KEY and claude on PATH")
++	}
++	s := servertest.NewSessions(t, servertest.WithRecorder())
++	tok := s.CreatePAT(t, s.A.Key, "team:read", "tasks:read")
++
++	home := t.TempDir()
++	if err := os.MkdirAll(filepath.Join(home, ".outpost"), 0o700); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(home, ".outpost", "token"), []byte(tok), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	helper := filepath.Join(home, ".outpost", "headers.sh")
++	if err := os.WriteFile(helper, []byte(sessions.HeadersScript), 0o700); err != nil {
++		t.Fatal(err)
++	}
++	config := agent.ClaudeMCPConfig(agent.MCP{URL: s.URL + "/api/v1/mcp", HeadersHelper: helper})
++
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
++	defer cancel()
++	cmd := exec.CommandContext(ctx, claude, "-p", "--mcp-config", config, "--permission-mode", "bypassPermissions",
++		"call the outpost tool list_tasks")
++	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "ANTHROPIC_API_KEY=" + key}
++	var out bytes.Buffer
++	cmd.Stdout, cmd.Stderr = &out, &out
++	if err := cmd.Run(); err != nil {
++		t.Fatalf("claude: %v\n%s", err, out.String())
++	}
++
++	var initialized, called bool
++	for _, e := range s.Recorder.Exchanges() {
++		if e.Path != "/api/v1/mcp" || e.Authorization != "Bearer "+tok {
++			continue
++		}
++		initialized = initialized || strings.Contains(string(e.RequestBody), `"initialize"`)
++		called = called || strings.Contains(string(e.RequestBody), `"tools/call"`)
++	}
++	if !initialized || !called {
++		t.Fatalf("the server received initialize %v and tools/call %v with the token; claude said:\n%s", initialized, called, out.String())
++	}
++}
+diff --git a/internal/sessions/renew_test.go b/internal/sessions/renew_test.go
+new file mode 100644
+index 0000000..9e767e7
+--- /dev/null
++++ b/internal/sessions/renew_test.go
+@@ -0,0 +1,81 @@
++package sessions_test
++
++import (
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/sessions"
++)
++
++// sessionTokens counts task n's rows in outpost_session_tokens.
++func sessionTokens(t testing.TB, s *servertest.Server, n int64) int {
++	t.Helper()
++	var k int
++	if err := s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_session_tokens WHERE task_number = ?`, n).Scan(&k); err != nil {
++		t.Fatal(err)
++	}
++	return k
++}
++
++func TestSessionToken_Renewed(t *testing.T) {
++	if sessions.RenewEvery != 10*time.Minute {
++		t.Fatalf("RenewEvery %v, want 10 minutes", sessions.RenewEvery)
++	}
++	s := servertest.NewSessions(t)
++	if got := s.Server.Server().SessionRenewEvery(); got != sessions.RenewEvery {
++		t.Fatalf("the default renewal interval %v, want %v", got, sessions.RenewEvery)
++	}
++	one := s.CreateTask(t, s.A.Key, "say 1")
++	two := s.CreateTask(t, s.A.Key, "say 1")
++	s.WaitState(t, one, "idle")
++	s.WaitState(t, two, "idle")
++	t1, t2 := tokenOf(t, s, one), tokenOf(t, s, two)
++	now := time.Now()
++	expireAt(t, s.Server, t1, now.Add(2*time.Hour-time.Minute))
++	expireAt(t, s.Server, t2, now.Add(2*time.Hour+time.Minute))
++
++	if err := sessions.Renew(ctx, s.DB(), s.Local, now); err != nil {
++		t.Fatal(err)
++	}
++	renewed := tokenOf(t, s, one)
++	if renewed == t1 {
++		t.Fatal("task 1's token file still holds the old token")
++	}
++	info, err := apikit.ValidateCredential(ctx, s.DB(), renewed)
++	if err != nil || info.UserID != s.A.ID {
++		t.Fatalf("apikit refuses the renewed token: %v", err)
++	}
++	var expires string
++	var task int64
++	if err := s.DB().SqlDB.QueryRow(`SELECT task_number, expires_at FROM outpost_session_tokens WHERE token_id = ?`, tokenID(renewed)).
++		Scan(&task, &expires); err != nil || task != one {
++		t.Fatalf("the renewed token's row: task %d, %v", task, err)
++	}
++	if exp, err := time.Parse(apikitTime, expires); err != nil || exp.Before(now.Add(24*time.Hour-time.Minute)) || exp.After(now.Add(24*time.Hour+time.Minute)) {
++		t.Fatalf("the renewed token expires %q, want about now+24h", expires)
++	}
++	if sessionTokens(t, s.Server, one) != 2 {
++		t.Fatalf("task 1 has %d token rows, want the old and the new", sessionTokens(t, s.Server, one))
++	}
++	if got := status(t, s.Server, t1, "/api/v1/tasks/1"); got != http.StatusOK {
++		t.Fatalf("the old token after the renewal: status %d, want 200", got)
++	}
++	if r := s.Do(t, http.MethodGet, "/api/v1/tasks", t1, nil); r.Status != http.StatusForbidden || r.ErrorMessage() != "this token is limited to task 1" {
++		t.Fatalf("the old token on GET /tasks: status %d %q", r.Status, r.ErrorMessage())
++	}
++	if tokenOf(t, s, two) != t2 || sessionTokens(t, s.Server, two) != 1 {
++		t.Fatal("task 2's token, with more than 2 hours left, was renewed")
++	}
++
++	quick := servertest.NewSessions(t, servertest.WithOptions(func(o *server.Options) { o.SessionRenewEvery = 50 * time.Millisecond }))
++	n := quick.CreateTask(t, quick.A.Key, "say 1")
++	quick.WaitState(t, n, "idle")
++	old := tokenOf(t, quick, n)
++	expireAt(t, quick.Server, old, time.Now().Add(time.Hour))
++	waitFor(t, "the running server renewed the token", time.Second, func() bool { return tokenOf(t, quick, n) != old })
++}
+diff --git a/internal/sessions/tokens.go b/internal/sessions/tokens.go
+new file mode 100644
+index 0000000..af4dbc6
+--- /dev/null
++++ b/internal/sessions/tokens.go
+@@ -0,0 +1,31 @@
++// Package sessions gives each task's session its own token: a personal
++// access token of the task's owner, limited to the task, renewed while the
++// session runs and revoked when it ends.
++package sessions
++
++import (
++	"context"
++	"database/sql"
++	"time"
++
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/engine"
++)
++
++// RenewEvery is how often the running sessions' tokens are checked.
++const RenewEvery = 10 * time.Minute
++
++// HeadersScript prints the Authorization header of the token file.
++const HeadersScript = ""
++
++// Issue issues a session token of task n.
++func Issue(ctx context.Context, db *sql.DB, ownerID string, n int64, now time.Time) (string, error) {
++	return "", nil
++}
++
++// RevokeSession revokes every token of task n's session.
++func RevokeSession(ctx context.Context, db *sql.DB, n int64, now time.Time) error { return nil }
++
++// Renew renews the tokens of the running sessions.
++func Renew(ctx context.Context, db *apikit.DB, eng engine.Engine, now time.Time) error { return nil }
+diff --git a/internal/sessions/tokens_test.go b/internal/sessions/tokens_test.go
+new file mode 100644
+index 0000000..0fc4d38
+--- /dev/null
++++ b/internal/sessions/tokens_test.go
+@@ -0,0 +1,266 @@
++package sessions_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/sessions"
++)
++
++// mcpConfig is the --mcp-config of a claude run.
++type mcpConfig struct {
++	MCPServers map[string]struct {
++		Type          string `json:"type"`
++		URL           string `json:"url"`
++		HeadersHelper string `json:"headersHelper"`
++	} `json:"mcpServers"`
++}
++
++// runsOf reads the fake agent's runs of task n.
++func runsOf(t testing.TB, s *servertest.Sessions, n int64, agent string) []agenttest.RecordedRun {
++	t.Helper()
++	rec, err := agenttest.ReadRecord(homeOf(t, s, n))
++	if err != nil {
++		t.Fatalf("reading task %d's record: %v", n, err)
++	}
++	var out []agenttest.RecordedRun
++	for _, r := range rec.Runs {
++		if r.Agent == agent {
++			out = append(out, r)
++		}
++	}
++	if len(out) == 0 {
++		t.Fatalf("task %d ran no %s", n, agent)
++	}
++	return out
++}
++
++// argAfter is the value after the flag in args, "" without it.
++func argAfter(args []string, flag string) string {
++	if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
++		return args[i+1]
++	}
++	return ""
++}
++
++// runHelper runs the headers helper as an executable with HOME set.
++func runHelper(t testing.TB, path, home string) map[string]string {
++	t.Helper()
++	cmd := exec.Command(path)
++	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
++	out, err := cmd.Output()
++	if err != nil {
++		t.Fatalf("running %s: %v", path, err)
++	}
++	var h map[string]string
++	if err := json.Unmarshal(out, &h); err != nil {
++		t.Fatalf("%s printed %q: %v", path, out, err)
++	}
++	return h
++}
++
++func TestSessionToken_Issued(t *testing.T) {
++	s := servertest.NewSessions(t)
++	before := time.Now()
++	n := s.CreateTask(t, s.A.Key, "say 1")
++	s.WaitState(t, n, "idle")
++	home := homeOf(t, s, n)
++	tok := tokenOf(t, s, n)
++
++	info, err := apikit.ValidateCredential(ctx, s.DB(), tok)
++	if err != nil {
++		t.Fatalf("apikit refuses the session token: %v", err)
++	}
++	perms := slices.Sorted(slices.Values(info.Permissions))
++	if info.CredentialType != "pat" || info.UserID != s.A.ID || !slices.Equal(perms, []string{"tasks:drive", "tasks:read", "team:read"}) {
++		t.Fatalf("the token is %s of %s with %v; want a PAT of A with tasks:drive, tasks:read, team:read", info.CredentialType, info.UserID, perms)
++	}
++	var name, expires string
++	var days int
++	if err := s.DB().SqlDB.QueryRow(`SELECT name, expires_days, expires_at FROM pats WHERE token_id = ?`, tokenID(tok)).
++		Scan(&name, &days, &expires); err != nil {
++		t.Fatal(err)
++	}
++	exp, err := time.Parse(apikitTime, expires)
++	if err != nil {
++		t.Fatalf("expires_at %q: %v", expires, err)
++	}
++	if want := before.Add(24 * time.Hour); name != fmt.Sprintf("session task %d", n) || days != 1 ||
++		exp.Before(want.Add(-time.Minute)) || exp.After(want.Add(time.Minute)) {
++		t.Fatalf("pats row %q, %d days, expires %v; want \"session task %d\", 1 and about %v", name, days, exp, n, want)
++	}
++	var task int64
++	if err := s.DB().SqlDB.QueryRow(`SELECT task_number FROM outpost_session_tokens WHERE token_id = ?`, tokenID(tok)).Scan(&task); err != nil || task != n {
++		t.Fatalf("outpost_session_tokens: task %d (%v), want %d", task, err, n)
++	}
++
++	// The helper: mode 0700, reading the token file each time.
++	helper := filepath.Join(home, ".outpost", "headers.sh")
++	fi, err := os.Stat(helper)
++	if err != nil || fi.Mode().Perm() != 0o700 {
++		t.Fatalf("headers.sh: %v, mode %v; want 0700", err, fi.Mode().Perm())
++	}
++	body, _ := os.ReadFile(helper)
++	if !strings.Contains(string(body), `"$HOME/.outpost/token"`) {
++		t.Fatalf("headers.sh does not read \"$HOME/.outpost/token\":\n%s", body)
++	}
++	if h := runHelper(t, helper, home); h["Authorization"] != "Bearer "+tok {
++		t.Fatalf("headers.sh printed %v", h)
++	}
++
++	// Claude Code: --mcp-config naming the session URL and the helper.
++	run := runsOf(t, s, n, "claude")[0]
++	var cfg mcpConfig
++	if err := json.Unmarshal([]byte(argAfter(run.Args, "--mcp-config")), &cfg); err != nil {
++		t.Fatalf("claude ran without a --mcp-config (%v): %v", err, run.Args)
++	}
++	o, ok := cfg.MCPServers["outpost"]
++	if !ok || o.Type != "http" || o.URL != s.Server.Server().SessionURL()+"/api/v1/mcp" {
++		t.Fatalf("--mcp-config %+v, want outpost of type http at %s/api/v1/mcp", cfg, s.Server.Server().SessionURL())
++	}
++	if h := runHelper(t, o.HeadersHelper, home); h["Authorization"] != "Bearer "+tok {
++		t.Fatalf("the configured headersHelper printed %v", h)
++	}
++
++	// Codex: config.toml and OUTPOST_TOKEN read from the file each turn.
++	s.ConnectAccount(t, s.A.Key, "codex", "api_key", "cx")
++	r := s.Do(t, http.MethodPost, "/api/v1/tasks", s.A.Key, map[string]any{
++		"workspace": "app", "agent": "codex", "model": "gpt-5", "prompt": "say 1"})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating a codex task: status %d: %s", r.Status, r.Body)
++	}
++	var created struct {
++		Number int64 `json:"number"`
++	}
++	r.JSON(t, &created)
++	cx := created.Number
++	s.WaitState(t, cx, "idle")
++	cxTok := tokenOf(t, s, cx)
++	conf, err := os.ReadFile(filepath.Join(homeOf(t, s, cx), ".codex", "config.toml"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, want := range []string{"[mcp_servers.outpost]", fmt.Sprintf("url = %q", s.Server.Server().SessionURL()+"/api/v1/mcp"),
++		`bearer_token_env_var = "OUTPOST_TOKEN"`} {
++		if !strings.Contains(string(conf), want) {
++			t.Fatalf("config.toml lacks %s:\n%s", want, conf)
++		}
++	}
++	if got := runsOf(t, s, cx, "codex")[0].Env["OUTPOST_TOKEN"]; got != cxTok {
++		t.Fatalf("the codex turn's OUTPOST_TOKEN is %q, want the token file's", got)
++	}
++}
++
++func TestSessionToken_ResumedWithTheSameConfig(t *testing.T) {
++	configDir, dataDir := t.TempDir(), t.TempDir()
++	fixed := servertest.WithOptions(func(o *server.Options) { o.SessionURL = "http://outpost.test:1" })
++	s := servertest.NewSessions(t, servertest.WithDirs(configDir, dataDir), fixed)
++	n := s.CreateTask(t, s.A.Key, "say 1")
++	s.WaitState(t, n, "idle")
++	first := argAfter(runsOf(t, s, n, "claude")[0].Args, "--mcp-config")
++	if !strings.Contains(first, "http://outpost.test:1/api/v1/mcp") {
++		t.Fatalf("--mcp-config %q does not name the session URL", first)
++	}
++	s.Shutdown()
++
++	again := &servertest.Sessions{Local: s.Local, Workspace: s.Workspace, A: s.A}
++	again.Server = servertest.New(t, servertest.WithDirs(configDir, dataDir), servertest.WithEngine(s.Local), fixed)
++	again.SendMessage(t, s.A.Key, n, "say 1", "")
++	waitFor(t, "the agent resumed", 20*time.Second, func() bool {
++		runs := runsOf(t, again, n, "claude")
++		return len(runs) >= 2 && argAfter(runs[len(runs)-1].Args, "--resume") != ""
++	})
++	runs := runsOf(t, again, n, "claude")
++	if got := argAfter(runs[len(runs)-1].Args, "--mcp-config"); got != first {
++		t.Fatalf("the resumed run's --mcp-config %q, want %q", got, first)
++	}
++	again.WaitState(t, n, "idle")
++}
++
++func TestSessionToken_RevokedWhenTheSessionEnds(t *testing.T) {
++	s := servertest.NewSessions(t)
++	unauthorized := func(tok string, n int64) {
++		t.Helper()
++		if !revokedAt(t, s.Server, tok).Valid {
++			t.Fatalf("task %d's token is not revoked", n)
++		}
++		if got := status(t, s.Server, tok, fmt.Sprintf("/api/v1/tasks/%d", n)); got != http.StatusUnauthorized {
++			t.Fatalf("task %d's revoked token: status %d, want 401", n, got)
++		}
++	}
++	archive := func(n int64) {
++		t.Helper()
++		if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/archive", n), s.A.Key, nil); r.Status/100 != 2 {
++			t.Fatalf("archiving task %d: status %d: %s", n, r.Status, r.Body)
++		}
++	}
++
++	t.Run("archive", func(t *testing.T) {
++		n := s.CreateTask(t, s.A.Key, "say 1")
++		s.WaitState(t, n, "idle")
++		tok := tokenOf(t, s, n)
++		archive(n)
++		unauthorized(tok, n)
++	})
++
++	t.Run("a failed restart, then retry", func(t *testing.T) {
++		n := s.CreateTask(t, s.A.Key, "say 1")
++		s.WaitState(t, n, "idle")
++		tok := tokenOf(t, s, n)
++		var container string
++		if err := s.DB().SqlDB.QueryRow(`SELECT container_id FROM outpost_tasks WHERE number = ?`, n).Scan(&container); err != nil {
++			t.Fatal(err)
++		}
++		s.Local.FailStart("no room for the container")
++		if err := s.Local.Remove(ctx, container); err != nil {
++			t.Fatal(err)
++		}
++		s.SendMessage(t, s.A.Key, n, "say 1", "")
++		s.WaitState(t, n, "failed")
++		unauthorized(tok, n)
++
++		s.Local.FailStart("")
++		if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/retry", n), s.A.Key, nil); r.Status/100 != 2 {
++			t.Fatalf("retrying task %d: status %d: %s", n, r.Status, r.Body)
++		}
++		s.WaitState(t, n, "idle")
++		fresh := tokenOf(t, s, n)
++		if fresh == tok {
++			t.Fatal("the retried session has the failed session's token")
++		}
++		if got := status(t, s.Server, fresh, fmt.Sprintf("/api/v1/tasks/%d", n)); got != http.StatusOK {
++			t.Fatalf("the retried session's token: status %d, want 200", got)
++		}
++		unauthorized(tok, n)
++	})
++
++	t.Run("renewed, then archived", func(t *testing.T) {
++		n := s.CreateTask(t, s.A.Key, "say 1")
++		s.WaitState(t, n, "idle")
++		t1 := tokenOf(t, s, n)
++		expireAt(t, s.Server, t1, time.Now().Add(time.Hour))
++		if err := sessions.Renew(ctx, s.DB(), s.Local, time.Now()); err != nil {
++			t.Fatal(err)
++		}
++		t2 := tokenOf(t, s, n)
++		if t2 == t1 {
++			t.Fatal("no new token after the renewal")
++		}
++		archive(n)
++		unauthorized(t1, n)
++		unauthorized(t2, n)
++	})
++}
+diff --git a/internal/sessions/url.go b/internal/sessions/url.go
+new file mode 100644
+index 0000000..93fcea2
+--- /dev/null
++++ b/internal/sessions/url.go
+@@ -0,0 +1,4 @@
++package sessions
++
++// URL is the session URL.
++func URL(flag string, getenv func(string) string, port int) string { return "" }
+diff --git a/internal/sessions/url_test.go b/internal/sessions/url_test.go
+new file mode 100644
+index 0000000..e3bd0a2
+--- /dev/null
++++ b/internal/sessions/url_test.go
+@@ -0,0 +1,42 @@
++package sessions_test
++
++import (
++	"net/url"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/sessions"
++)
++
++func TestSessionURL(t *testing.T) {
++	env := func(v string) func(string) string {
++		return func(k string) string {
++			if k == "OUTPOST_SESSION_URL" {
++				return v
++			}
++			return ""
++		}
++	}
++	for _, tc := range []struct {
++		flag, env string
++		port      int
++		want      string
++	}{
++		{"http://a:1", "http://b:2", 8443, "http://a:1"},
++		{"", "http://b:2", 8443, "http://b:2"},
++		{"", "", 8443, "http://host.containers.internal:8443"},
++	} {
++		if got := sessions.URL(tc.flag, env(tc.env), tc.port); got != tc.want {
++			t.Fatalf("URL(%q, env %q, %d) = %q, want %q", tc.flag, tc.env, tc.port, got, tc.want)
++		}
++	}
++
++	s := servertest.New(t)
++	u, err := url.Parse(s.URL)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got, want := s.Server().SessionURL(), "http://host.containers.internal:"+u.Port(); got != want {
++		t.Fatalf("a server on port 0 gives sessions %q, want %q", got, want)
++	}
++}

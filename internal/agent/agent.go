@@ -96,6 +96,15 @@ type Session struct {
 	// Code's at Start, Codex's when its turn's thread starts. It must not
 	// block on the run.
 	OnSession func(id string)
+	// MCP is Outpost's MCP server for the agent; a zero URL configures
+	// none.
+	MCP MCP
+}
+
+// MCP is where the agent reaches Outpost's MCP server.
+type MCP struct {
+	URL           string
+	HeadersHelper string
 }
 
 // reportSession calls s.OnSession with id, when both are set.

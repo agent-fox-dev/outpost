@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -788,5 +789,48 @@ func TestServe_TaskLimitsFromFlagsOrEnvironment(t *testing.T) {
 	bad := func(string) string { return "many" }
 	if _, err := taskLimits(newServeCmd(), 0, 0, 0, bad); err == nil {
 		t.Fatal("a value that is not a number was taken")
+	}
+}
+
+// mcpRecorder is a listener that records the MCP requests sessions send,
+// each answered with an empty JSON-RPC result.
+type mcpRecorder struct {
+	mu    sync.Mutex
+	calls []string // "<method> <path> <Authorization>"
+}
+
+func (m *mcpRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	m.calls = append(m.calls, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+	m.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+}
+
+func (m *mcpRecorder) list() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.calls...)
+}
+
+func TestServe_SessionURL(t *testing.T) {
+	for _, viaFlag := range []bool{true, false} {
+		rec := &mcpRecorder{}
+		l := httptest.NewServer(rec)
+		t.Cleanup(l.Close)
+		var args, env []string
+		if viaFlag {
+			args = []string{"--session-url", l.URL}
+		} else {
+			env = []string{"OUTPOST_SESSION_URL=" + l.URL}
+		}
+		j, _ := taskServingWith(t, args, env...)
+		cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web",
+			"--agent", "claude-code", "--model", "sonnet", "--prompt", `mcp get_task {"number":1}`)
+		waitTask(t, j, j.memberKey, 1, "idle")
+		calls := rec.list()
+		if len(calls) != 1 || !strings.HasPrefix(calls[0], "POST /api/v1/mcp Bearer ak_pat_") {
+			t.Fatalf("session URL from the flag %v: the listener received %q, want one POST /api/v1/mcp with a Bearer token", viaFlag, calls)
+		}
 	}
 }

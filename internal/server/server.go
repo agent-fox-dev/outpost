@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +20,11 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
@@ -60,6 +65,19 @@ type Options struct {
 	// SweepEvery is how often the running server deletes the volumes of
 	// tasks archived long ago; zero means tasks.SweepEvery.
 	SweepEvery time.Duration
+	// EventsPruneEvery is how often the running server deletes events
+	// older than 7 days; zero means events.PruneEvery.
+	EventsPruneEvery time.Duration
+	// EventKeepalive is how often an idle event stream sends a comment
+	// line; zero means events.KeepaliveEvery.
+	EventKeepalive time.Duration
+	// SessionURL is the URL sessions reach the server at, from
+	// --session-url; empty means OUTPOST_SESSION_URL, else the bound port
+	// on host.containers.internal.
+	SessionURL string
+	// SessionRenewEvery is how often the running sessions' tokens are
+	// checked; zero means sessions.RenewEvery.
+	SessionRenewEvery time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -86,6 +104,14 @@ type Server struct {
 	sweepEvery  time.Duration
 	stopSweeper func()
 	runner      *tasks.Runner
+
+	eventsPruneEvery time.Duration
+	stopEvents       func()
+	stream           *events.Handler
+
+	sessionURL  func() string
+	renewEvery  time.Duration
+	stopRenewer func()
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -158,6 +184,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if err := audit.Prune(ctx, db.SqlDB, time.Now()); err != nil {
 		return nil, fmt.Errorf("pruning the audit log: %w", err)
 	}
+	// Events older than 7 days go at every start, then every
+	// eventsPruneEvery while the server runs.
+	if err := events.Prune(ctx, db, time.Now()); err != nil {
+		return nil, fmt.Errorf("pruning the events: %w", err)
+	}
 	teamID, err := team.EnsureTeam(ctx, db, opts.TeamName)
 	if err != nil {
 		return nil, err
@@ -174,6 +205,9 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	// security headers, logging, recovery), once Echo has chosen the route.
 	e.Use(signIn(MountPoint+"/auth/callback", providers, cfg.Server.MaxBodyBytes()))
 	e.Use(adminTokenOnly(db))
+	// A session token reaches only its task's routes, apikit's own
+	// included.
+	e.Use(sessions.Limit(db))
 	e.Use(redactInviteToken(MountPoint + "/invites/:token/accept"))
 
 	// Routes added to the API group before MountHandlers need no credential.
@@ -214,7 +248,20 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
 	ws.Register(api.APIGroup())
 
-	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts)
+	// The event stream sits behind membership and the scope team:read.
+	keepalive := opts.EventKeepalive
+	if keepalive <= 0 {
+		keepalive = events.KeepaliveEvery
+	}
+	stream := &events.Handler{DB: db, TeamID: teamID, Keepalive: keepalive}
+	stream.Register(api.APIGroup())
+
+	// MCP sits behind apikit's credential check only: the REST request a
+	// tool runs through the router applies every other check.
+	(&mcp.Handler{Router: api.Echo()}).Register(api.APIGroup())
+
+	sessionURL := sessionURLOf(api, opts.SessionURL)
+	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts, sessionURL)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -224,9 +271,21 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
 	stopSweeper := tasks.StartSweeper(context.Background(), db.SqlDB, eng, taskOpts.SweepEvery, time.Now)
+	eventsPruneEvery := opts.EventsPruneEvery
+	if eventsPruneEvery <= 0 {
+		eventsPruneEvery = events.PruneEvery
+	}
+	stopEvents := events.StartPruner(context.Background(), db, eventsPruneEvery, time.Now)
+	renewEvery := opts.SessionRenewEvery
+	if renewEvery <= 0 {
+		renewEvery = sessions.RenewEvery
+	}
+	stopRenewer := sessions.StartRenewer(context.Background(), db, eng, renewEvery, time.Now)
 	return &Server{
 		api: api, db: db, teamID: teamID, vault: v, engine: eng,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
+		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
+		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
 		runner: runner,
 	}, nil
 }
@@ -239,9 +298,10 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 // queued ones are admitted while the awake limit allows. A volume the
 // engine cannot delete, or a task that cannot be taken up, is logged; the
 // start goes on.
-func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options) (*tasks.Runner, tasks.Options) {
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options) {
 	taskOpts := tasks.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
+	runner.SetSessionURL(sessionURL)
 	taskHandlers := &tasks.Handlers{DB: db, Vault: v, OpenHub: hub.Open, Runner: runner, TeamID: teamID}
 	taskHandlers.Register(api.APIGroup())
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
@@ -309,6 +369,8 @@ func (s *Server) Start() error {
 	// the sweeper and the task runner stop before the database closes.
 	defer s.stopPruner()
 	defer s.stopSweeper()
+	defer s.stopEvents()
+	defer s.stopRenewer()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
@@ -324,11 +386,16 @@ func (s *Server) Start() error {
 func (s *Server) Addr() string { return s.api.Addr() }
 
 // Shutdown stops the task runner, which writes nothing after, then the
-// volume sweeper and the audit pruner, then the server.
+// volume sweeper and the pruners, ends the open event streams, then stops
+// the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	runnerErr := s.runner.Shutdown(ctx)
 	s.stopSweeper()
 	s.stopPruner()
+	s.stopEvents()
+	s.stopRenewer()
+	// Open streams would hold the drain until its timeout.
+	s.stream.Close()
 	return errors.Join(runnerErr, s.api.Shutdown(ctx))
 }
 
@@ -358,3 +425,39 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
 // SweepEvery is how often the running server deletes the volumes of tasks
 // archived long ago.
 func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }
+
+// SessionURL is the URL sessions reach the server at.
+func (s *Server) SessionURL() string { return s.sessionURL() }
+
+// SessionRenewEvery is how often the running sessions' tokens are checked.
+func (s *Server) SessionRenewEvery() time.Duration { return s.renewEvery }
+
+// boundWait bounds how long a session's start waits for the listener to
+// bind, when its URL needs the bound port.
+const boundWait = 10 * time.Second
+
+// sessionURLOf answers the session URL: the flag, else
+// OUTPOST_SESSION_URL, else host.containers.internal on the port the
+// listener bound, waited for while it has not bound yet.
+func sessionURLOf(api *apikit.Server, flag string) func() string {
+	return func() string {
+		if flag != "" || os.Getenv("OUTPOST_SESSION_URL") != "" {
+			return sessions.URL(flag, os.Getenv, 0)
+		}
+		deadline := time.Now().Add(boundWait)
+		addr := api.Addr()
+		for addr == "" && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			addr = api.Addr()
+		}
+		_, p, _ := net.SplitHostPort(addr)
+		port, _ := strconv.Atoi(p)
+		return sessions.URL("", os.Getenv, port)
+	}
+}
+
+// EventKeepalive is how often an idle event stream sends a comment line.
+func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }
+
+// EventsPruneEvery is how often the running server deletes old events.
+func (s *Server) EventsPruneEvery() time.Duration { return s.eventsPruneEvery }

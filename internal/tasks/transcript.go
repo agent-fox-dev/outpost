@@ -14,6 +14,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/events"
 )
 
 // MaxToolOutput is how many bytes of a tool result's output the transcript
@@ -61,26 +62,32 @@ func AppendEvent(ctx context.Context, db *sql.DB, taskID, kind, author string, d
 	if err != nil {
 		return 0, err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	var seq int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(seq), 0) + 1 FROM outpost_transcript WHERE task_id = ?`, taskID).Scan(&seq); err != nil {
-		return 0, err
-	}
-	var by any
-	if author != "" {
-		by = author
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO outpost_transcript (task_id, seq, at, kind, author, data) VALUES (?, ?, ?, ?, ?, ?)`,
-		taskID, seq, time.Now().UTC().Format(audit.TimeLayout), kind, by, string(raw)); err != nil {
-		return 0, fmt.Errorf("appending to the transcript: %w", err)
-	}
-	return seq, tx.Commit()
+	err = events.WithTx(ctx, db, func(tx *sql.Tx) error {
+		var n int64
+		var owner string
+		if err := tx.QueryRowContext(ctx, `SELECT number, owner_id FROM outpost_tasks WHERE id = ?`, taskID).Scan(&n, &owner); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(seq), 0) + 1 FROM outpost_transcript WHERE task_id = ?`, taskID).Scan(&seq); err != nil {
+			return err
+		}
+		var by any
+		if author != "" {
+			by = author
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO outpost_transcript (task_id, seq, at, kind, author, data) VALUES (?, ?, ?, ?, ?, ?)`,
+			taskID, seq, time.Now().UTC().Format(audit.TimeLayout), kind, by, string(raw)); err != nil {
+			return fmt.Errorf("appending to the transcript: %w", err)
+		}
+		_, err := events.Publish(ctx, tx, events.Task(events.TaskTranscript, n, owner, map[string]any{
+			"seq": seq, "kind": kind, "author": by, "data": json.RawMessage(raw),
+		}))
+		return err
+	})
+	return seq, err
 }
 
 // eventData is what the transcript stores of a driver's event: its data,

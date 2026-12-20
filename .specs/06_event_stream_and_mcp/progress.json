@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "event_stream_and_mcp",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T14:06:36Z",
   "activation": {
     "profile": "full",
     "intent_hash": "a06458f8a512987c938fff488540e8b7613c64b636938699287d87f1699d43a7",
@@ -15,27 +15,1198 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "changed_after_red": "after the failing run the tests' rapid checks were lowered once in TestMain instead of per test; they were made parallel and then serial again, because their parallel load stretched internal/workspaces' TestRegister_HealthTimeout past its 1.5 s bound in the full suite; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestPublish_OneEventPerChange",
+              "failed": {
+                "at": "2026-12-20T13:28:26Z",
+                "tree": "54ffb161423392f94fe73e3f95ed836818634865",
+                "commit": "b61559e7d0ef04153c8d479aff185721ef0162d2",
+                "patch": "b009ffd53018eef45904a361ec941defdbe2f924d5100a3b3df13e3df56dc6f2"
+              },
+              "passed": {
+                "at": "2026-12-20T13:34:02Z",
+                "tree": "3eccdc127b56e772d53e427f8a74c4d682dac9a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/publish_test.go",
+              "red": "7b28eeafe34edcdb6617bbd228b4d1f1a96e8d2cca6ae4522d3dd57c10bd1ebe",
+              "green": "878a8776901bc25d2a86818932f52f168db9cf223fde8bc389ffe765022b8026"
+            },
+            {
+              "path": "internal/events/helpers_test.go",
+              "red": "427b77957a363620c6028dccbf0e4b7f6e442a86fbd70354d4ff0bcd87c35f24",
+              "green": "0b108a8a77bad3c731d47c0ec55ed2c984b3021d92273f860b1c2b0d538b7e69"
+            },
+            {
+              "path": "internal/servertest/sessions.go",
+              "red": "f496011eeb380ae3cc81f1dfc6b8b797b4c768838f16e82f312f9c29678bbf7a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "changed_after_red": "after the failing run the tests' rapid checks were lowered once in TestMain instead of per test; they were made parallel and then serial again, because their parallel load stretched internal/workspaces' TestRegister_HealthTimeout past its 1.5 s bound in the full suite; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestPublish_OrderUnderConcurrency",
+              "failed": {
+                "at": "2026-12-20T13:28:26Z",
+                "tree": "54ffb161423392f94fe73e3f95ed836818634865",
+                "commit": "b61559e7d0ef04153c8d479aff185721ef0162d2",
+                "patch": "b009ffd53018eef45904a361ec941defdbe2f924d5100a3b3df13e3df56dc6f2"
+              },
+              "passed": {
+                "at": "2026-12-20T13:34:02Z",
+                "tree": "3eccdc127b56e772d53e427f8a74c4d682dac9a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/publish_test.go",
+              "red": "7b28eeafe34edcdb6617bbd228b4d1f1a96e8d2cca6ae4522d3dd57c10bd1ebe",
+              "green": "878a8776901bc25d2a86818932f52f168db9cf223fde8bc389ffe765022b8026"
+            },
+            {
+              "path": "internal/events/helpers_test.go",
+              "red": "427b77957a363620c6028dccbf0e4b7f6e442a86fbd70354d4ff0bcd87c35f24",
+              "green": "0b108a8a77bad3c731d47c0ec55ed2c984b3021d92273f860b1c2b0d538b7e69"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "changed_after_red": "after the failing run the tests' rapid checks were lowered once in TestMain instead of per test; they were made parallel and then serial again, because their parallel load stretched internal/workspaces' TestRegister_HealthTimeout past its 1.5 s bound in the full suite; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestVisibility_OwnerAndTeam",
+              "failed": {
+                "at": "2026-12-20T13:28:26Z",
+                "tree": "54ffb161423392f94fe73e3f95ed836818634865",
+                "commit": "b61559e7d0ef04153c8d479aff185721ef0162d2",
+                "patch": "b009ffd53018eef45904a361ec941defdbe2f924d5100a3b3df13e3df56dc6f2"
+              },
+              "passed": {
+                "at": "2026-12-20T13:34:02Z",
+                "tree": "3eccdc127b56e772d53e427f8a74c4d682dac9a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/visibility_test.go",
+              "red": "067c64270c1cd9f10836283006ceaf27b626aade23c274bc50099f649b8e7455",
+              "green": "e0509572d889d3be2e8c7a01de4ab734b62a595fbec6302192a79ec02fd0324e"
+            },
+            {
+              "path": "internal/events/helpers_test.go",
+              "red": "427b77957a363620c6028dccbf0e4b7f6e442a86fbd70354d4ff0bcd87c35f24",
+              "green": "0b108a8a77bad3c731d47c0ec55ed2c984b3021d92273f860b1c2b0d538b7e69"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "changed_after_red": "after the failing run the tests' rapid checks were lowered once in TestMain instead of per test; they were made parallel and then serial again, because their parallel load stretched internal/workspaces' TestRegister_HealthTimeout past its 1.5 s bound in the full suite; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestPrune_KeepsSevenDays",
+              "failed": {
+                "at": "2026-12-20T13:28:26Z",
+                "tree": "54ffb161423392f94fe73e3f95ed836818634865",
+                "commit": "b61559e7d0ef04153c8d479aff185721ef0162d2",
+                "patch": "b009ffd53018eef45904a361ec941defdbe2f924d5100a3b3df13e3df56dc6f2"
+              },
+              "passed": {
+                "at": "2026-12-20T13:34:02Z",
+                "tree": "3eccdc127b56e772d53e427f8a74c4d682dac9a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/prune_test.go",
+              "red": "dc15626d7ad193afc598625614a5bdc071e7c8d5ccf2c27828a8dccdd3a90bab"
+            },
+            {
+              "path": "internal/events/helpers_test.go",
+              "red": "427b77957a363620c6028dccbf0e4b7f6e442a86fbd70354d4ff0bcd87c35f24",
+              "green": "0b108a8a77bad3c731d47c0ec55ed2c984b3021d92273f860b1c2b0d538b7e69"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/events/events.go",
+          "sha256": "bda87aebc6b26666201c91af75ccf77358a6f5f040319db3ec7f79d10b4fdfcc"
+        },
+        {
+          "path": "internal/events/prune.go",
+          "sha256": "c405b31c2ae51ef1901ce025baaf60502978d539a234973542ed62b55581638f"
+        },
+        {
+          "path": "internal/events/prune_test.go",
+          "sha256": "dc15626d7ad193afc598625614a5bdc071e7c8d5ccf2c27828a8dccdd3a90bab"
+        },
+        {
+          "path": "internal/events/publish_test.go",
+          "sha256": "7b28eeafe34edcdb6617bbd228b4d1f1a96e8d2cca6ae4522d3dd57c10bd1ebe"
+        },
+        {
+          "path": "internal/events/visibility.go",
+          "sha256": "a35bfe6d377bdcc2e977e449a5e8b6e61ac86de8242b3b0928d832502c8f1bfa"
+        },
+        {
+          "path": "internal/events/visibility_test.go",
+          "sha256": "067c64270c1cd9f10836283006ceaf27b626aade23c274bc50099f649b8e7455"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "95ab579fdfe387c57e2c70e5202e5355ba2e31e9d90bc9c806150f85a11c9220"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "996e09e2c79585d5be20850971807d56bcc9b718e0e475aeecdeadcf2697a5a9"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "56b138adb85471c921ed069fb01193da43704350dc48c7d7af71c18d6dc5d68a"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "607f01813b807c1495c3dd3017e69d5e78a65de667646f109618548b681fb13e"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "sha256": "d41e3f8128de501bb8226d0500bf84e20caec8b2ed381d829226a0da483ae453"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "53c4b75f16bbe692ce1847edf7cea64d0e035ce683d53b629c2b9818b4712403"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "7500c28bd2a85d60f3c555f0007ef92cea2bc8d093fcc190900752dc53450381"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "c71ac97077386a40c019d9c10846b9fc7c6b7d6ee0f36b9732745dc417c9557d"
+        },
+        {
+          "path": "internal/tasks/transcript.go",
+          "sha256": "1a90f0401b8dcbde881927f45957cf3387a510172819f1243f085ac4fce0ab0b"
+        },
+        {
+          "path": "internal/workspaces/state.go",
+          "sha256": "debc710d9e5657863cf1af7323b47f3e4598ebe372a979de2475c5ce5011bd65"
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_ReplaysThenFollows",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_RejectsBadIds",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_Keepalive",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_DropsASlowClient",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_ScopesAndFilter",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "changed_after_red": "after the failing run the expected message of the request without a credential was corrected to apikit's 401 \"missing authorization header\" (the criterion names no message); no other assertion changed",
+          "tests": [
+            {
+              "test": "./internal/events:TestStream_TenViewers",
+              "failed": {
+                "at": "2026-12-20T13:40:18Z",
+                "tree": "b1732b3b348d934528974cb9a018799afc9015df",
+                "commit": "eac4e8bd3d0a9cf955c59f9da576f8b916dfc7cf",
+                "patch": "796edca54726b9f6ba5a3bb023acf8dea57396cb822f12aa200c5b5d193ea7b6"
+              },
+              "passed": {
+                "at": "2026-12-20T13:44:13Z",
+                "tree": "5dcfef6e1572ddf013f899992124d269c10aa4a7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/events/stream_test.go",
+              "red": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18",
+              "green": "1562a2f707867615b9eb42ed9aaf56e2516e81911027d4aa09b500f1b01a7b97"
+            },
+            {
+              "path": "internal/events/eventstest/client.go",
+              "red": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "8840e68cc6ab1185a181326f01aa5e96f67ddafea2a16e2ddebfa5eb3d6713ca"
+        },
+        {
+          "path": "internal/events/eventstest/client.go",
+          "sha256": "92cca560dcd686da1d8fa55c1f8e2d5fca8a71c4d8cfdf5abbe5a5d7ffc86649"
+        },
+        {
+          "path": "internal/events/stream.go",
+          "sha256": "69a0235483e135fab378481fbc4edc5dabd513a0e2133e1f27008f3d6655cdfd"
+        },
+        {
+          "path": "internal/events/stream_test.go",
+          "sha256": "5deea069b2f0746ef018c33585ad9b10a511e7cf8146fd46444d08bed202da18"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "36c48be121b3ec9136fae1fdc1262cc3aa9336db4b3bdf406f65ae48a99d33f7"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "996e09e2c79585d5be20850971807d56bcc9b718e0e475aeecdeadcf2697a5a9"
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestMCP_Handshake",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestMCP_ToolsCall",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestMCP_Errors",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestTools_MatchTheirRoutes",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestTools_SameAuthorizationAsREST",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "after the failing run tools_test.go normalizes the git repository's port, which differs between the twin servers, and draws at least one scope for a PAT, which apikit requires; an unused helper was removed; mcp_test.go dropped its lowering of rapid's checks, so the property runs rapid's default 100; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestRegister_RefusesDecisionRoutes",
+              "failed": {
+                "at": "2026-12-20T13:47:39Z",
+                "tree": "cbb5c373e075d392d596c736887e537c22cf5913",
+                "commit": "ae476d431aed01b8a92b382ca1c1f8bed706ebb1",
+                "patch": "2450de53a95d428258fd589f51c48c54d399bbca6ed32abff5a23202701c11ab"
+              },
+              "passed": {
+                "at": "2026-12-20T13:50:32Z",
+                "tree": "f996071267488e43146570184c80a3cadcfcebbe"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db",
+              "green": "d4294c67a53194a5b789c6a4d1b505f925c1d9262ddd03a0026ab4f89374f272"
+            },
+            {
+              "path": "internal/mcp/tools_test.go",
+              "red": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7",
+              "green": "8d6656e99c8661877a13056fba18c36d5600db04da551b2fc73e39756d01f8ba"
+            },
+            {
+              "path": "internal/mcp/register_test.go",
+              "red": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "fea583f5226dbda2d754ca639ff88f116605541440f9f2eb2b36a31b980a983f"
+        },
+        {
+          "path": "internal/mcp/mcp.go",
+          "sha256": "f18084094a993c821c9b6eaf6737acf659d4d2cc3c3555b41d7b53fc58574519"
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "e7e028bcbe3da941bc42f5f3701ce00f8d3bd87932130eeb49ea5e9191aa61db"
+        },
+        {
+          "path": "internal/mcp/register_test.go",
+          "sha256": "187367e833db79d24d97a1aca5cb983a97f5047baddc0446a4a631dc48115566"
+        },
+        {
+          "path": "internal/mcp/registry.go",
+          "sha256": "c692ae5011c7d0e7a641e20de345a28b1fb205cbe14ebd7608a19165aed9f98e"
+        },
+        {
+          "path": "internal/mcp/tools.go",
+          "absent": true
+        },
+        {
+          "path": "internal/mcp/tools_test.go",
+          "sha256": "2a18356973527f932481ed88e73b1d119b97c47dfe043faaab9d78f004a392d7"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "31c97a5f4b7d95317eaacfc58b28e8975b0ed35b8dea3d8c8ce4e00371dfc8c5"
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_Issued",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            },
+            {
+              "test": "./internal/sessions:TestSessionToken_ResumedWithTheSameConfig",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_LimitedToItsTask",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_RevokedWhenTheSessionEnds",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionToken_Renewed",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "changed_after_red": "after the failing run the resume test's session URL became http://sessions.test:1, because the local test engine rewrites \"/outpost\" in every argument to the volume's directory and so corrupted http://outpost.test:1; and an accessor call was corrected to compile; no assertion was weakened",
+          "tests": [
+            {
+              "test": "./internal/sessions:TestSessionURL",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestServe_SessionURL",
+              "failed": {
+                "at": "2026-12-20T13:56:29Z",
+                "tree": "28ee794064d33fd219243b506365bc2e1fa8883c",
+                "commit": "b777a8e912c58786104baffd5dfa377466905a62",
+                "patch": "ea13edef59963113c092dcb4b99964f5a4c02ed6ae9da8a1f125c489016abf57"
+              },
+              "passed": {
+                "at": "2026-12-20T14:00:22Z",
+                "tree": "a64bf0417e49876c383f070fdafca5598988a6a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/sessions/tokens_test.go",
+              "red": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76",
+              "green": "f7a42764e39e6ef76ca0fb408c7bc14e7e74e824c54089100a9ef48eb53a6876"
+            },
+            {
+              "path": "internal/sessions/limit_test.go",
+              "red": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+            },
+            {
+              "path": "internal/sessions/renew_test.go",
+              "red": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+            },
+            {
+              "path": "internal/sessions/url_test.go",
+              "red": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+            },
+            {
+              "path": "internal/sessions/helpers_test.go",
+              "red": "a9c3e4286e8df9e115f15db8b6fb408e986c2e38138832bb630588c41841396f"
+            },
+            {
+              "path": "internal/sessions/realagent_test.go",
+              "red": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+            },
+            {
+              "path": "cmd/outpost/serve_test.go",
+              "red": "5cef8d9c681d45f9174bdbb036cf7d4552bc3c1f5d8a85df25998d0a191bd002"
+            },
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "9fbc6bd14c2cbf5db73ce9d8d4e46fc4233fdf6bf33919e7b74387644fa7d9ce"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "4999f5e8c8d987814179600157d1c11135dd0da13213194074dd996f885689d3"
+        },
+        {
+          "path": "cmd/outpost/serve_test.go",
+          "sha256": "5cef8d9c681d45f9174bdbb036cf7d4552bc3c1f5d8a85df25998d0a191bd002"
+        },
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "f69f1764497a8665d58a46788e70507b939c3174d75a59a6200cac158dee6272"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "57f02b141388de7c5b0df7dfba0219886b026409fd1c048cf02cdfe8240bd21c"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "a2f458a904526a91f39f7f9ea9574d30f3cfa0a08e6708ee70e85ee8dc974e5e"
+        },
+        {
+          "path": "internal/agent/codex.go",
+          "sha256": "d187a2e3fa0caf2155d29760e61048ed67af520f457cb643be141a89e8c241a9"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "ccc92a0709a352961a4fec917eb25570b7f5d635b21a84ff62a0a69e16fdca10"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "1f07b5dcc52b1d4d82d3017a66577ae50980eeab712ae146e958c318fa187a34"
+        },
+        {
+          "path": "internal/sessions/limit.go",
+          "absent": true
+        },
+        {
+          "path": "internal/sessions/limit_test.go",
+          "sha256": "5d2cf45dc962d3f2b68e0f2f2162cd00b57a4b720876b6018d7d800d64237af9"
+        },
+        {
+          "path": "internal/sessions/realagent_test.go",
+          "sha256": "857c2a0f2887f5c8a1e0fbfb486690f64e9e67d96a6be21e05bc7e8fe79dc135"
+        },
+        {
+          "path": "internal/sessions/renew.go",
+          "absent": true
+        },
+        {
+          "path": "internal/sessions/renew_test.go",
+          "sha256": "af0cd6dd8243e8bda56f197eb5328b7e9e6da0731a6660f29481aa005d4b4c61"
+        },
+        {
+          "path": "internal/sessions/tokens.go",
+          "sha256": "2a2e04bd79cc105381352ee60494e0dd6d018323ae21569649ae7e5a6b99e6c3"
+        },
+        {
+          "path": "internal/sessions/tokens_test.go",
+          "sha256": "f592cee3e159ac71f8dcf13df63a135b009ee76bdac36ea4c301590e46c49c76"
+        },
+        {
+          "path": "internal/sessions/url.go",
+          "sha256": "a75f29d97b0f7682d4df4ea429c6a1db177ceb69d5a849010c76fc57101117af"
+        },
+        {
+          "path": "internal/sessions/url_test.go",
+          "sha256": "6fa4e853fa9c9caf65add1494ac715984b3f13384977fb997c1a9ad47f991f0e"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "357c9cc04168a5bc2b7f6a0f868e91523b893930a344b88ed983594b1a575c7a"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "4361abb1907c1e18d5d2151635c908b23f079c9030837e988881f0ebeda08ecd"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "sha256": "791cbf39729f1d97f0c9085c87f61c32e15834b2e0748b871dd5dc3747a05c50"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "76e33b91407a75486a6a7fe18dda32ff97753f3eac8121c72648c98cce3d15e3"
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestEventsCommand_Prints",
+              "failed": {
+                "at": "2026-12-20T14:02:30Z",
+                "tree": "23d4d4c21488ca20b22960f0f573d5fb4a5a02d6",
+                "commit": "78d8365a7d50743f3cefcfa03fa8a014441b45ca",
+                "patch": "c1f33cbf6c28b65764655345512ed563013e3488eefc68d030cccd3bc1506156"
+              },
+              "passed": {
+                "at": "2026-12-20T14:04:00Z",
+                "tree": "9791932abc895a534269659f079970c8de143ba1"
+              }
+            },
+            {
+              "test": "./cmd/outpost:TestE2E_EventsCommandInterrupted",
+              "failed": {
+                "at": "2026-12-20T14:02:30Z",
+                "tree": "23d4d4c21488ca20b22960f0f573d5fb4a5a02d6",
+                "commit": "78d8365a7d50743f3cefcfa03fa8a014441b45ca",
+                "patch": "c1f33cbf6c28b65764655345512ed563013e3488eefc68d030cccd3bc1506156"
+              },
+              "passed": {
+                "at": "2026-12-20T14:04:00Z",
+                "tree": "9791932abc895a534269659f079970c8de143ba1"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/events_test.go",
+              "red": "aedfc9dccd84c875f673ee42912f881893962784940825f1c2ec8c3d943c2759"
+            },
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "079977c38c80df9f97fd6d8433a2cee6a566e85244f8c61fd55038c0075d5739"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestEventsCommand_Errors",
+              "failed": {
+                "at": "2026-12-20T14:02:30Z",
+                "tree": "23d4d4c21488ca20b22960f0f573d5fb4a5a02d6",
+                "commit": "78d8365a7d50743f3cefcfa03fa8a014441b45ca",
+                "patch": "c1f33cbf6c28b65764655345512ed563013e3488eefc68d030cccd3bc1506156"
+              },
+              "passed": {
+                "at": "2026-12-20T14:04:00Z",
+                "tree": "9791932abc895a534269659f079970c8de143ba1"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/events_test.go",
+              "red": "aedfc9dccd84c875f673ee42912f881893962784940825f1c2ec8c3d943c2759"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "079977c38c80df9f97fd6d8433a2cee6a566e85244f8c61fd55038c0075d5739"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "sha256": "0c80eb220e951e51967b486e0757d5469c45c955e5d5f96448c48e09cba6791b"
+        },
+        {
+          "path": "cmd/outpost/main.go",
+          "sha256": "3418b16f0c30a10105794cc7425c5f3911c64be8434832147380a5eb22630cab"
+        },
+        {
+          "path": "internal/cli/events.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/events_test.go",
+          "sha256": "aedfc9dccd84c875f673ee42912f881893962784940825f1c2ec8c3d943c2759"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "46937803921c4c1a0463e9a485a91cc8a2a02b724c346335b986f39312f418d6"
+        },
+        {
+          "path": "internal/engine/enginetest/local.go",
+          "sha256": "a4e3de410f071c031b0f7bc9db0670bc87084ed536b59f7eac3c6c122bf35bc8"
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_FollowAndCatchUp",
+              "passed": {
+                "at": "2026-12-20T14:06:31Z",
+                "tree": "b5d85e9dd317ef56d49a6ece5243cd95fd3c76db"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "cdb15adf5d784cbb439955fe3476a3220c33863e0c493f9b5dae2dcc2732bbed"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_AgentUsesMCP",
+              "passed": {
+                "at": "2026-12-20T14:06:31Z",
+                "tree": "b5d85e9dd317ef56d49a6ece5243cd95fd3c76db"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "cdb15adf5d784cbb439955fe3476a3220c33863e0c493f9b5dae2dcc2732bbed"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -29,6 +29,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--task-cpus` | `OUTPOST_TASK_CPUS` | The CPUs of each task's container (default 2). |
 | `--task-memory-mb` | `OUTPOST_TASK_MEMORY_MB` | The memory of each task's container in MiB (default 4096). |
 | `--max-awake` | `OUTPOST_MAX_AWAKE` | How many tasks may have a running container at once (default 40); more wait `queued`. |
+| `--session-url` | `OUTPOST_SESSION_URL` | The URL task sessions reach the server at, for MCP (default `http://host.containers.internal:<port>`). |
 
 An empty flag or variable counts as unset.
 
@@ -384,6 +385,40 @@ found`.
   ago and sets their `files_deleted_at`; the task and its transcript stay
   readable.
 
+## Events and MCP
+
+- **The event stream.** `GET /api/v1/events` (team members) is a
+  server-sent event stream of the changes the caller may see: its own
+  tasks' `task.created` `{number, title, workspace}`, `task.state` `{from,
+  to}`, `task.transcript` `{seq, kind, author, data}`, `task.message` `{id,
+  state}` and `task.archived` `{number, from}`, and every workspace's
+  `workspace.state` `{workspace_id, from, to, reason}`. Each event is sent
+  as `id`, `event` (its type) and one `data` line holding `{id, at, type,
+  task_number | workspace_id, data}`. It starts after `Last-Event-ID`, else
+  after `?after=<id>`, else with new events only; `?task=<n>` keeps one
+  task's events (404 `task not found` for a task that is not the caller's).
+  An idle stream sends `: keepalive` every 15 s. Events are kept 7 days: an
+  older id answers 410 `event <id> is older than 7 days; reload`, an id
+  not yet issued 400 `unknown event id <id>`. A client more than 1000
+  events behind is disconnected and reconnects with its `Last-Event-ID`.
+- **MCP.** `POST /api/v1/mcp` is an MCP server (Streamable HTTP, JSON-RPC
+  2.0, protocol `2025-06-18`, no sessions) with the tools
+  `list_workspaces`, `get_workspace`, `create_task`, `list_tasks`,
+  `get_task`, `read_transcript`, `send_message`, `withdraw_message` and
+  `archive_task`. A tool call is the API request it names, made with the
+  caller's credential and its permissions; an API error comes back as a
+  tool result with `isError: true` and the API's message. Decisions are
+  answered by people, never through MCP.
+- **Session tokens.** Each session's start gives the agent a personal
+  access token of the task's owner (`team:read`, `tasks:read`,
+  `tasks:drive`, valid 24 h, renewed while the session runs) and
+  configures its MCP client with `<session URL>/api/v1/mcp`: Claude Code
+  through `--mcp-config` and a headers helper, Codex through
+  `config.toml`. The token reaches only its task's routes, `GET
+  /workspaces[/<ref>]`, `GET /events?task=<its task>` and `/mcp`; any other
+  route answers 403 `this token is limited to task <n>`. Archive, a failed
+  start and retry revoke it.
+
 ## The command line
 
 The CLI is apikit's, with Outpost's commands added. Give it the server and a
@@ -431,7 +466,14 @@ outpost tasks retry <n>
 outpost tasks setup <n>
 outpost tasks archive <n>
 outpost tasks transcript <n> [--after <seq>] [--limit N]
+outpost events [--after <id>] [--task <n>]
 ```
+
+`events` prints each event as one JSON line, `{id, at, type, task_number |
+workspace_id, data}`, until interrupted (exit 0). When the server ends the
+stream it reconnects after 1 s from the last event printed; a refused
+stream prints the API's error and exits 1. It trusts the CA file of
+`--ca-file` or `AK_CA_FILE`.
 
 `tasks create` reads the prompt from `--prompt`, else from standard input
 with one trailing line break removed; an empty prompt exits 2 before any

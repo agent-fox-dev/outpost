@@ -2,10 +2,13 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
+
+	"github.com/agent-fox-dev/outpost/internal/events"
 )
 
 // MsgNotFailed is the refusal of a retry of a task that has not failed.
@@ -82,13 +85,16 @@ func (r *Runner) admitQueued(ctx context.Context) error {
 			return err
 		}
 		for _, n := range waiting {
-			res, err := r.db.ExecContext(ctx,
-				`UPDATE outpost_tasks SET state = ? WHERE number = ? AND state = ? AND archived_at IS NULL`,
-				StateStarting, n, StateQueued)
+			var changed bool
+			err := events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+				var err error
+				changed, err = setState(ctx, tx, n, StateStarting, "", StateQueued)
+				return err
+			})
 			if err != nil {
 				return err
 			}
-			if changed, _ := res.RowsAffected(); changed == 1 {
+			if changed {
 				started = append(started, n)
 			}
 		}
@@ -119,13 +125,16 @@ func (r *Runner) Retry(ctx context.Context, n int64) error {
 		case t.state != StateFailed:
 			return errNotFailed
 		}
-		res, err := r.db.ExecContext(ctx,
-			`UPDATE outpost_tasks SET state = ?, failure = NULL WHERE id = ? AND state = ? AND archived_at IS NULL`,
-			StateQueued, t.id, StateFailed)
+		var changed bool
+		err = events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+			var err error
+			changed, err = setState(ctx, tx, n, StateQueued, "", StateFailed)
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		if changed, _ := res.RowsAffected(); changed == 0 {
+		if !changed {
 			return errNotFailed
 		}
 		return nil
@@ -133,6 +142,8 @@ func (r *Runner) Retry(ctx context.Context, n int64) error {
 	if err != nil {
 		return err
 	}
+	// The failed session's tokens end; the start issues the new one's.
+	r.revoke(ctx, n)
 	return r.admitQueued(ctx)
 }
 

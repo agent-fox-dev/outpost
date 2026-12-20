@@ -22,7 +22,7 @@ const enginePingTimeout = 5 * time.Second
 // the annotation auth=none so that apikit's credential resolution, which
 // every client command runs, does not run for it.
 func newServeCmd() *cobra.Command {
-	var adminEmail, teamName, engineSocket string
+	var adminEmail, teamName, engineSocket, sessionURL string
 	var taskCPUs float64
 	var taskMemoryMB, maxAwake int
 	cmd := &cobra.Command{
@@ -47,6 +47,7 @@ func newServeCmd() *cobra.Command {
 				TaskCPUs:     limits.cpus,
 				TaskMemoryMB: limits.memoryMB,
 				MaxAwake:     limits.maxAwake,
+				SessionURL:   sessionURL,
 			})
 			if err != nil {
 				return err
@@ -55,6 +56,7 @@ func newServeCmd() *cobra.Command {
 			return s.Start()
 		},
 	}
+	cmd.Flags().StringVar(&sessionURL, "session-url", "", "the URL task sessions reach the server at (env OUTPOST_SESSION_URL, default http://host.containers.internal:<port>)")
 	cmd.Flags().StringVar(&adminEmail, "admin-email", "", "bootstrap admin email, required on the first start (env OUTPOST_ADMIN_EMAIL)")
 	cmd.Flags().StringVar(&teamName, "team-name", "", "name of the team created on the first start (env OUTPOST_TEAM_NAME, default \"team\")")
 	cmd.Flags().Float64Var(&taskCPUs, "task-cpus", 0, "CPUs of each task's container (env OUTPOST_TASK_CPUS, default 2)")

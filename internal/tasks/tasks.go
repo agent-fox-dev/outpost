@@ -23,6 +23,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -456,7 +457,12 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 		ownerID, r.account.ID, StateQueued, time.Now().UTC().Format(audit.TimeLayout)); err != nil {
 		return 0, fmt.Errorf("storing the task: %w", err)
 	}
-	return n, tx.Commit()
+	if _, err := events.Publish(ctx, tx, events.Task(events.TaskCreated, n, ownerID, map[string]any{
+		"number": n, "title": title, "workspace": map[string]string{"id": r.ws.ID, "name": r.ws.Name},
+	})); err != nil {
+		return 0, err
+	}
+	return n, events.Commit(tx)
 }
 
 // Branch is the branch task n works on.

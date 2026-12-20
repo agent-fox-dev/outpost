@@ -36,7 +36,8 @@ func claudeCredential(s Session) (map[string]string, error) {
 
 // Start runs `claude -p --input-format stream-json --output-format
 // stream-json --verbose --permission-mode bypassPermissions --model <model>`
-// with --session-id <a new uuid>, or --resume <s.SessionID>.
+// with --session-id <a new uuid>, or --resume <s.SessionID>, and, when
+// the session has an MCP server, --mcp-config naming it.
 func (claudeDriver) Start(ctx context.Context, eng engine.Engine, containerID string, s Session) (Run, error) {
 	cred, err := claudeCredential(s)
 	if err != nil {
@@ -48,8 +49,12 @@ func (claudeDriver) Start(ctx context.Context, eng engine.Engine, containerID st
 		sessionID = uuid.NewString()
 		sessionArgs = []string{"--session-id", sessionID}
 	}
-	cmd := append([]string{"claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "bypassPermissions", "--model", s.Model}, sessionArgs...)
+	cmd := []string{"claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--permission-mode", "bypassPermissions", "--model", s.Model}
+	if s.MCP.URL != "" {
+		cmd = append(cmd, "--mcp-config", ClaudeMCPConfig(s.MCP))
+	}
+	cmd = append(cmd, sessionArgs...)
 	proc, err := eng.Exec(ctx, containerID, engine.ExecSpec{Cmd: cmd, Env: env(s, cred), Workdir: Workdir, User: User})
 	if err != nil {
 		return nil, fmt.Errorf("starting claude: %w", err)
@@ -303,4 +308,13 @@ func (r *claudeRun) Close() {
 	}
 	_ = r.proc.Kill()
 	_ = r.proc.Stdin().Close()
+}
+
+// ClaudeMCPConfig is the --mcp-config of m: the server outpost of type
+// http at m.URL, whose headers m.HeadersHelper prints.
+func ClaudeMCPConfig(m MCP) string {
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"outpost": map[string]any{"type": "http", "url": m.URL, "headersHelper": m.HeadersHelper},
+	}})
+	return string(b)
 }

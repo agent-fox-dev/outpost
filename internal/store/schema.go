@@ -208,6 +208,44 @@ var schema = []string{
 )`,
 	// A task's queue is read oldest first.
 	`CREATE INDEX IF NOT EXISTS outpost_messages_task ON outpost_messages (task_id, state, created_at)`,
+	// outpost_events records every change clients follow, each written in
+	// its change's transaction. AUTOINCREMENT never reuses an id, so ids
+	// order the events as their changes committed. at is RFC 3339 UTC with
+	// milliseconds. A task's event holds task_number and owner_id, the
+	// task's owner, who may see it; a workspace's holds workspace_id. data
+	// is the JSON object of the type's fields.
+	`CREATE TABLE IF NOT EXISTS outpost_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	at TEXT NOT NULL,
+	type TEXT NOT NULL,
+	task_number INTEGER,
+	workspace_id TEXT,
+	owner_id TEXT,
+	data TEXT NOT NULL
+)`,
+	// A stream filtered to one task reads that task's events in order.
+	`CREATE INDEX IF NOT EXISTS outpost_events_task ON outpost_events (task_number, id)`,
+	// The pruner deletes events by their time.
+	`CREATE INDEX IF NOT EXISTS outpost_events_at ON outpost_events (at)`,
+	// outpost_events_state holds one row: pruned_through is the highest
+	// event id the pruner deleted, 0 before it deleted any.
+	`CREATE TABLE IF NOT EXISTS outpost_events_state (
+	id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+	pruned_through INTEGER NOT NULL
+)`,
+	`INSERT OR IGNORE INTO outpost_events_state (id, pruned_through) VALUES (1, 0)`,
+	// outpost_session_tokens records the personal access tokens issued to
+	// task sessions: token_id is the pats row's, task_number the task the
+	// token is limited to. Times are written as apikit writes them; a
+	// revoked token has revoked_at.
+	`CREATE TABLE IF NOT EXISTS outpost_session_tokens (
+	token_id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	issued_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	revoked_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_session_tokens_task ON outpost_session_tokens (task_number)`,
 }
 
 // columns are the columns added to tables that released databases already

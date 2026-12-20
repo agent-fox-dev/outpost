@@ -1,0 +1,301 @@
+diff --git a/cmd/outpost/e2e_test.go b/cmd/outpost/e2e_test.go
+index 005a8eb..810cfa9 100644
+--- a/cmd/outpost/e2e_test.go
++++ b/cmd/outpost/e2e_test.go
+@@ -1,6 +1,7 @@
+ package main
+ 
+ import (
++	"bufio"
+ 	"bytes"
+ 	"encoding/json"
+ 	"fmt"
+@@ -11,6 +12,7 @@ import (
+ 	"slices"
+ 	"strconv"
+ 	"strings"
++	"syscall"
+ 	"testing"
+ 	"time"
+ 
+@@ -746,3 +748,70 @@ func TestE2E_AwakeLimitQueues(t *testing.T) {
+ 		t.Fatalf("task 1's volume is gone after its archive: %v", err)
+ 	}
+ }
++
++// cliProcess is the CLI running in the background.
++type cliProcess struct {
++	cmd    *exec.Cmd
++	lines  chan string
++	exited chan struct{}
++}
++
++// startCLI runs the outpost binary as the CLI against the server with the
++// credential in the background; its standard output comes line by line on
++// Lines. Stop interrupts it.
++func startCLI(t *testing.T, j *joinedTeam, credential string, args ...string) *cliProcess {
++	t.Helper()
++	cmd := exec.Command(outpostBin, append([]string{"--endpoint-url", j.s.url, "--api-key", credential}, args...)...)
++	cmd.Env = outpostEnv(j.d, "AK_CONFIG_DIR="+t.TempDir())
++	stdout, err := cmd.StdoutPipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := cmd.Start(); err != nil {
++		t.Fatal(err)
++	}
++	p := &cliProcess{cmd: cmd, lines: make(chan string, 1024), exited: make(chan struct{})}
++	go func() {
++		sc := bufio.NewScanner(stdout)
++		sc.Buffer(make([]byte, 1<<20), 1<<20)
++		for sc.Scan() {
++			p.lines <- sc.Text()
++		}
++		close(p.lines)
++		_ = cmd.Wait()
++		close(p.exited)
++	}()
++	t.Cleanup(func() {
++		_ = cmd.Process.Kill()
++		<-p.exited
++	})
++	return p
++}
++
++// Lines are the CLI's lines of standard output, closed when it ends.
++func (p *cliProcess) Lines() <-chan string { return p.lines }
++
++// Stop sends SIGINT and answers the exit code, failing after 10 s.
++func (p *cliProcess) Stop(t *testing.T) int {
++	t.Helper()
++	if err := p.cmd.Process.Signal(syscall.SIGINT); err != nil {
++		t.Fatal(err)
++	}
++	for range p.lines {
++	}
++	select {
++	case <-p.exited:
++	case <-time.After(10 * time.Second):
++		t.Fatal("the CLI did not exit within 10 s of SIGINT")
++	}
++	return p.cmd.ProcessState.ExitCode()
++}
++
++func TestE2E_EventsCommandInterrupted(t *testing.T) {
++	j := startAndJoin(t)
++	p := startCLI(t, j, j.memberKey, "events")
++	time.Sleep(500 * time.Millisecond)
++	if code := p.Stop(t); code != 0 {
++		t.Fatalf("outpost events sent SIGINT exited %d, want 0", code)
++	}
++}
+diff --git a/internal/cli/events_test.go b/internal/cli/events_test.go
+new file mode 100644
+index 0000000..2ca5413
+--- /dev/null
++++ b/internal/cli/events_test.go
+@@ -0,0 +1,204 @@
++package cli_test
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"io"
++	"net/http"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/txsvc/apikit"
++
++	"github.com/agent-fox-dev/outpost/internal/cli"
++	"github.com/agent-fox-dev/outpost/internal/events"
++)
++
++// printed is one line the events command printed.
++type printed struct {
++	ID         int64          `json:"id"`
++	At         string         `json:"at"`
++	Type       string         `json:"type"`
++	TaskNumber *int64         `json:"task_number"`
++	Data       map[string]any `json:"data"`
++}
++
++// following is the events command running in the background.
++type following struct {
++	lines  *bufio.Scanner
++	cancel context.CancelFunc
++	done   chan error
++}
++
++// follow runs `outpost events` with the arguments against the endpoint.
++func follow(t *testing.T, endpoint, key string, args ...string) *following {
++	t.Helper()
++	ctx, cancel := context.WithCancel(context.Background())
++	pr, pw := io.Pipe()
++	root := cli.NewRootCommand()
++	root.SetOut(pw)
++	root.SetErr(io.Discard)
++	root.SetIn(strings.NewReader(""))
++	root.SetArgs(append([]string{"--endpoint-url", endpoint, "--api-key", key, "events"}, args...))
++	f := &following{lines: bufio.NewScanner(pr), cancel: cancel, done: make(chan error, 1)}
++	f.lines.Buffer(make([]byte, 1<<20), 1<<20)
++	go func() {
++		err := root.ExecuteContext(ctx)
++		pw.Close()
++		f.done <- err
++	}()
++	t.Cleanup(func() {
++		cancel()
++		go func() { _, _ = io.Copy(io.Discard, pr) }()
++	})
++	return f
++}
++
++// next reads the next printed line, failing after 5 s.
++func (f *following) next(t *testing.T) printed {
++	t.Helper()
++	got := make(chan bool, 1)
++	go func() { got <- f.lines.Scan() }()
++	select {
++	case ok := <-got:
++		if !ok {
++			t.Fatal("the command ended")
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("no line within 5 s")
++	}
++	var p printed
++	if err := json.Unmarshal(f.lines.Bytes(), &p); err != nil {
++		t.Fatalf("not one JSON object: %q: %v", f.lines.Text(), err)
++	}
++	return p
++}
++
++// taskEvents reads task n's stored events after the id, in order.
++func taskEvents(t *testing.T, f *taskFixture, n, after int64) []printed {
++	t.Helper()
++	rows, err := f.s.DB().SqlDB.Query(`SELECT id, at, type, data FROM outpost_events WHERE task_number = ? AND id > ? ORDER BY id`, n, after)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []printed
++	for rows.Next() {
++		var p printed
++		var data string
++		if err := rows.Scan(&p.ID, &p.At, &p.Type, &data); err != nil {
++			t.Fatal(err)
++		}
++		_ = json.Unmarshal([]byte(data), &p.Data)
++		out = append(out, p)
++	}
++	return out
++}
++
++// within polls cond every 20 ms, failing after the timeout.
++func within(t *testing.T, what string, timeout time.Duration, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(timeout)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("after %v: %s", timeout, what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++func TestEventsCommand_Prints(t *testing.T) {
++	f := newTaskFixture(t)
++	n := f.createTask(t, "say 1")
++	f.waitState(t, n, "idle")
++	stored := taskEvents(t, f, n, 0)
++	if len(stored) < 5 {
++		t.Fatalf("%d events of task %d, want at least 5", len(stored), n)
++	}
++	e2 := stored[1].ID
++
++	c := follow(t, f.s.URL, f.memberKey, "--after", num(e2), "--task", num(n))
++	for _, want := range stored[2:5] {
++		got := c.next(t)
++		if got.ID != want.ID || got.Type != want.Type || got.At != want.At || got.TaskNumber == nil || *got.TaskNumber != n {
++			t.Fatalf("printed %+v, want event %d %s of task %d", got, want.ID, want.Type, n)
++		}
++	}
++	if newest := stored[len(stored)-1].ID; stored[4].ID != newest {
++		for c.next(t).ID != newest {
++		}
++	}
++
++	send := func() []printed {
++		t.Helper()
++		before := taskEvents(t, f, n, 0)
++		r := f.s.Do(t, http.MethodPost, taskPath(n, "/messages"), f.memberKey, map[string]any{"text": "say 1"})
++		if r.Status != http.StatusCreated {
++			t.Fatalf("sending a message: status %d: %s", r.Status, r.Body)
++		}
++		f.waitState(t, n, "idle")
++		return taskEvents(t, f, n, before[len(before)-1].ID)
++	}
++	sent := send()
++	var last int64
++	for i, want := range sent {
++		got := c.next(t)
++		if got.ID != want.ID || (i == 0 && got.Type != events.TaskMessage) {
++			t.Fatalf("after the message: printed %d %s, want %d %s", got.ID, got.Type, want.ID, want.Type)
++		}
++		last = got.ID
++	}
++
++	// The server ends the stream: the command comes back after the last
++	// event it printed.
++	var userID string
++	if err := f.s.DB().SqlDB.QueryRow(`SELECT owner_id FROM outpost_tasks WHERE number = ?`, n).Scan(&userID); err != nil {
++		t.Fatal(err)
++	}
++	events.CloseStreams()
++	within(t, "the stream ended", time.Second, func() bool { return len(events.CursorsOf(userID)) == 0 })
++	within(t, "the command reconnected after its last event", 2*time.Second, func() bool {
++		cs := events.CursorsOf(userID)
++		return len(cs) == 1 && cs[0] == last
++	})
++	for _, want := range send() {
++		if got := c.next(t); got.ID != want.ID {
++			t.Fatalf("after the reconnect: printed %d %s, want %d %s once each, in order", got.ID, got.Type, want.ID, want.Type)
++		}
++	}
++
++	c.cancel()
++	select {
++	case err := <-c.done:
++		if code := apikit.CLIExitCode(err); code != 0 {
++			t.Fatalf("interrupted: exit code %d (%v), want 0", code, err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the command did not end when its context was cancelled")
++	}
++}
++
++func TestEventsCommand_Errors(t *testing.T) {
++	f := newTaskFixture(t)
++	n := f.createTask(t, "say 1")
++	f.waitState(t, n, "idle")
++	if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_events_state SET pruned_through = 3`); err != nil {
++		t.Fatal(err)
++	}
++	_, otherKey := f.s.MakeMember(t, "otto")
++	for _, tc := range []struct {
++		key     string
++		args    []string
++		message string
++	}{
++		{f.memberKey, []string{"events", "--after", "1"}, "event 1 is older than 7 days; reload"},
++		{otherKey, []string{"events", "--task", num(n)}, "task not found"},
++	} {
++		code, stdout, _ := run(t, f.s.URL, tc.key, tc.args...)
++		if code != 1 || !strings.Contains(stdout, tc.message) {
++			t.Fatalf("%v: exit %d, stdout\n%s\nwant exit 1 and %q", tc.args, code, stdout, tc.message)
++		}
++	}
++}

@@ -33,9 +33,29 @@ var lingerTimeout = 30 * time.Second
 // input, so that the credential is in no command line or environment.
 const writeAuth = `umask 077 && mkdir -p "$HOME/.codex" && cat > "$HOME/.codex/auth.json" && chmod 600 "$HOME/.codex/auth.json"`
 
+// writeConfig writes $HOME/.codex/config.toml from standard input.
+const writeConfig = `mkdir -p "$HOME/.codex" && cat > "$HOME/.codex/config.toml"`
+
+// TokenEnv is the variable a Codex turn reads the session token from.
+const TokenEnv = "OUTPOST_TOKEN"
+
+// codexMCPConfig is the config.toml naming Outpost's MCP server, whose
+// bearer token Codex reads from TokenEnv.
+func codexMCPConfig(m MCP) string {
+	return fmt.Sprintf("[mcp_servers.outpost]\nurl = %q\nbearer_token_env_var = %q\n", m.URL, TokenEnv)
+}
+
+// withToken runs the codex command line with TokenEnv set to the token
+// file's content at the turn's start, so a renewed token is used.
+func withToken(cmd []string) []string {
+	return append([]string{"sh", "-c", `export ` + TokenEnv + `="$(cat "$HOME/.outpost/token")"; exec codex "$@"`, "codex"}, cmd[1:]...)
+}
+
 // Start prepares the session: an API key is given each turn in
 // OPENAI_API_KEY and CODEX_API_KEY, which codex exec reads; a subscription
-// is written to $HOME/.codex/auth.json now. No process runs until Turn.
+// is written to $HOME/.codex/auth.json now, and Outpost's MCP server, when
+// the session has one, to $HOME/.codex/config.toml. No process runs until
+// Turn.
 func (codexDriver) Start(ctx context.Context, eng engine.Engine, containerID string, s Session) (Run, error) {
 	var cred map[string]string
 	switch s.CredentialKind {
@@ -50,6 +70,13 @@ func (codexDriver) Start(ctx context.Context, eng engine.Engine, containerID str
 	case "":
 	default:
 		return nil, fmt.Errorf("unknown credential kind %q", s.CredentialKind)
+	}
+	if s.MCP.URL != "" {
+		if err := runToEnd(ctx, eng, containerID, engine.ExecSpec{
+			Cmd: []string{"sh", "-c", writeConfig}, Env: env(Session{}, nil), User: User, MergeStderr: true,
+		}, codexMCPConfig(s.MCP)); err != nil {
+			return nil, fmt.Errorf("writing the codex configuration: %w", err)
+		}
 	}
 	return &codexRun{
 		emitter: newEmitter(), eng: eng, container: containerID, session: s, env: env(s, cred),
@@ -127,6 +154,9 @@ func (r *codexRun) Turn(text string) error {
 	cmd := append([]string{"codex", "exec"}, flags...)
 	if sessionID != "" {
 		cmd = append([]string{"codex", "exec", "resume", sessionID}, flags...)
+	}
+	if r.session.MCP.URL != "" {
+		cmd = withToken(cmd)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
 	defer cancel()
