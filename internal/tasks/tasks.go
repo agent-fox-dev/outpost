@@ -182,6 +182,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/ci-waits", h.drive(h.startCIWait))
 	g.GET("/:n/services", h.read(h.listServices))
 	g.POST("/:n/previews", h.drive(h.openPreview))
+	g.POST("/:n/terminal", h.drive(h.openTerminal))
 }
 
 // read wraps a reading handler with the scope check tasks:read.

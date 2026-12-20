@@ -1342,9 +1342,10 @@ paths:
         and holding it awake while in flight. The port must be one a
         service of the task's last start declares: else 400 "port <p> is
         not a service of this task". An asleep task is not woken by the
-        call. A ticket that is unknown, expired, of an archived task or of
-        a user who may no longer open the task answers 404 "preview not
-        found" under /p/; a port that does not answer within 30 s answers
+        call. A ticket is valid up to and including `expires_at`. A ticket
+        that is unknown, expired, of an archived task, of a user who may no
+        longer open the task or not a preview ticket answers 404 "preview
+        not found" under /p/; a port that does not answer within 30 s answers
         502 "preview unreachable: <reason>".
       requestBody:
         required: true
@@ -1368,6 +1369,45 @@ paths:
                   port: { type: integer }
                   expires_at: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/terminal:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: openTerminal
+      summary: Open a terminal in the task's container
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. Answers a URL
+        `/t/<ticket>`, usable once within 5 minutes (up to and including
+        `expires_at`), bound to the caller and the task; an asleep task is
+        woken ("woken by the terminal") and the answer does not wait for
+        it. A WebSocket opened on the URL waits up to 60 s for the task's
+        container to run (else HTTP 502 "terminal unavailable: <reason>"),
+        then runs a login shell (`sh -lc 'exec ${SHELL:-sh} -l'`) as uid
+        1000 in `/outpost/repo` on a terminal, with TERM=xterm-256color,
+        HOME=/outpost/home and the session's secrets, never the agent's
+        credential. Binary frames carry input and output; a text frame
+        `{"resize": {"cols", "rows"}}` sets the terminal's size. The
+        connection keeps the task awake; closing it ends the shell, and the
+        shell's end closes it. A used, expired, unknown or non-terminal
+        ticket, one of an archived task or of a user who may no longer
+        open the task, answers HTTP 404 "terminal not found".
+      responses:
+        "201":
+          description: The terminal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url: { type: string, description: "/t/<ticket>" }
+                  expires_at: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }

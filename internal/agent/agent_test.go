@@ -108,6 +108,7 @@ func (p *playProc) Wait() (int, error) {
 	defer p.mu.Unlock()
 	return p.code, nil
 }
+func (p *playProc) Resize(int, int) error { return errors.New("no terminal") }
 func (p *playProc) Kill() error {
 	p.mu.Lock()
 	p.killed = true

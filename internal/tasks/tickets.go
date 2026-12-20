@@ -68,7 +68,8 @@ func (r *Runner) mintTicket(ctx context.Context, kind string, n int64, userID st
 }
 
 // findTicket reads the ticket raw of the kind; one unknown, of another
-// kind or expired by the runner's clock answers errNoTicket.
+// kind or past its expiry by the runner's clock answers errNoTicket. A
+// ticket is valid up to and including its expires_at.
 func (r *Runner) findTicket(ctx context.Context, raw, kind string) (*ticket, error) {
 	tk := &ticket{hash: hashTicket(raw)}
 	var port sql.NullInt64
@@ -88,7 +89,7 @@ func (r *Runner) findTicket(ctx context.Context, raw, kind string) (*ticket, err
 	if err != nil {
 		return nil, err
 	}
-	if tk.kind != kind || !r.now().Before(tk.expiresAt) {
+	if tk.kind != kind || r.now().After(tk.expiresAt) {
 		return nil, errNoTicket
 	}
 	return tk, nil

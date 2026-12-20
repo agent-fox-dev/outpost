@@ -302,3 +302,29 @@ func TestPodman_AddressOnTaskNetwork(t *testing.T) {
 		t.Fatalf("Address answered %q, want %s:8080 on %s", got, ip, network)
 	}
 }
+
+// A terminal exec is resized while it runs.
+func TestPodman_ExecTTYResize(t *testing.T) {
+	p := realPodman(t)
+	ctx := context.Background()
+	id, err := p.Start(ctx, engine.ContainerSpec{Name: fmt.Sprintf("outpost-test-tty-%d", time.Now().UnixNano()), Image: podmanImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Remove(context.Background(), id) })
+
+	proc, err := p.Exec(ctx, id, engine.ExecSpec{Cmd: []string{"sh", "-c", "sleep 1; stty size"}, TTY: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.Resize(120, 40); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	out, _ := io.ReadAll(proc.Stdout())
+	if _, err := proc.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "40 120" {
+		t.Fatalf("stty size answered %q, want 40 120", got)
+	}
+}

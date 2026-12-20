@@ -329,6 +329,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers := &tasks.Handlers{DB: db, Vault: v, OpenHub: hub.Open, Runner: runner, TeamID: teamID}
 	taskHandlers.Register(api.APIGroup())
 	taskHandlers.RegisterPreviews(api.Echo())
+	taskHandlers.RegisterTerminals(api.Echo())
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}

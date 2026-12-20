@@ -98,6 +98,10 @@ type ExecSpec struct {
 	// MergeStderr sends standard error to Stdout, interleaved as written;
 	// Proc.Stderr is then nil.
 	MergeStderr bool
+	// TTY runs the exec on a terminal, its standard streams all on it:
+	// Stdout carries everything it writes, Stderr is nil, and Proc.Resize
+	// sets its size.
+	TTY bool
 }
 
 // Proc is a running exec. The caller reads Stdout and Stderr to their end,
@@ -116,6 +120,9 @@ type Proc interface {
 	Wait() (exitCode int, err error)
 	// Kill ends the exec's process group.
 	Kill() error
+	// Resize sets the size of the exec's terminal; an exec without one
+	// answers an error.
+	Resize(cols, rows int) error
 }
 
 // RunSpec is one container to run.
