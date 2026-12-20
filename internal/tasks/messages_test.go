@@ -379,3 +379,56 @@ func TestMessages_ToATaskWhoseContainerIsGone(t *testing.T) {
 		})
 	}
 }
+
+// stateMoves answers the states task n moved to, from its task.state
+// events, in order.
+func (f *fixture) stateMoves(t *testing.T, n int64) []string {
+	t.Helper()
+	rows, err := f.s.DB().SqlDB.Query(`SELECT json_extract(data, '$.to') FROM outpost_events WHERE task_number = ? AND type = 'task.state' ORDER BY id`, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var to string
+		if err := rows.Scan(&to); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, to)
+	}
+	return out
+}
+
+func TestMessages_SteerTheAgentTakesAfterItsResult(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gitWorkspace(t, "web", nil)
+	n := f.create(t, f.memberKey, taskBody("web", "late 2", nil)).Number
+	f.waitState(t, n, "working")
+	time.Sleep(500 * time.Millisecond)
+
+	// The agent reads the steered message only after its turn's result,
+	// and answers it in a turn of its own.
+	if m := f.sendMessage(t, n, "and this", "steer"); m.State != "delivered" {
+		t.Fatalf("the steered message: %+v, want delivered", m)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for len(ofKind(f.transcript(t, f.memberKey, n), "result")) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent did not answer the steered message in a turn of its own: %+v", f.transcript(t, f.memberKey, n))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	f.waitState(t, n, "idle")
+
+	// The task works while the agent does: idle at the first result,
+	// working again with the agent's own turn, idle at its result.
+	moves := f.stateMoves(t, n)
+	if len(moves) < 3 || !slices.Equal(moves[len(moves)-3:], []string{"idle", "working", "idle"}) {
+		t.Fatalf("the task moved to %v, want it to end idle, working, idle", moves)
+	}
+	if !hasAgentText(f.transcript(t, f.memberKey, n), "echo: and this") {
+		t.Fatal("the transcript does not hold the agent's answer to the steered message")
+	}
+}

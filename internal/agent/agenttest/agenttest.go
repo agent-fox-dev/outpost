@@ -22,6 +22,11 @@
 // comes before the echo:
 //
 //	sleep N    sleeps N seconds (a decimal) first
+//	late N     sleeps N seconds as sleep does, but a line that arrives
+//	           meanwhile is not steered into the turn: it waits for the
+//	           turn's result and then starts a turn of its own, as Claude
+//	           Code does with a line that comes just after a result
+//	           (claude; codex sleeps)
 //	tool CMD   runs CMD with sh -c as a tool call (Bash, or a
 //	           command_execution), its output the call's result
 //	say N      answers N agent texts "say 1" … "say N" and no echo

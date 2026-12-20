@@ -699,18 +699,27 @@ func sessionColumn(t *task) (column, id string) {
 }
 
 // follow stores the run's events in the task's transcript until the run
-// ends, and sets the task idle at each turn's result. A run that ends
-// without the runner stopping it leaves a working task idle; the driver
-// has written the notice of an agent that exited without a result.
+// ends, and sets the task idle at each turn's result. The agent's output
+// after a result that finds the task idle is a turn the agent started by
+// itself (a message steered as its last turn ended), and the task works
+// again until that turn's result. A run that ends without the runner
+// stopping it leaves a working task idle; the driver has written the
+// notice of an agent that exited without a result.
 func (r *Runner) follow(t *task, ar *agentRun) {
 	ctx := context.Background()
+	afterResult := false
 	for ev := range ar.run.Events() {
 		if ar.expected.Load() {
 			continue
 		}
+		if afterResult && (ev.Kind == agent.KindAgent || ev.Kind == agent.KindTool) {
+			afterResult = false
+			r.agentTurnStarted(ctx, t)
+		}
 		r.appendEvent(ctx, t, ev.Kind, "", eventData(ev))
 		if ev.Kind == agent.KindResult {
 			r.turnEnded(ctx, t)
+			afterResult = true
 		}
 	}
 	if err := ar.run.Wait(); err != nil && !ar.expected.Load() {
@@ -723,6 +732,16 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 	r.mu.Unlock()
 	if !ar.expected.Load() {
 		r.turnEnded(ctx, t)
+	}
+}
+
+// agentTurnStarted moves an idle task to working, under its lock, for a
+// turn the agent started by itself; a task in any other state stays.
+func (r *Runner) agentTurnStarted(ctx context.Context, t *task) {
+	unlock := r.lock(t.number)
+	defer unlock()
+	if _, err := r.moveState(ctx, t.number, StateWorking, "", StateIdle); err != nil && !errors.Is(err, errStopping) {
+		r.log.Warn("starting the agent's own turn", "task", t.number, "error", err)
 	}
 }
 
