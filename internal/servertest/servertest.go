@@ -311,6 +311,10 @@ func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
 // AuditPruneEvery is how often the server removes old audit entries.
 func (s *Server) AuditPruneEvery() time.Duration { return s.srv.AuditPruneEvery() }
 
+// SweepEvery is how often the server deletes the volumes of tasks archived
+// long ago.
+func (s *Server) SweepEvery() time.Duration { return s.srv.SweepEvery() }
+
 // DB is the database the server opened.
 func (s *Server) DB() *apikit.DB { return s.srv.DB() }
 

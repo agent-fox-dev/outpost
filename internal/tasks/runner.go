@@ -92,8 +92,10 @@ type Runner struct {
 // with which the agent is started again.
 type session struct {
 	cancel context.CancelFunc
-	run    *agentRun
-	given  map[string]string
+	// done is closed when the start launched last has ended.
+	done  chan struct{}
+	run   *agentRun
+	given map[string]string
 }
 
 // agentRun is an agent run the runner follows.
@@ -172,48 +174,6 @@ func (r *Runner) notice(ctx context.Context, t *task, text string) {
 	r.appendEvent(ctx, t, agent.KindNotice, "", map[string]any{"text": text})
 }
 
-// awake are the states of a task whose container runs, or is being
-// started.
-const awake = `'` + StateStarting + `', '` + StateWorking + `', '` + StateIdle + `'`
-
-// Admit admits queued task n to the awake limit: under the runner's
-// admission lock it counts the tasks starting, working or idle and, below
-// Options.MaxAwake, sets the task starting and launches its start in a
-// goroutine of its own. It answers the task's state.
-func (r *Runner) Admit(ctx context.Context, n int64) (string, error) {
-	r.admitMu.Lock()
-	defer r.admitMu.Unlock()
-	state := StateQueued
-	err := r.write(func() error {
-		var count int
-		if err := r.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM outpost_tasks WHERE state IN (`+awake+`) AND archived_at IS NULL`).Scan(&count); err != nil {
-			return err
-		}
-		if count >= r.opts.MaxAwake {
-			return nil
-		}
-		res, err := r.db.ExecContext(ctx,
-			`UPDATE outpost_tasks SET state = ? WHERE number = ? AND state = ? AND archived_at IS NULL`,
-			StateStarting, n, StateQueued)
-		if err != nil {
-			return err
-		}
-		if changed, _ := res.RowsAffected(); changed == 1 {
-			state = StateStarting
-			return nil
-		}
-		return r.db.QueryRowContext(ctx, `SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&state)
-	})
-	if err != nil {
-		return "", err
-	}
-	if state == StateStarting {
-		r.launch(n)
-	}
-	return state, nil
-}
-
 // Start starts task n's session again: it sets the task starting and
 // launches its start in a goroutine of its own, which removes any
 // container of the task first. On a volume that ran .agents/setup only
@@ -252,10 +212,12 @@ func (r *Runner) launch(n int64) {
 		s.cancel()
 	}
 	ctx, cancel := context.WithCancel(r.base)
-	s.cancel = cancel
+	done := make(chan struct{})
+	s.cancel, s.done = cancel, done
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
+		defer close(done)
 		defer cancel()
 		r.start(ctx, n)
 	}()
@@ -325,9 +287,11 @@ func withOutput(msg, output string) string {
 	return msg
 }
 
-// start runs task n's start. A failure sets the task failed, with a
-// notice of its message, unless the start was abandoned: the runner
-// shutting down, or the task's start cancelled.
+// start runs task n's start. A failure appends a notice of its message
+// and then sets the task failed with it, unless the start was abandoned:
+// the runner shutting down, or the task's start cancelled (by an archive,
+// or by a start launched after it). The place the failed task held under
+// the awake limit goes to the oldest queued task.
 func (r *Runner) start(ctx context.Context, n int64) {
 	t, err := loadTask(ctx, r.db, n)
 	if err != nil {
@@ -343,11 +307,14 @@ func (r *Runner) start(ctx context.Context, n int64) {
 	if !errors.As(err, &sf) {
 		r.log.Warn("starting a task", "task", n, "error", err)
 	}
-	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ?, failure = ? WHERE id = ?`, StateFailed, msg, t.id); err != nil {
+	r.stopAgent(n)
+	r.notice(ctx, t, msg)
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ?, failure = ? WHERE id = ? AND archived_at IS NULL`,
+		StateFailed, msg, t.id); err != nil {
 		r.log.Warn("recording a failed start", "task", n, "error", err)
 		return
 	}
-	r.notice(ctx, t, msg)
+	r.admitWaiting(ctx)
 }
 
 // startSession prepares the task's container and volume, runs the
@@ -595,12 +562,16 @@ func accountOf(ctx context.Context, db *sql.DB, id string) (storedAccount, error
 func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[string]string) error {
 	unlock := r.lock(t.number)
 	defer unlock()
+	// An archive cancels the start under the task's lock.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ar, err := r.runAgent(ctx, t, id, given)
 	if err != nil {
 		return err
 	}
 	r.appendEvent(ctx, t, agent.KindUser, t.ownerID, map[string]any{"text": t.prompt, "mode": ModeQueue})
-	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ?`, StateWorking, t.id); err != nil {
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND archived_at IS NULL`, StateWorking, t.id); err != nil {
 		return err
 	}
 	if err := ar.run.Turn(t.prompt); err != nil {

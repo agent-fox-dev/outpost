@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "task_sessions",
   "schema_version": 3,
-  "updated_at": "2026-12-20T10:53:01Z",
+  "updated_at": "2026-12-20T11:05:33Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
@@ -734,7 +734,155 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStart_EngineFailure",
+              "failed": {
+                "at": "2026-12-20T11:00:36Z",
+                "tree": "8c6576202e14fcc4b8700a00221be59aa03d8539",
+                "commit": "f23c1bb6addb24683a8a72021dc5595869f4f29b",
+                "patch": "96103e4aca7cc301dfb937d3866e314bfc18c2741907edf8d6067957f0f2158c"
+              },
+              "passed": {
+                "at": "2026-12-20T11:05:29Z",
+                "tree": "23b20a8363834ae7a9a7e200b9263bee744155a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/limits_test.go",
+              "red": "e639c9872ad452ccedb879c729b542b33bf1da53a9147eb28e202af5e3769499"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "a448a927259942b88608f2c111c811d853d62f853b67e37602204270d71ea9a0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestAwakeLimit_QueuesInOrder",
+              "failed": {
+                "at": "2026-12-20T11:00:36Z",
+                "tree": "8c6576202e14fcc4b8700a00221be59aa03d8539",
+                "commit": "f23c1bb6addb24683a8a72021dc5595869f4f29b",
+                "patch": "96103e4aca7cc301dfb937d3866e314bfc18c2741907edf8d6067957f0f2158c"
+              },
+              "passed": {
+                "at": "2026-12-20T11:05:29Z",
+                "tree": "23b20a8363834ae7a9a7e200b9263bee744155a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/limits_test.go",
+              "red": "e639c9872ad452ccedb879c729b542b33bf1da53a9147eb28e202af5e3769499"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "a448a927259942b88608f2c111c811d853d62f853b67e37602204270d71ea9a0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestArchive_StopsAndKeepsTheVolume",
+              "failed": {
+                "at": "2026-12-20T11:00:36Z",
+                "tree": "8c6576202e14fcc4b8700a00221be59aa03d8539",
+                "commit": "f23c1bb6addb24683a8a72021dc5595869f4f29b",
+                "patch": "96103e4aca7cc301dfb937d3866e314bfc18c2741907edf8d6067957f0f2158c"
+              },
+              "passed": {
+                "at": "2026-12-20T11:05:29Z",
+                "tree": "23b20a8363834ae7a9a7e200b9263bee744155a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/archive_test.go",
+              "red": "503db341209c8335eea1b81c368523a54efbfa0005bd72e709dc98280417fc8a"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "a448a927259942b88608f2c111c811d853d62f853b67e37602204270d71ea9a0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestArchive_VolumeKeptThirtyDays",
+              "failed": {
+                "at": "2026-12-20T11:00:36Z",
+                "tree": "8c6576202e14fcc4b8700a00221be59aa03d8539",
+                "commit": "f23c1bb6addb24683a8a72021dc5595869f4f29b",
+                "patch": "96103e4aca7cc301dfb937d3866e314bfc18c2741907edf8d6067957f0f2158c"
+              },
+              "passed": {
+                "at": "2026-12-20T11:05:29Z",
+                "tree": "23b20a8363834ae7a9a7e200b9263bee744155a3"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/archive_test.go",
+              "red": "503db341209c8335eea1b81c368523a54efbfa0005bd72e709dc98280417fc8a"
+            },
+            {
+              "path": "internal/tasks/helpers_test.go",
+              "red": "a448a927259942b88608f2c111c811d853d62f853b67e37602204270d71ea9a0"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "75b58d69c11bc74f63270f52997385485017c1e3ff76e94fa73be58524172b05"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "86e5bb1fd7cbcffa919ddec5837d5a78c0b9eebdc3257fd0ca0e395512250e11"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "a9af72731b4d96f9e7650235917c9a77d1528c83b3ed35d108ca10978424f1f0"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "89dc75c018b76c905f3e52b42f91fc638972cba232a635af34d2de30f2500222"
+        },
+        {
+          "path": "internal/tasks/archive_test.go",
+          "sha256": "503db341209c8335eea1b81c368523a54efbfa0005bd72e709dc98280417fc8a"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/limits_test.go",
+          "sha256": "e639c9872ad452ccedb879c729b542b33bf1da53a9147eb28e202af5e3769499"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "78908cde7be2996d4a17b93b997a171b8f522e6a43b9cc8a0d63a75fef1fd4a3"
+        }
+      ]
     },
     {
       "id": 5,

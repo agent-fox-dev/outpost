@@ -1,6 +1,7 @@
 package tasks_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -12,12 +13,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
@@ -54,12 +57,7 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
 	local := enginetest.New()
 	t.Cleanup(func() { _ = local.Close() })
 	local.PathDirs(agenttest.Install(t))
-	f := &fixture{eng: local}
-	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local)}, opts...)...)
-	f.adminID, f.adminKey = f.s.AdminKey(t)
-	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
-	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
-	return f
+	return newFixtureOn(t, local, opts...)
 }
 
 // gitWorkspace registers the workspace name over a new repository served
@@ -606,4 +604,163 @@ func userEvent(t *testing.T, events []event, text string) event {
 	}
 	t.Fatalf("no user event holds %q", text)
 	return event{}
+}
+
+// newFixtureOn starts the server on the local engine eng, which must have
+// the fake agent on its PATH, with the options; the engine may outlive the
+// server.
+func newFixtureOn(t *testing.T, eng *enginetest.Local, opts ...servertest.Option) *fixture {
+	t.Helper()
+	f := &fixture{eng: eng}
+	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(eng)}, opts...)...)
+	f.adminID, f.adminKey = f.s.AdminKey(t)
+	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
+	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
+	return f
+}
+
+// taskPath is the path of task n, followed by the parts given.
+func taskPath(n int64, parts ...string) string {
+	p := fmt.Sprintf("/api/v1/tasks/%d", n)
+	for _, s := range parts {
+		p += "/" + s
+	}
+	return p
+}
+
+// retry posts a retry of task n with the member's key.
+func (f *fixture) retry(t *testing.T, n int64) *servertest.Response {
+	t.Helper()
+	return f.s.Do(t, http.MethodPost, taskPath(n, "retry"), f.memberKey, nil)
+}
+
+// archive posts the archive of task n with the member's key.
+func (f *fixture) archive(t *testing.T, n int64) *servertest.Response {
+	t.Helper()
+	return f.s.Do(t, http.MethodPost, taskPath(n, "archive"), f.memberKey, nil)
+}
+
+// archived archives task n, failing the test on anything but 200, and
+// answers the task.
+func (f *fixture) archived(t *testing.T, n int64) view {
+	t.Helper()
+	r := f.archive(t, n)
+	if r.Status != http.StatusOK {
+		t.Fatalf("archiving task %d: status %d: %s", n, r.Status, r.Body)
+	}
+	var v view
+	r.JSON(t, &v)
+	return v
+}
+
+// setArchivedAt stores at as the time task n was archived.
+func (f *fixture) setArchivedAt(t *testing.T, n int64, at time.Time) {
+	t.Helper()
+	if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_tasks SET archived_at = ? WHERE number = ?`,
+		at.UTC().Format(audit.TimeLayout), n); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// createAll sends the create bodies from workers goroutines at once and
+// answers each one's status and task, in the order of the bodies.
+func (f *fixture) createAll(t *testing.T, workers int, bodies []map[string]any) ([]int, []view) {
+	t.Helper()
+	statuses, views := make([]int, len(bodies)), make([]view, len(bodies))
+	errs := make([]error, len(bodies))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range next {
+				statuses[i], errs[i] = postJSON(f.s.URL+"/api/v1/tasks", f.memberKey, bodies[i], &views[i])
+			}
+		})
+	}
+	for i := range bodies {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("creating task %d of %d: %v", i+1, len(bodies), err)
+		}
+	}
+	return statuses, views
+}
+
+// postJSON posts body as JSON to url with the credential and decodes the
+// answer into v; it answers the status.
+func postJSON(url, credential string, body, v any) (int, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+credential)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, json.NewDecoder(resp.Body).Decode(v)
+}
+
+// noContainerLeft fails the test unless every container of task n was
+// removed and none of the engine's execs still runs.
+func (f *fixture) noContainerLeft(t *testing.T, n int64) {
+	t.Helper()
+	for _, c := range f.containersOf(n) {
+		if !c.Removed {
+			t.Fatalf("task %d's container %s was not removed", n, c.ID)
+		}
+	}
+	eventually(t, fmt.Sprintf("the engine still runs %d execs", f.eng.Running()), func() bool { return f.eng.Running() == 0 })
+}
+
+// gitShim is a git on the engine's PATH, before the host's, that runs the
+// host's git unless told to fail one of its commands.
+type gitShim struct{ dir string }
+
+// shimGit puts a gitShim on the engine's PATH.
+func (f *fixture) shimGit(t *testing.T) *gitShim {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ -e '" + dir + "/fail-'\"$1\" ]; then\n" +
+		"  echo \"fatal: $1 told to fail\" >&2\n" +
+		"  echo \"fatal: exiting with 128\" >&2\n" +
+		"  exit 128\n" +
+		"fi\n" +
+		"exec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.PathDirs(dir)
+	return &gitShim{dir: dir}
+}
+
+// fail makes git's command (clone, checkout) exit 128, or, with false, run
+// again.
+func (g *gitShim) fail(t *testing.T, command string, on bool) {
+	t.Helper()
+	path := filepath.Join(g.dir, "fail-"+command)
+	if !on {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

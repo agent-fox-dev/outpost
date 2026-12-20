@@ -220,3 +220,47 @@ the specification said something else or nothing, with where it lives.
   /tasks/:n/messages/:id` answers 404 "message not found" for an unknown
   id, another sender's message, and one withdrawn or cancelled.
   (`internal/tasks/messages.go`)
+
+## Failures, the awake limit and archive
+
+- A failed start appends its notice first and then sets the task `failed`
+  with the same message, so a task seen failed always has the notice. A
+  start cancelled by an archive, or by a start launched after it, sets
+  nothing. The failed task's place under the awake limit goes to the
+  oldest queued task. (`internal/tasks/runner.go`, `start`)
+- Admission takes the queued tasks lowest number first: whenever `Admit`
+  runs (at a create) or a task stops being awake (failed, archived), the
+  queued tasks are set `starting` in number order while fewer than
+  `MaxAwake` tasks are starting, working or idle. A create answers the
+  task's state after that, so of tasks created at once the lowest numbers
+  start. (`internal/tasks/limits.go`)
+- `POST /tasks/:n/retry` does not call `Runner.Start` directly: it sets the
+  failed task `queued`, clears its failure and admits it like a new task,
+  so a retry never runs a container beyond the awake limit; it answers 202
+  whether the start began or waits. Its start removes any container of the
+  task first. An archived task answers 409 "task is archived", any other
+  task that has not failed 409 "task is not failed". `Runner.Start` itself
+  still starts without the limit. (`internal/tasks/limits.go`)
+- `POST /tasks/:n/archive` sets the state `archived` with `archived_at`
+  and cancels the queued messages in one transaction, and cancels the
+  task's running start, all under the task's lock; a start waiting for
+  that lock to start the agent then gives up. Outside the lock it waits up
+  to 30 s for the start to end, stops the agent (marked expected), and
+  removes the container with the engine's forced remove, which stops it;
+  a removal the engine refuses is logged, and the task stays archived.
+  (`internal/tasks/archive.go`)
+- `tasks.SweepVolumes` takes the tasks archived strictly more than 30 days
+  (`VolumeRetention`) before `now`, by `archived_at`, whose
+  `files_deleted_at` is null, and sets `files_deleted_at` to `now`. A
+  volume that does not exist counts as deleted: the engine cannot tell a
+  missing volume from one it failed to remove, so after a failed removal
+  the volume is ensured, and one the engine had to create is removed
+  again. A volume the engine fails to delete is left for the next sweep.
+  `server.build` sweeps once after mounting the task handlers and logs a
+  failure instead of refusing the start; `tasks.StartSweeper` sweeps every
+  `Options.SweepEvery` and is stopped with the audit pruner.
+  (`internal/tasks/archive.go`, `internal/server/server.go`)
+- The tests make a clone or a checkout fail on purpose with a `git` placed
+  first on the local engine's PATH that exits 128 for that command while a
+  marker file exists, and runs the host's git otherwise.
+  (`internal/tasks/helpers_test.go`, `shimGit`)

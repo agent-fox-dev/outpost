@@ -1,0 +1,156 @@
+package tasks
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/labstack/echo/v4"
+)
+
+// MsgNotFailed is the refusal of a retry of a task that has not failed.
+const MsgNotFailed = "task is not failed"
+
+// errNotFailed is the error of a retry of a task that has not failed.
+var errNotFailed = errors.New(MsgNotFailed)
+
+// awake are the states of a task whose container runs, or is being
+// started.
+const awake = `'` + StateStarting + `', '` + StateWorking + `', '` + StateIdle + `'`
+
+// Admit has queued task n admitted to the awake limit and answers its
+// state: under the runner's admission lock, while fewer tasks than
+// Options.MaxAwake are starting, working or idle, the queued tasks are set
+// starting, the lowest number first, and each one's start is launched in a
+// goroutine of its own. Task n stays queued when the tasks before it took
+// the free places.
+func (r *Runner) Admit(ctx context.Context, n int64) (string, error) {
+	ctx = context.WithoutCancel(ctx)
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
+	if err := r.admitQueued(ctx); err != nil {
+		return "", err
+	}
+	var state string
+	err := r.db.QueryRowContext(ctx, `SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&state)
+	return state, err
+}
+
+// admitWaiting admits the queued tasks to the places free under the awake
+// limit, the lowest number first; it is called whenever a task stops being
+// awake.
+func (r *Runner) admitWaiting(ctx context.Context) {
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
+	if err := r.admitQueued(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, errStopping) {
+		r.log.Warn("admitting queued tasks", "error", err)
+	}
+}
+
+// admitQueued sets queued tasks starting, the lowest number first, while
+// fewer than Options.MaxAwake tasks are awake, and launches their starts;
+// r.admitMu is held.
+func (r *Runner) admitQueued(ctx context.Context) error {
+	var started []int64
+	err := r.write(func() error {
+		var count int
+		if err := r.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM outpost_tasks WHERE state IN (`+awake+`) AND archived_at IS NULL`).Scan(&count); err != nil {
+			return err
+		}
+		free := r.opts.MaxAwake - count
+		if free <= 0 {
+			return nil
+		}
+		rows, err := r.db.QueryContext(ctx,
+			`SELECT number FROM outpost_tasks WHERE state = ? AND archived_at IS NULL ORDER BY number LIMIT ?`,
+			StateQueued, free)
+		if err != nil {
+			return err
+		}
+		var waiting []int64
+		for rows.Next() {
+			var n int64
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			waiting = append(waiting, n)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, n := range waiting {
+			res, err := r.db.ExecContext(ctx,
+				`UPDATE outpost_tasks SET state = ? WHERE number = ? AND state = ? AND archived_at IS NULL`,
+				StateStarting, n, StateQueued)
+			if err != nil {
+				return err
+			}
+			if changed, _ := res.RowsAffected(); changed == 1 {
+				started = append(started, n)
+			}
+		}
+		return nil
+	})
+	for _, n := range started {
+		r.launch(n)
+	}
+	return err
+}
+
+// Retry starts failed task n's session again: the task is queued, its
+// failure cleared, and it is admitted to the awake limit, so that its
+// start, which removes any container of the task first, runs on its
+// volume once a place is free. A task that is archived answers
+// errArchived, one that has not failed errNotFailed.
+func (r *Runner) Retry(ctx context.Context, n int64) error {
+	ctx = context.WithoutCancel(ctx)
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
+	err := r.write(func() error {
+		t, err := loadTask(ctx, r.db, n)
+		switch {
+		case err != nil:
+			return err
+		case t.archivedAt.Valid:
+			return errArchived
+		case t.state != StateFailed:
+			return errNotFailed
+		}
+		res, err := r.db.ExecContext(ctx,
+			`UPDATE outpost_tasks SET state = ?, failure = NULL WHERE id = ? AND state = ? AND archived_at IS NULL`,
+			StateQueued, t.id, StateFailed)
+		if err != nil {
+			return err
+		}
+		if changed, _ := res.RowsAffected(); changed == 0 {
+			return errNotFailed
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return r.admitQueued(ctx)
+}
+
+// retry serves POST /tasks/:n/retry: a failed task's session starts again
+// on its volume, 202.
+func (h *Handlers) retry(c echo.Context) error {
+	t, err := h.owned(c)
+	if err != nil {
+		return err
+	}
+	err = h.Runner.Retry(c.Request().Context(), t.number)
+	switch {
+	case errors.Is(err, errArchived), errors.Is(err, errNotFailed):
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	case errors.Is(err, errNoTask):
+		return echo.NewHTTPError(http.StatusNotFound, MsgTaskNotFound)
+	case err != nil:
+		return err
+	}
+	return c.NoContent(http.StatusAccepted)
+}

@@ -935,6 +935,55 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/retry:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: retryTask
+      summary: Start a failed task's session again
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. The failure is
+        cleared and the task queued for the awake limit; once a place is
+        free its session starts again on its volume, any container of the
+        task removed first. A clone or checkout that failed is done again
+        in a clean directory, and a Parley task fork made before is reused.
+        An archived task answers 409 "task is archived", any other task
+        that has not failed 409 "task is not failed".
+      responses:
+        "202": { description: The session is starting again, or queued }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/archive:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: archiveTask
+      summary: Archive a task
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. The start
+        running for the task is cancelled, its agent stopped and its
+        container removed; its queued messages are cancelled. The task's
+        volume is kept until 30 days after the archive, when it is deleted
+        and files_deleted_at set; the task and its transcript stay
+        readable. Its place under the awake limit goes to the oldest
+        queued task. An archived task answers 409 "task is archived".
+      responses:
+        "200":
+          description: The task, archived
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/messages:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2213,7 +2262,10 @@ components:
         owner: { type: string, description: "The owner's user id." }
         state:
           type: string
-          enum: [queued, starting, working, idle, failed]
+          enum: [queued, starting, working, idle, failed, archived]
+          description: |
+            queued while as many tasks are awake (starting, working or
+            idle) as the awake limit allows; failed when a start failed.
         failure:
           type: [string, "null"]
           description: Why the last start failed; null unless failed.
@@ -2223,7 +2275,10 @@ components:
           items: { $ref: "#/components/schemas/TaskScript" }
         created_at: { type: string, format: date-time }
         archived_at: { type: [string, "null"], format: date-time }
-        files_deleted_at: { type: [string, "null"], format: date-time }
+        files_deleted_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the volume of the task, archived more than 30 days before, was deleted.
 
     TaskScript:
       type: object

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,9 +81,11 @@ type Server struct {
 	vault  *vault.Vault
 	engine engine.Engine
 
-	pruneEvery time.Duration
-	stopPruner func()
-	runner     *tasks.Runner
+	pruneEvery  time.Duration
+	stopPruner  func()
+	sweepEvery  time.Duration
+	stopSweeper func()
+	runner      *tasks.Runner
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -220,14 +223,26 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}
 	taskHandlers.Register(api.APIGroup())
 
-	// The pruner starts last, once nothing can fail: Shutdown, or the end of
-	// Start, stops it.
+	// The volumes of tasks archived more than 30 days ago go at every start,
+	// then every SweepEvery while the server runs. A volume the engine
+	// cannot delete now is left for the next sweep; the start goes on.
+	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
+		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
+	}
+
+	// The pruner and the sweeper start last, once nothing can fail:
+	// Shutdown, or the end of Start, stops them.
 	pruneEvery := opts.AuditPruneEvery
 	if pruneEvery <= 0 {
 		pruneEvery = audit.PruneEvery
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
-	return &Server{api: api, db: db, teamID: teamID, vault: v, engine: eng, pruneEvery: pruneEvery, stopPruner: stop, runner: runner}, nil
+	stopSweeper := tasks.StartSweeper(context.Background(), db.SqlDB, eng, taskOpts.SweepEvery, time.Now)
+	return &Server{
+		api: api, db: db, teamID: teamID, vault: v, engine: eng,
+		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
+		runner: runner,
+	}, nil
 }
 
 // taskOptions are the server's task settings, each zero one at its
@@ -301,9 +316,10 @@ const runnerStopTimeout = 10 * time.Second
 // Start serves until shutdown. A failure to serve is a *StartError.
 func (s *Server) Start() error {
 	defer s.db.Close()
-	// Deferred after the database's close, so they run first: the pruner
-	// and the task runner stop before the database closes.
+	// Deferred after the database's close, so they run first: the pruner,
+	// the sweeper and the task runner stop before the database closes.
 	defer s.stopPruner()
+	defer s.stopSweeper()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
@@ -319,9 +335,10 @@ func (s *Server) Start() error {
 func (s *Server) Addr() string { return s.api.Addr() }
 
 // Shutdown stops the task runner, which writes nothing after, then the
-// audit pruner, then the server.
+// volume sweeper and the audit pruner, then the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	runnerErr := s.runner.Shutdown(ctx)
+	s.stopSweeper()
 	s.stopPruner()
 	return errors.Join(runnerErr, s.api.Shutdown(ctx))
 }
@@ -348,3 +365,7 @@ func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
 // Tasks is the runner of the tasks' sessions: tests start a task's
 // session through it, as a task's retry and wake do.
 func (s *Server) Tasks() *tasks.Runner { return s.runner }
+
+// SweepEvery is how often the running server deletes the volumes of tasks
+// archived long ago.
+func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }

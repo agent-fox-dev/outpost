@@ -71,7 +71,7 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// The states of a task.
+// The states of a task, and StateArchived.
 const (
 	StateQueued   = "queued"
 	StateStarting = "starting"
@@ -129,6 +129,8 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/messages", h.drive(h.sendMessage))
 	g.GET("/:n/messages", h.read(h.messages))
 	g.DELETE("/:n/messages/:id", h.drive(h.withdraw))
+	g.POST("/:n/retry", h.drive(h.retry))
+	g.POST("/:n/archive", h.drive(h.archive))
 }
 
 // read wraps a reading handler with the scope check tasks:read.
