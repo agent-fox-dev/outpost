@@ -20,6 +20,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
@@ -237,6 +238,10 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}
 	stream := &events.Handler{DB: db, TeamID: teamID, Keepalive: keepalive}
 	stream.Register(api.APIGroup())
+
+	// MCP sits behind apikit's credential check only: the REST request a
+	// tool runs through the router applies every other check.
+	(&mcp.Handler{Router: api.Echo()}).Register(api.APIGroup())
 
 	runner, taskOpts := startTasks(ctx, api, db, v, eng, teamID, opts)
 

@@ -846,6 +846,73 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
 
+  /mcp:
+    post:
+      operationId: mcp
+      summary: The Model Context Protocol
+      description: |
+        Any credential apikit accepts; the REST request a tool runs applies
+        every other check. One JSON-RPC 2.0 request per POST, answered 200
+        application/json with its id: initialize (protocolVersion
+        "2025-06-18", capabilities {tools: {listChanged: false}},
+        serverInfo {name: "outpost", version}), ping, tools/list (every
+        tool with its name, description and inputSchema, ordered by name)
+        and tools/call. A tool call runs one REST operation through the
+        server's router with the caller's Authorization header and answers
+        {content: [{type: text, text}], structuredContent, isError: false}
+        with the REST body, an empty body as {}, or {content: [{type: text,
+        text: <the API's message>}], isError: true}. The tools:
+        list_workspaces, get_workspace {ref}, create_task {workspace, agent,
+        model, prompt, base_branch?, title?}, list_tasks, get_task {number},
+        read_transcript {number, after?, limit?}, send_message {number,
+        text, mode?}, withdraw_message {number, id} and archive_task
+        {number}; no tool answers a decision. A notification (no id)
+        answers 202 with no body. Errors are JSON-RPC errors: -32700 "parse
+        error", -32600 "invalid request", -32601 "method not found", -32602
+        "unknown tool <name>", "missing argument <name>" or "argument <name>
+        must be <type>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc: { type: string, enum: ["2.0"] }
+                id: { oneOf: [{ type: string }, { type: integer }] }
+                method: { type: string }
+                params: { type: object }
+      responses:
+        "200":
+          description: The JSON-RPC answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jsonrpc, id]
+                properties:
+                  jsonrpc: { type: string }
+                  id: {}
+                  result: { type: object }
+                  error:
+                    type: object
+                    properties:
+                      code: { type: integer }
+                      message: { type: string }
+        "202": { description: A notification, accepted }
+        "401": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: mcpGet
+      summary: Not served; MCP is POST only
+      responses:
+        "405": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: mcpDelete
+      summary: Not served; MCP is POST only
+      responses:
+        "405": { $ref: "#/components/responses/Error" }
+
   /tasks:
     post:
       operationId: createTask
