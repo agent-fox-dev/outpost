@@ -303,3 +303,14 @@ the specification said something else or nothing, with where it lives.
   it, once; the cleanup at the test's end calls it again, which does
   nothing, so a test can build a second server on the same directories.
   (`internal/servertest/servertest.go`)
+
+## The CLI
+
+- `outpost tasks create` without `--prompt` reads the prompt from standard
+  input, removes one trailing `\n` or `\r\n`, as `workspaces register` does
+  with a credential, and refuses an empty prompt with exit code 2 before any
+  request. Only the flags given are sent; `--base` is sent as
+  `base_branch`. `outpost tasks send` sends `mode: steer` with `--steer` and
+  no mode without it, so the server's default, queue, applies.
+  `transcript` sends `after` and `limit` only when they are given.
+  (`internal/cli/tasks.go`, `newCreateTaskCmd`, `readPrompt`)

@@ -16,6 +16,6 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(apikit.LoginCmd(), apikit.UserCmd(), apikit.KeysCmd(), apikit.TokensCmd())
 	root.AddCommand(newTeamCmd(), newInvitesCmd())
 	root.AddCommand(newAccountsCmd(), newSecretsCmd(), newSessionPreviewCmd(), newAuditCmd())
-	root.AddCommand(newWorkspacesCmd())
+	root.AddCommand(newWorkspacesCmd(), newTasksCmd())
 	return root
 }

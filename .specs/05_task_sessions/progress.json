@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "task_sessions",
   "schema_version": 3,
-  "updated_at": "2026-12-20T11:17:20Z",
+  "updated_at": "2026-12-20T11:23:10Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484",
@@ -1015,7 +1015,75 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestTaskCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-20T11:20:35Z",
+                "tree": "e3b1fa9e2a5c7925a38736416914784ff84a4b7c",
+                "commit": "19bc60d5f28d808e9ffc9a84a6653bc32ddcf712",
+                "patch": "2a99e2f08eef961f4184b5ff84da86a7ae45b56fc824ecca6dfd1a4f5c9101f2"
+              },
+              "passed": {
+                "at": "2026-12-20T11:23:08Z",
+                "tree": "537f159e8140e5c7457c88c528d452d207c89b7e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_test.go",
+              "red": "3247f0e481fa318831df8c8b261720c511339649e0a599cc5a4549fa99cc8356"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/cli:TestTaskCommands_ReportAPIErrors",
+              "failed": {
+                "at": "2026-12-20T11:20:35Z",
+                "tree": "e3b1fa9e2a5c7925a38736416914784ff84a4b7c",
+                "commit": "19bc60d5f28d808e9ffc9a84a6653bc32ddcf712",
+                "patch": "2a99e2f08eef961f4184b5ff84da86a7ae45b56fc824ecca6dfd1a4f5c9101f2"
+              },
+              "passed": {
+                "at": "2026-12-20T11:23:08Z",
+                "tree": "537f159e8140e5c7457c88c528d452d207c89b7e"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/tasks_test.go",
+              "red": "3247f0e481fa318831df8c8b261720c511339649e0a599cc5a4549fa99cc8356"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "6765aa1127ddba79533c8a56143cbcc25a7e5c3dbe86767a9e6e3939c120fc45"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "80533df6593a93ff511db93cf447864dfae7ce4eefd01af2158f8776a494c6c8"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/tasks_test.go",
+          "sha256": "3247f0e481fa318831df8c8b261720c511339649e0a599cc5a4549fa99cc8356"
+        }
+      ]
     },
     {
       "id": 7,
