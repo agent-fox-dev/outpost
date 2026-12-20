@@ -320,3 +320,15 @@ the specification said something else or nothing, with where it lives.
   no mode without it, so the server's default, queue, applies.
   `transcript` sends `after` and `limit` only when they are given.
   (`internal/cli/tasks.go`, `newCreateTaskCmd`, `readPrompt`)
+
+## The end-to-end paths
+
+- The Podman smoke test asserts the container's user namespace as Podman
+  shows it: a container created with `userns` `auto` is shown with
+  `HostConfig.UsernsMode` `private`, so the test asserts `private` and that
+  `/proc/1/uid_map` maps root inside to a host uid other than 0, rather than
+  the `auto` the check's pseudocode names. (`internal/tasks/podman_test.go`)
+- Rootful Podman gives `userns auto` only with a subordinate id range for
+  the user `containers` (`/etc/subuid`, `/etc/subgid`) and that user
+  present; without them every task start fails with `not enough unused IDs
+  in user namespace`. The README's Tests section says so.

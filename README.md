@@ -7,7 +7,10 @@ and personal access tokens. It keeps the agent accounts and secrets a
 member's sessions run with, encrypted, and records who changed the team's
 access and secrets in an audit log. It registers the team's repositories as
 workspaces on their hubs (Parley, GitHub or plain Git), after checking each
-one in a container, and shows what each hub guarantees. It is built on
+one in a container, and shows what each hub guarantees. A member hands work
+to Claude Code or Codex as a task: each runs on its own branch in a container
+of its own, with the member's account and secrets, and keeps a transcript of
+everything it did. It is built on
 [apikit](https://github.com/txsvc/apikit), which supplies users, API keys,
 tokens and organizations; the team is one apikit organization.
 
@@ -23,6 +26,9 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--admin-email` | `OUTPOST_ADMIN_EMAIL` | The bootstrap admin email. Required on the first start. |
 | `--team-name` | `OUTPOST_TEAM_NAME` | The team's name, used on the first start only (default `team`). |
 | `--engine-socket` | `OUTPOST_ENGINE_SOCKET`, else `CONTAINER_HOST` | The container engine's API socket, `unix:///path` or `tcp://host:port` (default `unix:///run/podman/podman.sock`). |
+| `--task-cpus` | `OUTPOST_TASK_CPUS` | The CPUs of each task's container (default 2). |
+| `--task-memory-mb` | `OUTPOST_TASK_MEMORY_MB` | The memory of each task's container in MiB (default 4096). |
+| `--max-awake` | `OUTPOST_MAX_AWAKE` | How many tasks may have a running container at once (default 40); more wait `queued`. |
 
 An empty flag or variable counts as unset.
 
@@ -295,6 +301,89 @@ rechecking and protecting need the Admin role and, of a token,
   answer 503 `container engine unreachable: <reason>`. Neither stores
   anything or changes a state.
 
+## Tasks
+
+A task is an agent's session on a branch of a workspace. Reading tasks
+needs the PAT scope `tasks:read`, creating and driving them `tasks:drive`;
+a task is its owner's alone, and anyone else is answered 404 `task not
+found`.
+
+- **Create.** `POST /api/v1/tasks` with `{workspace, agent, model, prompt}`
+  and optionally `base_branch` (default the workspace's default branch) and
+  `title` (default the prompt's first non-blank line, cut to 200
+  characters). `workspace` is an id or a name; `agent` is `claude-code` or
+  `codex`; `model` is 1 to 128 characters, `prompt` 1 to 100000 bytes and
+  `title` 1 to 200 characters. A field that breaks its rule answers 400
+  naming it, an unknown workspace 404, a base branch the hub lacks 400
+  `base branch <branch> not found`, a hub that does not answer 503, and a
+  member with no account for the agent (their own or a team key) 409
+  `connect an account for <agent>`; none of them creates anything. The
+  answer is 201 with the task `{number, title, workspace: {id, name},
+  base_branch, branch, agent, model, owner, state, failure, scripts,
+  created_at, archived_at, files_deleted_at}`. Task numbers are one
+  sequence per install, and the branch is `outpost/<number>`.
+  `GET /api/v1/tasks` answers the caller's tasks `{tasks: [...]}`, newest
+  first, and `GET /api/v1/tasks/{n}` one.
+- **The session.** Each task has a volume `outpost-task-<n>` and one
+  container of the same name from the workspace's image, with the server's
+  CPU and memory limits, in a user namespace of its own (`userns auto`;
+  root inside is an unprivileged user on the host), not privileged, with no
+  added capability and nothing mounted but its volume at `/outpost`, with
+  the option `idmap`. The base branch is cloned into `/outpost/repo` with
+  the hub's credential alone, on Parley from the task's fork
+  `<workspace>--t<n>`, and checked out as `outpost/<n>`. Scripts and the
+  agent run as uid 1000 with `HOME=/outpost/home`. On a new volume
+  `.agents/setup` runs, then `.agents/resume`; on every later start only
+  `.agents/resume`. Only `.agents/resume` and the agent get the session's
+  secrets (a secret named `HOME`, `PATH`, `OUTPOST_*` or like an agent's
+  credential variable is left out, with a notice), and each secret given
+  and a team key used is recorded in the audit log as `secret.use` or
+  `team_account.use`. A script that exits non-zero is shown in the task's
+  `scripts` (`{name, exit_code, output_tail}`, its last 200 lines) and the
+  transcript, and the task goes on. `POST /api/v1/tasks/{n}/setup` runs
+  `.agents/setup` again in the running container (202). Claude Code runs as
+  `claude -p --input-format stream-json --output-format stream-json
+  --verbose --permission-mode bypassPermissions --model <model>` with
+  `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`; Codex as `codex exec
+  --json --dangerously-bypass-approvals-and-sandbox --model <model>` with
+  `OPENAI_API_KEY` (and `CODEX_API_KEY`) or `$HOME/.codex/auth.json`.
+- **States.** `queued`, `starting`, `working`, `idle`, `failed` or
+  `archived`. While as many tasks are starting, working or idle as
+  `--max-awake`, a new task waits `queued` and starts, lowest number first,
+  when one is archived or fails. A start whose image cannot be pulled, whose
+  container cannot start, or whose fork, clone or checkout fails sets the
+  task `failed` with the engine's message; `POST /api/v1/tasks/{n}/retry`
+  starts it again (202; 409 `task is not failed`). When the server
+  restarts during a turn, the task becomes `idle` with the notice `the
+  server restarted during this turn`, and the next message resumes the
+  same conversation.
+- **Messages.** `POST /api/v1/tasks/{n}/messages` with `{text, mode}`
+  (`text` 1 to 100000 bytes, `mode` `queue`, the default, or `steer`)
+  answers 201 `{id, text, mode, state, author, created_at}`. To an idle
+  task it starts a turn at once (`delivered`); to a busy one it waits
+  (`queued`) and is delivered, in order, one per turn. A steered message to
+  a working Claude Code agent is written to it during the turn; Codex takes
+  messages only between turns (409 `codex takes messages between turns;
+  send it queued`). A failed task answers 409 `task failed; retry it
+  first`, an archived one 409 `task is archived`.
+  `GET /api/v1/tasks/{n}/messages` lists the queued messages, and
+  `DELETE /api/v1/tasks/{n}/messages/{id}` withdraws one (204; 409
+  `message already delivered`).
+- **Transcript.** `GET /api/v1/tasks/{n}/transcript?after=<seq>&limit=<n>`
+  (limit 1 to 500, default 200) answers `{events: [{seq, at, kind, author,
+  data}], next_after}`, `next_after` null at the end. `kind` is `user`
+  `{text, mode}`, `agent` `{text}`, `tool` (`{name, input}` for a call,
+  `{tool_use_id, output}` for its result, output cut to 65536 bytes),
+  `result` `{is_error, subtype, duration_ms}`, `script` `{name, exit_code,
+  output_tail}` or `notice` `{text}`. The session goes on, and its
+  transcript grows, with no client connected.
+- **Archive.** `POST /api/v1/tasks/{n}/archive` stops and removes the
+  task's container, cancels its queued messages and keeps its volume (200;
+  409 `task is archived` the second time). At every start and every 24
+  hours the server deletes the volumes of tasks archived more than 30 days
+  ago and sets their `files_deleted_at`; the task and its transcript stay
+  readable.
+
 ## The command line
 
 The CLI is apikit's, with Outpost's commands added. Give it the server and a
@@ -333,7 +422,20 @@ outpost workspaces recheck <workspace> [--health-timeout S]
 outpost workspaces protect <workspace> <glob> --approver <member id> | --block
 outpost workspaces unprotect <workspace> <glob>
 outpost workspaces issues <workspace>
+outpost tasks create --workspace <workspace> --agent claude-code|codex --model <model> [--base <branch>] [--title <title>] [--prompt <prompt>]
+outpost tasks list
+outpost tasks show <n>
+outpost tasks send <n> <text> [--steer]
+outpost tasks withdraw <n> <message id>
+outpost tasks retry <n>
+outpost tasks setup <n>
+outpost tasks archive <n>
+outpost tasks transcript <n> [--after <seq>] [--limit N]
 ```
+
+`tasks create` reads the prompt from `--prompt`, else from standard input
+with one trailing line break removed; an empty prompt exits 2 before any
+request.
 
 A workspace is named by its id or its name. `workspaces register` reads
 the hub's credential from standard input or `--credential-file`, never from
@@ -360,5 +462,13 @@ cannot be reached or the command is wrong.
 ```sh
 go test ./... -count=1
 go vet ./...
-go test -tags podman ./internal/engine/... ./test/compose/... -count=1   # needs Podman (CONTAINER_HOST naming its socket) and podman-compose
+go test -tags podman ./internal/engine/... ./internal/tasks/... ./test/compose/... -count=1   # needs Podman (CONTAINER_HOST naming its socket) and podman-compose
 ```
+
+The task tests run a fake agent that speaks Claude Code's and Codex's
+output (`internal/agent/agenttest`) on an in-process engine; the tests of
+the tag `podman` run a task on Podman itself, which must be able to give a
+container `userns auto`. A rootful Podman (such as a Podman machine) needs a
+subordinate id range for the user `containers` in `/etc/subuid` and
+`/etc/subgid`, for example `containers:2147483647:2147483648`, and that
+user to exist.
