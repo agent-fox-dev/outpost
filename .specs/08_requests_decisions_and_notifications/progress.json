@@ -3,7 +3,7 @@
   "spec_id": "08",
   "spec_name": "requests_decisions_and_notifications",
   "schema_version": 3,
-  "updated_at": "2026-12-20T18:09:30Z",
+  "updated_at": "2026-12-20T18:12:45Z",
   "activation": {
     "profile": "full",
     "intent_hash": "85651c5a8b1976a7351f6f48a3983ea2c2ee8aa661a25649a0cb63b4980beca3",
@@ -846,7 +846,75 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestInboxCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-20T18:10:48Z",
+                "tree": "e0ac75609f2e8e4f2001bb7acd68f48126c6b64d",
+                "commit": "b2ba87c8fd42992d7e67b538290a53b4663202f1",
+                "patch": "b7a073911283650accf59b1d9ebd46fc55b9b4f14e5fa61bcf0415dd259832f3"
+              },
+              "passed": {
+                "at": "2026-12-20T18:12:43Z",
+                "tree": "32f3ed7d589cf85fc03e406f31a739db9ddfb4dd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/inbox_test.go",
+              "red": "05c15e382d4546dcc6ead3dc5983e097f7641d882798c31a3fc153024c8131ff"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestInboxCommands_Errors",
+              "failed": {
+                "at": "2026-12-20T18:10:48Z",
+                "tree": "e0ac75609f2e8e4f2001bb7acd68f48126c6b64d",
+                "commit": "b2ba87c8fd42992d7e67b538290a53b4663202f1",
+                "patch": "b7a073911283650accf59b1d9ebd46fc55b9b4f14e5fa61bcf0415dd259832f3"
+              },
+              "passed": {
+                "at": "2026-12-20T18:12:43Z",
+                "tree": "32f3ed7d589cf85fc03e406f31a739db9ddfb4dd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/inbox_test.go",
+              "red": "05c15e382d4546dcc6ead3dc5983e097f7641d882798c31a3fc153024c8131ff"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "c9998a9e1b7e38fa320b36b4138097e9866a039f357b92e63aa639a6e158476a"
+        },
+        {
+          "path": "internal/cli/inbox.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/inbox_test.go",
+          "sha256": "05c15e382d4546dcc6ead3dc5983e097f7641d882798c31a3fc153024c8131ff"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "052bfec4bdc8edd4ad3264dc895a60ce4d83607de6017d1bc09dcfa68e6f8e9b"
+        }
+      ]
     },
     {
       "id": 6,
