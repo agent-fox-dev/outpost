@@ -140,6 +140,10 @@ type Options struct {
 	// UpstreamRoots verify the certificates of the hosts the egress proxy
 	// intercepts for; nil means the system's.
 	UpstreamRoots *x509.CertPool
+	// CABundlePaths are where a task's image may keep its CA bundle, tried
+	// in order; nil means /etc/ssl/certs/ca-certificates.crt,
+	// /etc/pki/tls/certs/ca-bundle.crt and /etc/ssl/cert.pem.
+	CABundlePaths []string
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -415,6 +419,7 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept
 			return port
 		},
 	}
+	runner.SetEgressPort(in.EgressPort)
 	runner.OnSessionStart(in.Install)
 	runner.OnEnd(func(ctx context.Context, n int64, reason string) { guard.EndTask(ctx, db.SqlDB, n, reason) })
 	return egress
@@ -448,6 +453,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 		Now: opts.Now, IdleScale: opts.IdleScale,
 		SleepCheckEvery: opts.SleepCheckEvery, CheckinTick: opts.CheckinTick, CIPollEvery: opts.CIPollEvery,
 		TaskNetwork: opts.TaskNetwork, PreviewWait: opts.PreviewWait, TerminalWait: opts.TerminalWait,
+		ProxyCA: ca.CertPEM(), CABundlePaths: opts.CABundlePaths,
 	}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
 	runner.SetSessionURL(sessionURL)

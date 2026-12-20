@@ -3,7 +3,7 @@
   "spec_id": "20",
   "spec_name": "credential_proxy",
   "schema_version": 3,
-  "updated_at": "2026-12-20T22:28:42Z",
+  "updated_at": "2026-12-20T22:39:40Z",
   "activation": {
     "profile": "full",
     "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
@@ -475,7 +475,171 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestScripts_CAFilesBeforeTheScripts",
+              "failed": {
+                "at": "2026-12-20T22:34:19Z",
+                "tree": "f4635bb1ca6e52cd429faba4e5ba54c79208d7f8",
+                "commit": "30e8cebf339b5a558fabfe4a7d3b5c76817b7503",
+                "patch": "e7bbfd834d4cad18134ae6f76a409b9ac627ce8815ea6da753a4230ad662a985"
+              },
+              "passed": {
+                "at": "2026-12-20T22:39:36Z",
+                "tree": "10de69328808aba49fe49f8997d51dce32a828d0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/scripts_test.go",
+              "red": "ea486e9642f43ebbe562a866ce325db6ddce82b37806e0d8bf2d584ba7eda0b9"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestScripts_NoCABundle",
+              "failed": {
+                "at": "2026-12-20T22:34:19Z",
+                "tree": "f4635bb1ca6e52cd429faba4e5ba54c79208d7f8",
+                "commit": "30e8cebf339b5a558fabfe4a7d3b5c76817b7503",
+                "patch": "e7bbfd834d4cad18134ae6f76a409b9ac627ce8815ea6da753a4230ad662a985"
+              },
+              "passed": {
+                "at": "2026-12-20T22:39:36Z",
+                "tree": "10de69328808aba49fe49f8997d51dce32a828d0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/scripts_test.go",
+              "red": "ea486e9642f43ebbe562a866ce325db6ddce82b37806e0d8bf2d584ba7eda0b9"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "the agent exec of a codex task is found through the shell that starts codex (agentRuns), which the shared helper does not match",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_Isolation",
+              "failed": {
+                "at": "2026-12-20T22:34:19Z",
+                "tree": "f4635bb1ca6e52cd429faba4e5ba54c79208d7f8",
+                "commit": "30e8cebf339b5a558fabfe4a7d3b5c76817b7503",
+                "patch": "e7bbfd834d4cad18134ae6f76a409b9ac627ce8815ea6da753a4230ad662a985"
+              },
+              "passed": {
+                "at": "2026-12-20T22:39:36Z",
+                "tree": "10de69328808aba49fe49f8997d51dce32a828d0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "16ead157a3244dc9dcb9ae203cd791f8cd3d8ef8c45928fb09027f6835547769",
+              "green": "608b0a10e3f056dbff516dd3ad338dbedb0e80cdf660d1e5f9f36645c11d06b1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "changed_after_red": "the agent exec of a codex task is found through the shell that starts codex (agentRuns), which the shared helper does not match",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_Isolation",
+              "failed": {
+                "at": "2026-12-20T22:34:19Z",
+                "tree": "f4635bb1ca6e52cd429faba4e5ba54c79208d7f8",
+                "commit": "30e8cebf339b5a558fabfe4a7d3b5c76817b7503",
+                "patch": "e7bbfd834d4cad18134ae6f76a409b9ac627ce8815ea6da753a4230ad662a985"
+              },
+              "passed": {
+                "at": "2026-12-20T22:39:36Z",
+                "tree": "10de69328808aba49fe49f8997d51dce32a828d0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "16ead157a3244dc9dcb9ae203cd791f8cd3d8ef8c45928fb09027f6835547769",
+              "green": "608b0a10e3f056dbff516dd3ad338dbedb0e80cdf660d1e5f9f36645c11d06b1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestPodman_TaskRunsInItsContainer",
+              "failed": {
+                "at": "2026-12-20T22:34:19Z",
+                "tree": "f4635bb1ca6e52cd429faba4e5ba54c79208d7f8",
+                "commit": "30e8cebf339b5a558fabfe4a7d3b5c76817b7503",
+                "patch": "e7bbfd834d4cad18134ae6f76a409b9ac627ce8815ea6da753a4230ad662a985"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/podman_test.go",
+              "red": "76adb6e4cae92d05eef3af3abd7dc817dda2bdb337529e7601d57cdd7d3420cf"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "faff72c22a28670a31ad11e540545eb13a1bd38d9af6cc3196815369b842d50b"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "c647f68bbbdcdfd69e9ebfe1ad335aea8b52bbfaf8c5983098db76c557c33e1f"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "c7a1fbf9664dd039da21d3209debd37c336e08c79834ea0cbc73fec05eb44907"
+        },
+        {
+          "path": "internal/tasks/podman_test.go",
+          "sha256": "76adb6e4cae92d05eef3af3abd7dc817dda2bdb337529e7601d57cdd7d3420cf"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "06db1d53183be7730e75d07307b9b68739bb015073a0b2fa60ffaf10b642d124"
+        },
+        {
+          "path": "internal/tasks/scripts.go",
+          "sha256": "18c47e2d8036d9ecf6f8ae7f564852f161d4541da98c0feda8ccc58810448b2f"
+        },
+        {
+          "path": "internal/tasks/scripts_test.go",
+          "sha256": "ea486e9642f43ebbe562a866ce325db6ddce82b37806e0d8bf2d584ba7eda0b9"
+        },
+        {
+          "path": "internal/tasks/services.go",
+          "sha256": "e5da3fac3dc0c723ae27f7019966165e294fac079c3a1eb306d488ff6019fd00"
+        },
+        {
+          "path": "internal/tasks/start_test.go",
+          "sha256": "16ead157a3244dc9dcb9ae203cd791f8cd3d8ef8c45928fb09027f6835547769"
+        },
+        {
+          "path": "internal/tasks/terminal.go",
+          "sha256": "4de3f4018896d39fdbe5d042f097bee2382acd346503698e2f206a36dc3c7fcc"
+        }
+      ]
     },
     {
       "id": 4,

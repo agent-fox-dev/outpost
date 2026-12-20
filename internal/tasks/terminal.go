@@ -221,7 +221,7 @@ func (r *Runner) awaitContainer(ctx context.Context, n int64, wait time.Duration
 			return "", nil, err
 		}
 		if t.containerID != "" && (t.state == StateIdle || t.state == StateWorking) {
-			given, err := r.sessionSecrets(ctx, t)
+			given, err := r.sessionEnv(ctx, t)
 			return t.containerID, given, err
 		}
 		if !time.Now().Before(deadline) {

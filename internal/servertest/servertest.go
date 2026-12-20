@@ -173,6 +173,12 @@ func WithUpstream(u *intercepttest.Upstream) Option {
 	})
 }
 
+// WithCABundlePaths makes paths where the server looks for a task image's
+// CA bundle.
+func WithCABundlePaths(paths ...string) Option {
+	return WithOptions(func(o *server.Options) { o.CABundlePaths = paths })
+}
+
 // WithRecorder records every request and its answer in Server.Recorder.
 func WithRecorder() Option {
 	return func(c *config) { c.recorder = true }

@@ -1,0 +1,425 @@
+diff --git a/internal/server/server.go b/internal/server/server.go
+index a443a53..cec15fc 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -140,6 +140,10 @@ type Options struct {
+ 	// UpstreamRoots verify the certificates of the hosts the egress proxy
+ 	// intercepts for; nil means the system's.
+ 	UpstreamRoots *x509.CertPool
++	// CABundlePaths are where a task's image may keep its CA bundle, tried
++	// in order; nil means /etc/ssl/certs/ca-certificates.crt,
++	// /etc/pki/tls/certs/ca-bundle.crt and /etc/ssl/cert.pem.
++	CABundlePaths []string
+ }
+ 
+ // StartError is a failure met before the server serves. `outpost serve`
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index b75203a..9a799a4 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -173,6 +173,12 @@ func WithUpstream(u *intercepttest.Upstream) Option {
+ 	})
+ }
+ 
++// WithCABundlePaths makes paths where the server looks for a task image's
++// CA bundle.
++func WithCABundlePaths(paths ...string) Option {
++	return WithOptions(func(o *server.Options) { o.CABundlePaths = paths })
++}
++
+ // WithRecorder records every request and its answer in Server.Recorder.
+ func WithRecorder() Option {
+ 	return func(c *config) { c.recorder = true }
+diff --git a/internal/tasks/podman_test.go b/internal/tasks/podman_test.go
+index 074cd1d..2af8da1 100644
+--- a/internal/tasks/podman_test.go
++++ b/internal/tasks/podman_test.go
+@@ -10,6 +10,7 @@ package tasks_test
+ import (
+ 	"context"
+ 	"encoding/json"
++	"fmt"
+ 	"net"
+ 	"net/http"
+ 	"os"
+@@ -22,6 +23,8 @@ import (
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+ 	"github.com/agent-fox-dev/outpost/internal/engine"
++	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
++	"github.com/agent-fox-dev/outpost/internal/server"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+ )
+@@ -42,8 +45,9 @@ func buildAgentImage(t *testing.T) {
+ 	}
+ 	image := exec.Command("podman", "build", "-q", "-t", agentImage, "-f", "-", dir)
+ 	image.Stdin = strings.NewReader("FROM docker.io/library/alpine:3.21\n" +
+-		"RUN apk add --no-cache git\n" +
+-		"COPY claude /usr/local/bin/claude\n")
++		"RUN apk add --no-cache git curl\n" +
++		"COPY claude /usr/local/bin/claude\n" +
++		"COPY claude /usr/local/bin/codex\n")
+ 	if out, err := image.CombinedOutput(); err != nil {
+ 		t.Fatalf("podman build: %v\n%s", err, out)
+ 	}
+@@ -110,23 +114,40 @@ func TestPodman_TaskRunsInItsContainer(t *testing.T) {
+ 	t.Cleanup(removeTaskContainer)
+ 
+ 	repo := gitrepo.New(t)
+-	srv := gitrepo.ServeHTTP(t, reachableAddress(t)+":0", repo)
+-	f := &fixture{s: servertest.New(t, servertest.WithEngine(engine.NewPodman(engine.ResolveSocket("", os.Getenv))))}
++	addr := reachableAddress(t)
++	srv := gitrepo.ServeHTTP(t, addr+":0", repo)
++	u := intercepttest.NewUpstream(t, "api.openai.com")
++	f := &fixture{s: servertest.New(t, servertest.WithEngine(engine.NewPodman(engine.ResolveSocket("", os.Getenv))),
++		servertest.WithUpstream(u), servertest.WithOptions(func(o *server.Options) { o.EgressAddr = addr + ":0" }))}
++	// The containers reach the server, and its egress proxy, at the
++	// host's reachable address.
++	_, port, _ := net.SplitHostPort(strings.TrimPrefix(f.s.URL, "http://"))
++	f.s.Tasks().SetSessionURL(func() string { return "http://" + net.JoinHostPort(addr, port) })
+ 	f.adminID, f.adminKey = f.s.AdminKey(t)
+ 	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
+-	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
++	f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "mine")
+ 	f.register(t, map[string]any{
+ 		"name": "web", "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
+ 		"health_command": "test -f README.md", "image": agentImage,
+ 	})
+ 
+-	created := f.create(t, f.memberKey, taskBody("web", "hello", nil))
++	// A Codex task in full mode, which installs no guard, curls a bound
++	// host with only the session's variables.
++	created := f.create(t, f.memberKey, taskBody("web", `tool curl -s https://api.openai.com/v1/ping -H "Authorization: Bearer $OPENAI_API_KEY"`,
++		map[string]any{"agent": "codex", "model": "gpt-5", "mode": "full"}))
+ 	if created.Number != 1 {
+ 		t.Fatalf("the task is number %d, want 1", created.Number)
+ 	}
+ 	f.waitOnPodman(t, "idle")
+-	if !hasAgentText(f.transcript(t, f.memberKey, 1), "echo: hello") {
+-		t.Fatalf("the transcript holds no answer: %+v", f.transcript(t, f.memberKey, 1))
++	answered := false
++	for _, e := range ofKind(f.transcript(t, f.memberKey, 1), "tool") {
++		answered = answered || strings.Contains(fmt.Sprint(e.Data["output"]), "upstream api.openai.com")
++	}
++	if !answered {
++		t.Fatalf("the tool's output holds no answer of the upstream: %+v", f.transcript(t, f.memberKey, 1))
++	}
++	if got := u.Requests("api.openai.com"); len(got) != 1 || got[0].Header.Get("Authorization") != "Bearer "+servertest.AccountCredential("mine") {
++		t.Fatalf("api.openai.com received %+v, want the account's key", got)
+ 	}
+ 
+ 	var inspected []struct {
+diff --git a/internal/tasks/scripts_test.go b/internal/tasks/scripts_test.go
+index 6e52805..f945f68 100644
+--- a/internal/tasks/scripts_test.go
++++ b/internal/tasks/scripts_test.go
+@@ -3,11 +3,14 @@ package tasks_test
+ import (
+ 	"fmt"
+ 	"net/http"
++	"os"
++	"path/filepath"
+ 	"slices"
+ 	"strings"
+ 	"testing"
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/audit"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
+ )
+ 
+ func TestScripts_SetupOnceResumeEveryStart(t *testing.T) {
+@@ -241,3 +244,137 @@ func TestScripts_RecordsSecretAndTeamKeyUse(t *testing.T) {
+ 		t.Fatalf("the second task recorded %d secret.use entries, want 2", len(uses))
+ 	}
+ }
++
++// caFile reads the volume's file of task n under home/.outpost, failing
++// the test unless its mode is 0644.
++func (f *fixture) caFile(t *testing.T, n int64, name string) string {
++	t.Helper()
++	path := filepath.Join(f.eng.VolumeDir(containerName(n)), "home", ".outpost", name)
++	info, err := os.Stat(path)
++	if err != nil {
++		t.Fatalf("%s: %v", name, err)
++	}
++	if info.Mode().Perm() != 0o644 {
++		t.Fatalf("%s has mode %o, want 644", name, info.Mode().Perm())
++	}
++	b, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(b)
++}
++
++// repoFile reads the file of task n's repository.
++func (f *fixture) repoFile(t *testing.T, n int64, name string) string {
++	t.Helper()
++	b, err := os.ReadFile(filepath.Join(f.eng.VolumeDir(containerName(n)), "repo", name))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(b)
++}
++
++// copyCA is a script line copying the CA files into the repository's
++// directory dir.
++func copyCA(dir string) string {
++	return `mkdir -p ` + dir + ` && cp "$HOME/.outpost/ca.pem" "$HOME/.outpost/ca-bundle.pem" ` + dir + "/\n"
++}
++
++func TestScripts_CAFilesBeforeTheScripts(t *testing.T) {
++	t.Parallel()
++	dir := t.TempDir()
++	paths := []string{filepath.Join(dir, "first.crt"), filepath.Join(dir, "second.crt"), filepath.Join(dir, "third.crt")}
++	for _, tc := range []struct {
++		name  string
++		exist []int
++		first int
++	}{
++		{"all three exist", []int{0, 1, 2}, 0},
++		{"only the second", []int{1}, 1},
++		{"only the third", []int{2}, 2},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			bundles := make([]string, len(paths))
++			for i := range paths {
++				bundles[i] = filepath.Join(t.TempDir(), filepath.Base(paths[i]))
++			}
++			for _, i := range tc.exist {
++				if err := os.WriteFile(bundles[i], []byte(fmt.Sprintf("bundle %d of %s\n", i, tc.name)), 0o644); err != nil {
++					t.Fatal(err)
++				}
++			}
++			f := newFixture(t, servertest.WithCABundlePaths(bundles...))
++			f.gitWorkspace(t, "web", scripts(copyCA(".setup-saw"), copyCA(".resume-saw")))
++			// The first start fails at resume, after setup ran.
++			f.eng.FailExec(".agents/resume", "resume could not run")
++			n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++			f.waitState(t, n, "failed")
++
++			ca := string(f.s.ProxyCA())
++			bundle := fmt.Sprintf("bundle %d of %s\n", tc.first, tc.name) + ca
++			if got := f.caFile(t, n, "ca.pem"); got != ca {
++				t.Fatalf("ca.pem is %q, want the CA", got)
++			}
++			if got := f.caFile(t, n, "ca-bundle.pem"); got != bundle {
++				t.Fatalf("ca-bundle.pem is %q, want %q", got, bundle)
++			}
++			if f.repoFile(t, n, ".setup-saw/ca.pem") != ca || f.repoFile(t, n, ".setup-saw/ca-bundle.pem") != bundle {
++				t.Fatal("setup did not see the CA files")
++			}
++			execs := f.execsOf(n)
++			named, setup := -1, -1
++			for i, e := range execs {
++				line := strings.Join(e.Cmd, " ")
++				if named < 0 && strings.Contains(line, bundles[0]) && strings.Contains(line, bundles[1]) && strings.Contains(line, bundles[2]) {
++					named = i
++				}
++				if setup < 0 && isScriptRun(e, setupPath) {
++					setup = i
++				}
++			}
++			if named < 0 || setup < 0 || named > setup {
++				t.Fatalf("the exec naming the bundle paths is exec %d, setup exec %d; want it before setup", named, setup)
++			}
++
++			// The retry writes both files again before resume runs.
++			for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
++				if err := os.Remove(filepath.Join(f.eng.VolumeDir(containerName(n)), "home", ".outpost", name)); err != nil {
++					t.Fatal(err)
++				}
++			}
++			f.eng.Clear()
++			if r := f.retry(t, n); r.Status != http.StatusAccepted {
++				t.Fatalf("retrying: status %d %s", r.Status, r.Body)
++			}
++			f.waitState(t, n, "idle")
++			if f.repoFile(t, n, ".resume-saw/ca.pem") != ca || f.repoFile(t, n, ".resume-saw/ca-bundle.pem") != bundle {
++				t.Fatal("resume did not see the CA files written again")
++			}
++			if f.caFile(t, n, "ca.pem") != ca || f.caFile(t, n, "ca-bundle.pem") != bundle {
++				t.Fatal("the retry did not write the CA files again")
++			}
++		})
++	}
++}
++
++func TestScripts_NoCABundle(t *testing.T) {
++	t.Parallel()
++	dir := t.TempDir()
++	f := newFixture(t, servertest.WithCABundlePaths(filepath.Join(dir, "a.crt"), filepath.Join(dir, "b.crt"), filepath.Join(dir, "c.crt")))
++	f.gitWorkspace(t, "web", nil)
++	n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
++	f.waitState(t, n, "idle")
++	if ca, bundle := f.caFile(t, n, "ca.pem"), f.caFile(t, n, "ca-bundle.pem"); ca != string(f.s.ProxyCA()) || bundle != ca {
++		t.Fatalf("ca.pem %q and ca-bundle.pem %q, want both the CA", ca, bundle)
++	}
++	count := 0
++	for _, e := range ofKind(f.transcript(t, f.memberKey, n), "notice") {
++		if e.Data["text"] == "the image has no CA bundle; only Outpost's CA is trusted" {
++			count++
++		}
++	}
++	if count != 1 {
++		t.Fatalf("the notice appears %d times, want once", count)
++	}
++}
+diff --git a/internal/tasks/start_test.go b/internal/tasks/start_test.go
+index 98fe349..b54d898 100644
+--- a/internal/tasks/start_test.go
++++ b/internal/tasks/start_test.go
+@@ -10,6 +10,7 @@ import (
+ 	"slices"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"pgregory.net/rapid"
+ 
+@@ -17,6 +18,7 @@ import (
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/agent"
+ 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+ 	"github.com/agent-fox-dev/outpost/internal/secrets"
+ 	"github.com/agent-fox-dev/outpost/internal/server"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+@@ -138,6 +140,32 @@ func proxyEnv(t interface{ Fatal(...any) }, s *servertest.Server, n int64) map[s
+ 	return map[string]string{"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy}
+ }
+ 
++// proxyNames are the eleven variables of the egress proxy and its CA.
++var proxyNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
++	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"}
++
++// outpostEnv is the eleven variables of task n's session: the proxy URL
++// with the task's own credentials, and the CA files.
++func outpostEnv(t interface{ Fatal(...any) }, s *servertest.Server, n int64) map[string]string {
++	env := proxyEnv(t, s, n)
++	env["NO_PROXY"], env["no_proxy"] = "localhost,127.0.0.1", "localhost,127.0.0.1"
++	env["NODE_EXTRA_CA_CERTS"] = homeDir + "/.outpost/ca.pem"
++	for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"} {
++		env[k] = homeDir + "/.outpost/ca-bundle.pem"
++	}
++	return env
++}
++
++// holds fails the test unless env holds every variable of want with its
++// value.
++func holds(t interface{ Fatalf(string, ...any) }, what string, env, want map[string]string) {
++	for k, v := range want {
++		if env[k] != v {
++			t.Fatalf("%s's %s is %q, want %q", what, k, env[k], v)
++		}
++	}
++}
++
+ func TestStartSession_Isolation(t *testing.T) {
+ 	fewChecks(t, 3)
+ 	f := newFixture(t)
+@@ -217,6 +245,7 @@ func TestStartSession_Isolation(t *testing.T) {
+ 			}
+ 			wantResume := maps.Clone(given)
+ 			wantResume["HOME"], wantResume["PATH"] = homeDir, agent.Path
++			maps.Copy(wantResume, outpostEnv(rt, f.s, n))
+ 			if !maps.Equal(resume[0].Env, wantResume) {
+ 				rt.Fatalf("task %d: resume's environment %v, want %v", n, resume[0].Env, wantResume)
+ 			}
+@@ -241,6 +270,66 @@ func TestStartSession_Isolation(t *testing.T) {
+ 		}
+ 	})
+ 
++	t.Run("the proxy and the CA", func(t *testing.T) {
++		f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "mine-codex")
++		f.gitWorkspace(t, "svc", map[string]string{
++			setupPath:    `env > "$HOME/setup.env"` + "\n",
++			resumePath:   `env > "$HOME/resume.env"` + "\n",
++			servicesPath: "services:\n  - name: idle\n    command: sleep 600\n",
++		})
++		for _, tc := range []struct{ agent, model string }{{"claude-code", "sonnet"}, {"codex", "gpt-5"}} {
++			t.Run(tc.agent, func(t *testing.T) {
++				n := f.create(t, f.memberKey, taskBody("svc", "hi", map[string]any{"agent": tc.agent, "model": tc.model})).Number
++				f.waitState(t, n, "idle")
++				if conn, status, msg := f.dialTerminal(t, f.openTerminal(t, n).URL, 70*time.Second); conn == nil {
++					t.Fatalf("dialing the terminal: status %d %q", status, msg)
++				}
++				want := outpostEnv(t, f.s, n)
++				for what, execs := range map[string][]enginetest.ExecRecord{
++					"resume": f.scriptExecs(n, resumePath), "the service": f.serviceExecs(n, "idle"), "the terminal": f.terminalExecs(n),
++					"the agent": f.agentExecs(n),
++				} {
++					if len(execs) == 0 {
++						t.Fatalf("no exec of %s", what)
++					}
++					holds(t, what, execs[0].Env, want)
++				}
++				// The agent's process sees the volume where the container
++				// mounts it.
++				vol := f.eng.VolumeDir(containerName(n))
++				record, err := agenttest.ReadRecord(filepath.Join(vol, "home"))
++				if err != nil || len(record.Runs) == 0 {
++					t.Fatalf("the fake agent's record: %v", err)
++				}
++				seen := map[string]string{}
++				for k, v := range want {
++					seen[k] = strings.Replace(v, "/outpost", vol, 1)
++				}
++				holds(t, "the agent's process", record.Runs[len(record.Runs)-1].Env, seen)
++
++				for what, execs := range map[string][]enginetest.ExecRecord{"setup": f.scriptExecs(n, setupPath), "the clone": f.cloneExecs(n)} {
++					if len(execs) == 0 {
++						t.Fatalf("no exec of %s", what)
++					}
++					for _, name := range proxyNames {
++						if _, ok := execs[0].Env[name]; ok {
++							t.Fatalf("%s was given %s", what, name)
++						}
++					}
++				}
++				setupEnv, err := os.ReadFile(filepath.Join(vol, "home", "setup.env"))
++				if err != nil {
++					t.Fatal(err)
++				}
++				for _, name := range proxyNames {
++					if strings.Contains("\n"+string(setupEnv), "\n"+name+"=") {
++						t.Fatalf("setup's environment holds %s", name)
++					}
++				}
++			})
++		}
++	})
++
+ 	t.Run("reserved names", func(t *testing.T) {
+ 		if _, err := f.s.DB().SqlDB.Exec(`DELETE FROM outpost_secrets`); err != nil {
+ 			t.Fatal(err)
+@@ -249,6 +338,9 @@ func TestStartSession_Isolation(t *testing.T) {
+ 			f.sealSecret(t, "team", "", name, "team-"+name, nil)
+ 			f.sealSecret(t, "member", f.memberID, name, "own-"+name, nil)
+ 		}
++		for _, name := range proxyNames {
++			f.sealSecret(t, "member", f.memberID, name, "own-"+name, nil)
++		}
+ 		v := f.create(t, f.memberKey, taskBody("one", "hi", nil))
+ 		f.waitState(t, v.Number, "idle")
+ 		agents := f.agentExecs(v.Number)
+@@ -268,11 +360,16 @@ func TestStartSession_Isolation(t *testing.T) {
+ 		for _, e := range ofKind(f.transcript(t, f.memberKey, v.Number), "notice") {
+ 			notices[e.Data["text"].(string)] = true
+ 		}
+-		for _, name := range reserved {
++		for _, name := range append(slices.Clone(reserved), proxyNames...) {
+ 			if text := "secret " + name + " is named like a variable Outpost sets; not given"; !notices[text] {
+ 				t.Errorf("no notice %q", text)
+ 			}
+ 		}
++		want := outpostEnv(t, f.s, v.Number)
++		holds(t, "the agent", env, want)
++		for _, e := range f.scriptExecs(v.Number, resumePath) {
++			holds(t, "resume", e.Env, want)
++		}
+ 		for _, e := range f.scriptExecs(v.Number, resumePath) {
+ 			for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"} {
+ 				if _, ok := e.Env[name]; ok {

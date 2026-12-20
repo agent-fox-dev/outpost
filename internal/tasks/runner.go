@@ -87,6 +87,7 @@ type Runner struct {
 	// sessionURL is the URL sessions reach the server at; nil gives them
 	// no MCP server.
 	sessionURL func() string
+	egressPort func() string
 
 	mu       sync.Mutex
 	closed   bool
@@ -164,6 +165,11 @@ func (r *Runner) Options() Options { return r.opts }
 // asked at each agent launch: the agent's MCP server is <url>/api/v1/mcp.
 // It is set before Recover.
 func (r *Runner) SetSessionURL(url func() string) { r.sessionURL = url }
+
+// SetEgressPort gives the runner the port of the egress proxy, asked at
+// each start: the sessions' proxy URL is on the session URL's host. It is
+// set before Recover.
+func (r *Runner) SetEgressPort(port func() string) { r.egressPort = port }
 
 // revoke revokes every token of task n's session, which has ended.
 func (r *Runner) revoke(ctx context.Context, n int64) {
@@ -500,6 +506,9 @@ func (r *Runner) enterSession(ctx context.Context, t *task, ws workspaces.Sessio
 	if err := r.resumeBranch(ctx, t, ws, id); err != nil {
 		return nil, err
 	}
+	if err := r.installCA(ctx, t, id); err != nil {
+		return nil, err
+	}
 	given, err := r.secretsFor(ctx, t)
 	if err != nil {
 		return nil, err
@@ -507,7 +516,7 @@ func (r *Runner) enterSession(ctx context.Context, t *task, ws workspaces.Sessio
 	r.mu.Lock()
 	r.session(t.number).given = given
 	r.mu.Unlock()
-	return given, nil
+	return r.withOutpostEnv(ctx, t, given)
 }
 
 // resumeWork runs the workspace's scripts and services in the started
@@ -630,30 +639,33 @@ func reservedName(name string) bool {
 	case "HOME", "PATH", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY":
 		return true
 	}
+	if _, ok := outpostVars[name]; ok {
+		return true
+	}
 	return strings.HasPrefix(name, "OUTPOST_")
 }
 
-// sessionSecrets answers the secrets of task t's latest start, or, when
-// this runner did not start it (a server restarted since), the secrets
-// read again and kept for the session.
-func (r *Runner) sessionSecrets(ctx context.Context, t *task) (map[string]string, error) {
+// sessionEnv answers the environment of task t's session: the secrets of
+// its latest start, or, when this runner did not start it (a server
+// restarted since), the secrets read again and kept for the session; and
+// the proxy and CA variables.
+func (r *Runner) sessionEnv(ctx context.Context, t *task) (map[string]string, error) {
 	r.mu.Lock()
 	var given map[string]string
 	if s, ok := r.sessions[t.number]; ok {
 		given = s.given
 	}
 	r.mu.Unlock()
-	if given != nil {
-		return given, nil
+	if given == nil {
+		var err error
+		if given, err = r.secretsFor(ctx, t); err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.session(t.number).given = given
+		r.mu.Unlock()
 	}
-	given, err := r.secretsFor(ctx, t)
-	if err != nil {
-		return nil, err
-	}
-	r.mu.Lock()
-	r.session(t.number).given = given
-	r.mu.Unlock()
-	return given, nil
+	return r.withOutpostEnv(ctx, t, given)
 }
 
 // secretsFor reads the secrets the session receives, leaves out each one
@@ -1097,7 +1109,7 @@ func (r *Runner) agentFor(ctx context.Context, t *task, account storedAccount) (
 	if t.containerID == "" {
 		return nil, errors.New("the task has no container")
 	}
-	given, err := r.sessionSecrets(ctx, t)
+	given, err := r.sessionEnv(ctx, t)
 	if err != nil {
 		return nil, err
 	}

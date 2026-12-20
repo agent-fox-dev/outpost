@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
@@ -138,6 +140,44 @@ func proxyEnv(t interface{ Fatal(...any) }, s *servertest.Server, n int64) map[s
 	return map[string]string{"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy}
 }
 
+// proxyNames are the eleven variables of the egress proxy and its CA.
+var proxyNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
+	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"}
+
+// outpostEnv is the eleven variables of task n's session: the proxy URL
+// with the task's own credentials, and the CA files.
+func outpostEnv(t interface{ Fatal(...any) }, s *servertest.Server, n int64) map[string]string {
+	env := proxyEnv(t, s, n)
+	env["NO_PROXY"], env["no_proxy"] = "localhost,127.0.0.1", "localhost,127.0.0.1"
+	env["NODE_EXTRA_CA_CERTS"] = homeDir + "/.outpost/ca.pem"
+	for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"} {
+		env[k] = homeDir + "/.outpost/ca-bundle.pem"
+	}
+	return env
+}
+
+// agentRuns is every exec of task n that ran the agent's CLI, codex's
+// through the shell that reads its session token first.
+func (f *fixture) agentRuns(n int64) []enginetest.ExecRecord {
+	var out []enginetest.ExecRecord
+	for _, e := range f.execsOf(n) {
+		if len(e.Cmd) > 0 && (e.Cmd[0] == "claude" || e.Cmd[0] == "codex") || len(e.Cmd) > 2 && strings.Contains(e.Cmd[2], "exec codex") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// holds fails the test unless env holds every variable of want with its
+// value.
+func holds(t interface{ Fatalf(string, ...any) }, what string, env, want map[string]string) {
+	for k, v := range want {
+		if env[k] != v {
+			t.Fatalf("%s's %s is %q, want %q", what, k, env[k], v)
+		}
+	}
+}
+
 func TestStartSession_Isolation(t *testing.T) {
 	fewChecks(t, 3)
 	f := newFixture(t)
@@ -217,6 +257,7 @@ func TestStartSession_Isolation(t *testing.T) {
 			}
 			wantResume := maps.Clone(given)
 			wantResume["HOME"], wantResume["PATH"] = homeDir, agent.Path
+			maps.Copy(wantResume, outpostEnv(rt, f.s, n))
 			if !maps.Equal(resume[0].Env, wantResume) {
 				rt.Fatalf("task %d: resume's environment %v, want %v", n, resume[0].Env, wantResume)
 			}
@@ -241,12 +282,75 @@ func TestStartSession_Isolation(t *testing.T) {
 		}
 	})
 
+	t.Run("the proxy and the CA", func(t *testing.T) {
+		f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "mine-codex")
+		f.gitWorkspace(t, "svc", map[string]string{
+			setupPath:    `env > "$HOME/setup.env"` + "\n",
+			resumePath:   `env > "$HOME/resume.env"` + "\n",
+			servicesPath: "services:\n  - name: idle\n    command: sleep 600\n",
+		})
+		for _, tc := range []struct{ agent, model string }{{"claude-code", "sonnet"}, {"codex", "gpt-5"}} {
+			t.Run(tc.agent, func(t *testing.T) {
+				n := f.create(t, f.memberKey, taskBody("svc", "hi", map[string]any{"agent": tc.agent, "model": tc.model})).Number
+				f.waitState(t, n, "idle")
+				if conn, status, msg := f.dialTerminal(t, f.openTerminal(t, n).URL, 70*time.Second); conn == nil {
+					t.Fatalf("dialing the terminal: status %d %q", status, msg)
+				}
+				want := outpostEnv(t, f.s, n)
+				for what, execs := range map[string][]enginetest.ExecRecord{
+					"resume": f.scriptExecs(n, resumePath), "the service": f.serviceExecs(n, "idle"), "the terminal": f.terminalExecs(n),
+					"the agent": f.agentRuns(n),
+				} {
+					if len(execs) == 0 {
+						t.Fatalf("no exec of %s", what)
+					}
+					holds(t, what, execs[0].Env, want)
+				}
+				// The agent's process sees the volume where the container
+				// mounts it.
+				vol := f.eng.VolumeDir(containerName(n))
+				record, err := agenttest.ReadRecord(filepath.Join(vol, "home"))
+				if err != nil || len(record.Runs) == 0 {
+					t.Fatalf("the fake agent's record: %v", err)
+				}
+				seen := map[string]string{}
+				for k, v := range want {
+					seen[k] = strings.Replace(v, "/outpost", vol, 1)
+				}
+				holds(t, "the agent's process", record.Runs[len(record.Runs)-1].Env, seen)
+
+				for what, execs := range map[string][]enginetest.ExecRecord{"setup": f.scriptExecs(n, setupPath), "the clone": f.cloneExecs(n)} {
+					if len(execs) == 0 {
+						t.Fatalf("no exec of %s", what)
+					}
+					for _, name := range proxyNames {
+						if _, ok := execs[0].Env[name]; ok {
+							t.Fatalf("%s was given %s", what, name)
+						}
+					}
+				}
+				setupEnv, err := os.ReadFile(filepath.Join(vol, "home", "setup.env"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range proxyNames {
+					if strings.Contains("\n"+string(setupEnv), "\n"+name+"=") {
+						t.Fatalf("setup's environment holds %s", name)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("reserved names", func(t *testing.T) {
 		if _, err := f.s.DB().SqlDB.Exec(`DELETE FROM outpost_secrets`); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range reserved {
 			f.sealSecret(t, "team", "", name, "team-"+name, nil)
+			f.sealSecret(t, "member", f.memberID, name, "own-"+name, nil)
+		}
+		for _, name := range proxyNames {
 			f.sealSecret(t, "member", f.memberID, name, "own-"+name, nil)
 		}
 		v := f.create(t, f.memberKey, taskBody("one", "hi", nil))
@@ -268,10 +372,15 @@ func TestStartSession_Isolation(t *testing.T) {
 		for _, e := range ofKind(f.transcript(t, f.memberKey, v.Number), "notice") {
 			notices[e.Data["text"].(string)] = true
 		}
-		for _, name := range reserved {
+		for _, name := range append(slices.Clone(reserved), proxyNames...) {
 			if text := "secret " + name + " is named like a variable Outpost sets; not given"; !notices[text] {
 				t.Errorf("no notice %q", text)
 			}
+		}
+		want := outpostEnv(t, f.s, v.Number)
+		holds(t, "the agent", env, want)
+		for _, e := range f.scriptExecs(v.Number, resumePath) {
+			holds(t, "resume", e.Env, want)
 		}
 		for _, e := range f.scriptExecs(v.Number, resumePath) {
 			for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"} {
