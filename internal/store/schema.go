@@ -247,6 +247,27 @@ var schema = []string{
 	revoked_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_session_tokens_task ON outpost_session_tokens (task_number)`,
+	// outpost_checkins holds the check-ins scheduled for tasks: at next_at
+	// the message "Check-in: <note>" is sent to task task_number. A
+	// repeating check-in has every_minutes and until, the last time it may
+	// fall due; a single one has neither. state is scheduled until it is
+	// delivered for the last time (done) or cancelled, by its task's owner,
+	// its agent or the task's archive. created_by is the user id of the
+	// credential that scheduled it. Times are RFC 3339 UTC with
+	// milliseconds, on the server's clock of the task rules.
+	`CREATE TABLE IF NOT EXISTS outpost_checkins (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_number INTEGER NOT NULL,
+	next_at TEXT NOT NULL,
+	every_minutes INTEGER,
+	until TEXT,
+	note TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('scheduled', 'done', 'cancelled')),
+	created_at TEXT NOT NULL,
+	created_by TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_checkins_task ON outpost_checkins (task_number, state)`,
+	`CREATE INDEX IF NOT EXISTS outpost_checkins_due ON outpost_checkins (state, next_at)`,
 }
 
 // columns are the columns added to tables that released databases already

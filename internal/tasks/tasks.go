@@ -167,6 +167,9 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.DELETE("/:n/messages/:id", h.drive(h.withdraw))
 	g.POST("/:n/retry", h.drive(h.retry))
 	g.POST("/:n/archive", h.drive(h.archive))
+	g.POST("/:n/checkins", h.drive(h.scheduleCheckin))
+	g.GET("/:n/checkins", h.read(h.listCheckins))
+	g.DELETE("/:n/checkins/:id", h.drive(h.cancelCheckin))
 }
 
 // read wraps a reading handler with the scope check tasks:read.

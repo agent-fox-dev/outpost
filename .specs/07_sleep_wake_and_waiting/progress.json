@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "sleep_wake_and_waiting",
   "schema_version": 3,
-  "updated_at": "2026-12-20T15:56:45Z",
+  "updated_at": "2026-12-20T16:03:42Z",
   "activation": {
     "profile": "full",
     "intent_hash": "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c",
@@ -347,7 +347,216 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Schedule",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Limits",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Due",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_Cancel",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_MissedWhileDown",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "changed_after_red": "the test helper rfc dropped the clock's milliseconds from the times it sent (RFC3339 to RFC3339Nano); no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestCheckins_MCPTools",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-20T15:59:15Z",
+                "tree": "6bde2bbaf515f1db810f02332d53a66f32d3e355",
+                "commit": "0379fce5fd2003abda9fcdbe77b240168cf28e3f",
+                "patch": "7e6db461d09799f7257e4a0e9390bca4afba1cf26fd83a82850d2ceb1e9fc319"
+              },
+              "passed": {
+                "at": "2026-12-20T16:03:30Z",
+                "tree": "faf856391235f1b48ee1f5dd716f9b4f0a885546"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/checkins_test.go",
+              "red": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c",
+              "green": "f5cef403b327fb02950e2a81ad0f53a164cb714688259809fd58dcd4e235ecfb"
+            },
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "8a776013f8b354acaa22e6cdea37a18ce7c543b13cf99a5a7ebfb2327c93c282"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "7b0fdec8ae3aa8a1163074c1a0b93a982c6f749136dd4c38b3f6c0e33e35225a"
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "8a776013f8b354acaa22e6cdea37a18ce7c543b13cf99a5a7ebfb2327c93c282"
+        },
+        {
+          "path": "internal/mcp/tools.go",
+          "sha256": "e15166cd19a4f281c966e66f46a273185f3d09ef9a0cee533f9e51bdd25c6548"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "8d52335169bb85865868a672978e8c8e3dbe127f19f4659acf90eafb6066f6bd"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "68653fe6b594a17ff31d5ef026085f67247ef471be7f6b643d29198630d3ae87"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "c7966d811225dd5eafebdb7954487e4912764712984e4b5cfb2ae41a771bc364"
+        },
+        {
+          "path": "internal/tasks/checkins.go",
+          "sha256": "569a3e0c906392d742a76dd366b35a14d4feaacca889a8a1c185a4d067b70ac3"
+        },
+        {
+          "path": "internal/tasks/checkins_test.go",
+          "sha256": "4f376c35759cd4e1b46252f1ff9d87e0c9c33926b7e23b4942d449e2f879910c"
+        }
+      ]
     },
     {
       "id": 3,

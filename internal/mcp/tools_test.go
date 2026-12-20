@@ -171,7 +171,10 @@ func TestTools_MatchTheirRoutes(t *testing.T) {
 	for _, tl := range l.Tools {
 		for name, p := range tl.InputSchema.Properties {
 			want := "string"
-			if name == "number" || name == "after" || name == "limit" {
+			switch {
+			case name == "number" || name == "after" || name == "limit" || name == "in_minutes" || name == "every_minutes":
+				want = "integer"
+			case tl.Name == "cancel_checkin" && name == "id":
 				want = "integer"
 			}
 			if p.Type != want {

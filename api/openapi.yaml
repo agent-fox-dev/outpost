@@ -1119,7 +1119,8 @@ paths:
         volume is kept until 30 days after the archive, when it is deleted
         and files_deleted_at set; the task and its transcript stay
         readable. Its place under the awake limit goes to the oldest
-        queued task. An archived task answers 409 "task is archived".
+        queued task. Its scheduled check-ins are cancelled. An archived
+        task answers 409 "task is archived".
       responses:
         "200":
           description: The task, archived
@@ -1131,6 +1132,110 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/checkins:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: scheduleCheckin
+      summary: Schedule a check-in
+      description: |
+        The task's owner only, or its agent with the session token;
+        anyone else is answered 404 "task not found". A personal access
+        token needs `tasks:drive`. When the check-in falls due, the message
+        "Check-in: <note>", authored by outpost, is delivered to the task
+        as a queued message: at once to an idle task, after the current
+        turn to a working one, and waking an asleep one. The body is
+        checked in this order, and nothing is stored for a refused one:
+        exactly one of at and in_minutes (400 "give either at or
+        in_minutes"), in_minutes at least 1 (400 "in_minutes must be at
+        least 1"), until only with every_minutes (400 "until applies to a
+        repeating check-in"), the note of 1 to 2000 characters (400 "note
+        must be 1 to 2000 characters"); then the first time in the future
+        (400 "a check-in must be in the future") and at most 7 days ahead
+        (400 "a check-in can be at most 7 days ahead"), every_minutes at
+        least 5 (400 "a check-in can repeat at most every 5 minutes"),
+        until at most 7 days from now (400 "a check-in can repeat for at
+        most 7 days") and not before the first time (400 "until must be
+        after the first time"). A repeating check-in's until is 7 days
+        after its creation when absent. An archived task answers 409 "task
+        is archived". Sleeping keeps a task's check-ins; archiving cancels
+        them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                at: { type: string, format: date-time }
+                in_minutes: { type: integer, minimum: 1 }
+                every_minutes: { type: integer, minimum: 5 }
+                until: { type: string, format: date-time }
+                note: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "201":
+          description: The check-in, scheduled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkin"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listCheckins
+      summary: The task's check-ins
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:read`. The scheduled
+        check-ins, or with all=true every one, by next_at, then id.
+      parameters:
+        - name: all
+          in: query
+          required: false
+          description: true lists the check-ins done and cancelled too.
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The check-ins
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkins]
+                properties:
+                  checkins:
+                    type: array
+                    items: { $ref: "#/components/schemas/Checkin" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/checkins/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - name: id
+        in: path
+        required: true
+        description: The check-in's id.
+        schema: { type: integer }
+    delete:
+      operationId: cancelCheckin
+      summary: Cancel a check-in
+      description: |
+        The task's owner only; anyone else is answered 404 "task not
+        found". A personal access token needs `tasks:drive`. A scheduled
+        check-in is cancelled and never delivered. An id that names no
+        check-in of the task answers 404 "check-in not found".
+      responses:
+        "204": { description: The check-in is cancelled }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /tasks/{n}/messages:
     parameters:
@@ -2455,6 +2560,21 @@ components:
           type: integer
           enum: [5, 10, 15, 30]
           description: Minutes after its last turn the idle task may sleep; 5 for a new task.
+
+    Checkin:
+      type: object
+      required: [id, next_at, every_minutes, until, note, state, created_at]
+      properties:
+        id: { type: integer }
+        next_at: { type: string, format: date-time, description: "When it falls due next." }
+        every_minutes: { type: [integer, "null"], description: "The repeat; null for a single check-in." }
+        until:
+          type: [string, "null"]
+          format: date-time
+          description: The last time a repeating check-in may fall due; null for a single one.
+        note: { type: string }
+        state: { type: string, enum: [scheduled, done, cancelled] }
+        created_at: { type: string, format: date-time }
 
     TaskScript:
       type: object

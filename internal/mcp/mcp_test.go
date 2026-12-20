@@ -156,12 +156,15 @@ func TestMCP_Handshake(t *testing.T) {
 // required is each tool's required arguments.
 var required = map[string][]string{
 	"archive_task":     {"number"},
+	"cancel_checkin":   {"number", "id"},
 	"create_task":      {"workspace", "agent", "model", "prompt"},
 	"get_task":         {"number"},
 	"get_workspace":    {"ref"},
+	"list_checkins":    {"number"},
 	"list_tasks":       {},
 	"list_workspaces":  {},
 	"read_transcript":  {"number"},
+	"schedule_checkin": {"number", "note"},
 	"send_message":     {"number", "text"},
 	"withdraw_message": {"number", "id"},
 }
@@ -211,8 +214,8 @@ func TestMCP_ToolsList(t *testing.T) {
 				tl.Name, tl.Description, tl.InputSchema.Type, got, want)
 		}
 	}
-	want := []string{"archive_task", "create_task", "get_task", "get_workspace", "list_tasks",
-		"list_workspaces", "read_transcript", "send_message", "withdraw_message"}
+	want := []string{"archive_task", "cancel_checkin", "create_task", "get_task", "get_workspace", "list_checkins",
+		"list_tasks", "list_workspaces", "read_transcript", "schedule_checkin", "send_message", "withdraw_message"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}
