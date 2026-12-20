@@ -111,8 +111,11 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
 	if len(execs) != 2 || !slices.Contains(last.Cmd, "--resume") {
 		t.Fatalf("the agent was not restarted with --resume for b's turn: %d execs, the last %q", len(execs), last.Cmd)
 	}
-	if last.Env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("b-key") || last.Env["A_SECRET"] != "a-secret" {
-		t.Fatalf("b's turn ran with ANTHROPIC_API_KEY %q and A_SECRET %q", last.Env["ANTHROPIC_API_KEY"], last.Env["A_SECRET"])
+	// The agent holds its credential's placeholder; the proxy answers it
+	// with the account of the turn.
+	if got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY"); last.Env["ANTHROPIC_API_KEY"] != "outpost:credential:ANTHROPIC_API_KEY" ||
+		got != servertest.AccountCredential("b-key") || last.Env["A_SECRET"] != "a-secret" {
+		t.Fatalf("b's turn ran with ANTHROPIC_API_KEY %q answered %q and A_SECRET %q", last.Env["ANTHROPIC_API_KEY"], got, last.Env["A_SECRET"])
 	}
 	evs := s.transcriptOf(t, n)
 	checkTurn(t, turnBefore(t, evs, "say 1"), "", "", s.A.Account.ID, "api_key", false)
@@ -121,8 +124,9 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
 	s.SendMessage(t, s.A.Key, n, "again", "")
 	s.waitEcho(t, n, "again")
 	execs = s.agentExecs(n)
-	if last = execs[len(execs)-1]; len(execs) != 3 || last.Env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("a-key") {
-		t.Fatalf("a's turn after b's: %d execs, the last with %q", len(execs), last.Env["ANTHROPIC_API_KEY"])
+	got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY")
+	if last = execs[len(execs)-1]; len(execs) != 3 || got != servertest.AccountCredential("a-key") {
+		t.Fatalf("a's turn after b's: %d execs, ANTHROPIC_API_KEY answered %q", len(execs), got)
 	}
 	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "again"), s.A.ID, "a", s.A.Account.ID, "api_key", false)
 
@@ -173,7 +177,7 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
 	s.waitEcho(t, n, "from d")
 	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "from d"), s.D.ID, "d", key.ID, "api_key", true)
 	execs = s.agentExecs(n)
-	if got := execs[len(execs)-1].Env["ANTHROPIC_API_KEY"]; got != servertest.TeamKeyCredential("claude-code", "shared") {
+	if got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY"); got != servertest.TeamKeyCredential("claude-code", "shared") {
 		t.Fatalf("d's turn ran with %q, want the team key", got)
 	}
 }

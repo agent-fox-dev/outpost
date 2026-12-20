@@ -10,6 +10,7 @@ package tasks_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,8 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -42,8 +45,9 @@ func buildAgentImage(t *testing.T) {
 	}
 	image := exec.Command("podman", "build", "-q", "-t", agentImage, "-f", "-", dir)
 	image.Stdin = strings.NewReader("FROM docker.io/library/alpine:3.21\n" +
-		"RUN apk add --no-cache git\n" +
-		"COPY claude /usr/local/bin/claude\n")
+		"RUN apk add --no-cache git curl\n" +
+		"COPY claude /usr/local/bin/claude\n" +
+		"COPY claude /usr/local/bin/codex\n")
 	if out, err := image.CombinedOutput(); err != nil {
 		t.Fatalf("podman build: %v\n%s", err, out)
 	}
@@ -110,23 +114,40 @@ func TestPodman_TaskRunsInItsContainer(t *testing.T) {
 	t.Cleanup(removeTaskContainer)
 
 	repo := gitrepo.New(t)
-	srv := gitrepo.ServeHTTP(t, reachableAddress(t)+":0", repo)
-	f := &fixture{s: servertest.New(t, servertest.WithEngine(engine.NewPodman(engine.ResolveSocket("", os.Getenv))))}
+	addr := reachableAddress(t)
+	srv := gitrepo.ServeHTTP(t, addr+":0", repo)
+	u := intercepttest.NewUpstream(t, "api.openai.com")
+	f := &fixture{s: servertest.New(t, servertest.WithEngine(engine.NewPodman(engine.ResolveSocket("", os.Getenv))),
+		servertest.WithUpstream(u), servertest.WithOptions(func(o *server.Options) { o.EgressAddr = addr + ":0" }))}
+	// The containers reach the server, and its egress proxy, at the
+	// host's reachable address.
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(f.s.URL, "http://"))
+	f.s.Tasks().SetSessionURL(func() string { return "http://" + net.JoinHostPort(addr, port) })
 	f.adminID, f.adminKey = f.s.AdminKey(t)
 	f.memberID, f.memberKey = f.s.MakeMember(t, "mia")
-	f.s.ConnectAccount(t, f.memberKey, "claude-code", "api_key", "mine")
+	f.s.ConnectAccount(t, f.memberKey, "codex", "api_key", "mine")
 	f.register(t, map[string]any{
 		"name": "web", "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
 		"health_command": "test -f README.md", "image": agentImage,
 	})
 
-	created := f.create(t, f.memberKey, taskBody("web", "hello", nil))
+	// A Codex task in full mode, which installs no guard, curls a bound
+	// host with only the session's variables.
+	created := f.create(t, f.memberKey, taskBody("web", `tool curl -s https://api.openai.com/v1/ping -H "Authorization: Bearer $OPENAI_API_KEY"`,
+		map[string]any{"agent": "codex", "model": "gpt-5", "mode": "full"}))
 	if created.Number != 1 {
 		t.Fatalf("the task is number %d, want 1", created.Number)
 	}
 	f.waitOnPodman(t, "idle")
-	if !hasAgentText(f.transcript(t, f.memberKey, 1), "echo: hello") {
-		t.Fatalf("the transcript holds no answer: %+v", f.transcript(t, f.memberKey, 1))
+	answered := false
+	for _, e := range ofKind(f.transcript(t, f.memberKey, 1), "tool") {
+		answered = answered || strings.Contains(fmt.Sprint(e.Data["output"]), "upstream api.openai.com")
+	}
+	if !answered {
+		t.Fatalf("the tool's output holds no answer of the upstream: %+v", f.transcript(t, f.memberKey, 1))
+	}
+	if got := u.Requests("api.openai.com"); len(got) != 1 || got[0].Header.Get("Authorization") != "Bearer "+servertest.AccountCredential("mine") {
+		t.Fatalf("api.openai.com received %+v, want the account's key", got)
 	}
 
 	var inspected []struct {

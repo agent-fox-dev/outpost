@@ -309,6 +309,14 @@ var schema = []string{
 	created_at TEXT NOT NULL
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_task_thread_task ON outpost_task_thread (task_number, id)`,
+	// outpost_proxy_ca holds the egress proxy's CA: one row, its
+	// certificate in DER and its key in PKCS #8 DER sealed by the vault.
+	`CREATE TABLE IF NOT EXISTS outpost_proxy_ca (
+	id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+	cert BLOB NOT NULL,
+	sealed_key BLOB NOT NULL,
+	created_at TEXT NOT NULL
+)`,
 	// outpost_task_mentions is each task's history of mentions: the member
 	// mentioned, by whom, in what kind of text (message, note or comment),
 	// its excerpt, and its state, delivered, pending_grant (the owner is

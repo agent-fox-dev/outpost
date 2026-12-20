@@ -21,23 +21,24 @@ var ClaudeCode Driver = claudeDriver{}
 type claudeDriver struct{}
 
 // claudeCredential is the environment that gives Claude Code its
-// credential.
+// credential: the placeholder of its variable, which the egress proxy
+// answers with the credential.
 func claudeCredential(s Session) (map[string]string, error) {
-	switch s.CredentialKind {
-	case accounts.KindAPIKey:
-		return map[string]string{"ANTHROPIC_API_KEY": s.Credential}, nil
-	case accounts.KindSubscription:
-		return map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": s.Credential}, nil
-	case "":
-		return nil, nil
-	}
-	return nil, fmt.Errorf("unknown credential kind %q", s.CredentialKind)
+	return ClaudeCredentialEnv(s.CredentialKind, "")
 }
 
 // ClaudeCredentialEnv is the environment that gives Claude Code a
-// credential of the kind.
-func ClaudeCredentialEnv(kind, credential string) (map[string]string, error) {
-	return claudeCredential(Session{CredentialKind: kind, Credential: credential})
+// credential of the kind: its variable set to the placeholder named
+// prefix and the variable.
+func ClaudeCredentialEnv(kind, prefix string) (map[string]string, error) {
+	if kind == "" {
+		return nil, nil
+	}
+	vars := CredentialVars(accounts.AgentClaudeCode, kind)
+	if vars == nil {
+		return nil, fmt.Errorf("unknown credential kind %q", kind)
+	}
+	return placeholders(vars, prefix), nil
 }
 
 // Start runs `claude -p --input-format stream-json --output-format

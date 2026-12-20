@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -542,6 +543,60 @@ func TestServe_SecretKeyMissingOrBroken(t *testing.T) {
 				t.Fatal("the refused start pruned the audit log")
 			}
 		})
+	}
+}
+
+func TestServeOptions_ProxyGitLabHosts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+		want []string
+	}{
+		{"the flag, twice", []string{"--proxy-gitlab-host", "git.a.test", "--proxy-gitlab-host", "gl.b.test"}, "", []string{"git.a.test", "gl.b.test"}},
+		{"the variable", nil, " git.a.test , gl.b.test ", []string{"git.a.test", "gl.b.test"}},
+		{"the flag over the variable", []string{"--proxy-gitlab-host", "git.a.test"}, "gl.b.test", []string{"git.a.test"}},
+		{"neither", nil, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := newServeCmd()
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			opts, err := serveOptions(cmd, func(k string) string {
+				if k == "OUTPOST_PROXY_GITLAB_HOSTS" {
+					return tc.env
+				}
+				return ""
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(opts.ProxyGitLabHosts, tc.want) {
+				t.Fatalf("ProxyGitLabHosts %q, want %q", opts.ProxyGitLabHosts, tc.want)
+			}
+		})
+	}
+}
+
+func TestServe_StoredProxyCANeedsTheSecretKey(t *testing.T) {
+	d := newInstallDirs(t)
+	first := startServe(t, d, []string{"--admin-email", "admin@example.com"})
+	first.stop(t)
+	// The first start stored the egress proxy's CA, sealed: no other
+	// sealed value exists.
+	path := filepath.Join(d.config, "secret.key")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runServe(t, d, nil)
+	if code != 1 || !strings.Contains(stderr, "secret key missing: ") {
+		t.Fatalf("exit code %d, want 1 and \"secret key missing: \"\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if fileExists(path) {
+		t.Fatal("the refused start wrote a new secret key")
 	}
 }
 

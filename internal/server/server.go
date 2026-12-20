@@ -4,11 +4,14 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,6 +29,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/guard"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/mentions"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -132,6 +136,19 @@ type Options struct {
 	// 30 s and 60 s.
 	PreviewWait  time.Duration
 	TerminalWait time.Duration
+	// ProxyGitLabHosts are the hosts of self-managed GitLab instances the
+	// egress proxy binds GITLAB_TOKEN to, besides gitlab.com.
+	ProxyGitLabHosts []string
+	// UpstreamRoots verify the certificates of the hosts the egress proxy
+	// intercepts for; nil means the system's.
+	UpstreamRoots *x509.CertPool
+	// CABundlePaths are where a task's image may keep its CA bundle, tried
+	// in order; nil means /etc/ssl/certs/ca-certificates.crt,
+	// /etc/pki/tls/certs/ca-bundle.crt and /etc/ssl/cert.pem.
+	CABundlePaths []string
+	// CodexTimeout bounds a refresh of a Codex ChatGPT login; zero means
+	// 10 s.
+	CodexTimeout time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -170,6 +187,7 @@ type Server struct {
 
 	reviewTimeout time.Duration
 	egress        *guard.Egress
+	ca            *intercept.CA
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -233,6 +251,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	// The secret key is loaded before anything listens: a start whose key
 	// cannot open the values already sealed serves nothing.
 	v, err := loadVault(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	// The egress proxy's CA, made on the first start and kept after.
+	ca, err := intercept.LoadCA(ctx, db.SqlDB, v)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +343,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	(&mcp.Handler{Router: api.Echo()}).Register(api.APIGroup())
 
 	sessionURL := sessionURLOf(api, opts.SessionURL)
-	runner, taskOpts, egress := startTasks(ctx, api, db, v, eng, teamID, opts, sessionURL)
+	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -346,7 +369,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
-		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress,
+		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
 	}, nil
 }
 
@@ -362,10 +385,26 @@ func startNotifier(db *apikit.DB, v *vault.Vault, opts Options) *notify.Worker {
 	return w
 }
 
-// logger is the server's logger, slog.Default() when none is set.
+// codexLogins refreshes the Codex ChatGPT logins at the default token
+// endpoint, reached as the egress proxy reaches the hosts it intercepts
+// for: through its dialer, trusting UpstreamRoots.
+func codexLogins(db *apikit.DB, v *vault.Vault, opts Options) *accounts.CodexLogins {
+	dial := opts.EgressDial
+	if dial == nil {
+		dial = guard.DialUpstream
+	}
+	return &accounts.CodexLogins{
+		DB: db.SqlDB, Vault: v, Now: opts.Now, Timeout: opts.CodexTimeout,
+		Client: &http.Client{Transport: &http.Transport{
+			DialContext: dial, TLSClientConfig: &tls.Config{RootCAs: opts.UpstreamRoots, MinVersion: tls.VersionTLS12},
+			ForceAttemptHTTP2: true,
+		}},
+	}
+}
+
 // startGuard mounts the guard's routes, starts the egress proxy and
 // installs the guard in every claude-code session the runner starts.
-func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
+func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
 	binary := opts.GuardBinary
 	if binary == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -373,11 +412,21 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.En
 		}
 	}
 	guard.RegisterAnswers()
-	reviewer := &guard.Reviewer{DB: db.SqlDB, Vault: v, Engine: eng, Timeout: opts.reviewTimeout(), Logger: opts.logger()}
+	reviewer := &guard.Reviewer{DB: db.SqlDB, Vault: v, Engine: eng, Timeout: opts.reviewTimeout(), Logger: opts.logger(), Env: runner.OutpostEnv}
 	handlers := &guard.Handlers{DB: db.SqlDB, SessionURL: sessionURL, Now: opts.Now, Reviewer: reviewer}
 	handlers.Register(api.APIGroup())
 	addr := cmp.Or(opts.EgressAddr, DefaultEgressAddr)
-	egress := guard.ServeEgress(addr, &guard.Proxy{Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger()}, opts.logger())
+	dial := opts.EgressDial
+	if dial == nil {
+		dial = guard.DialUpstream
+	}
+	egress := guard.ServeEgress(addr, &guard.Proxy{
+		Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger(),
+		Intercept: &intercept.Interceptor{
+			CA: ca, Bindings: intercept.NewBindings(opts.ProxyGitLabHosts), Source: runner,
+			Dial: dial, Roots: opts.UpstreamRoots, Log: opts.logger(),
+		},
+	}, opts.logger())
 	in := &guard.Installer{
 		Binary:      binary,
 		RetryWindow: cmp.Or(opts.GuardRetryWindow, 60*time.Second),
@@ -391,6 +440,7 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.En
 			return port
 		},
 	}
+	runner.SetEgressPort(in.EgressPort)
 	runner.OnSessionStart(in.Install)
 	runner.OnEnd(func(ctx context.Context, n int64, reason string) { guard.EndTask(ctx, db.SqlDB, n, reason) })
 	return egress
@@ -403,6 +453,7 @@ const DefaultEgressAddr = ":3128"
 // zero.
 func (o Options) reviewTimeout() time.Duration { return cmp.Or(o.ReviewTimeout, 60*time.Second) }
 
+// logger is the server's logger, slog.Default() when none is set.
 func (o Options) logger() *slog.Logger {
 	if o.Logger != nil {
 		return o.Logger
@@ -418,12 +469,13 @@ func (o Options) logger() *slog.Logger {
 // queued ones are admitted while the awake limit allows. A volume the
 // engine cannot delete, or a task that cannot be taken up, is logged; the
 // start goes on.
-func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options, *guard.Egress) {
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options, *guard.Egress) {
 	taskOpts := tasks.Options{
 		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
 		Now: opts.Now, IdleScale: opts.IdleScale,
 		SleepCheckEvery: opts.SleepCheckEvery, CheckinTick: opts.CheckinTick, CIPollEvery: opts.CIPollEvery,
 		TaskNetwork: opts.TaskNetwork, PreviewWait: opts.PreviewWait, TerminalWait: opts.TerminalWait,
+		ProxyCA: ca.CertPEM(), CABundlePaths: opts.CABundlePaths, CodexLogins: codexLogins(db, v, opts),
 	}.WithDefaults()
 	runner := tasks.NewRunner(db.SqlDB, v, eng, hub.Open, taskOpts)
 	runner.SetSessionURL(sessionURL)
@@ -437,7 +489,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&mentions.Handlers{DB: db, TeamID: teamID}).Register(api.APIGroup())
-	egress := startGuard(api, db, v, eng, runner, opts, sessionURL)
+	egress := startGuard(api, db, v, ca, eng, runner, opts, sessionURL)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}
@@ -474,7 +526,8 @@ func loadVault(ctx context.Context, db *apikit.DB) (*vault.Vault, error) {
 	if err := db.SqlDB.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM outpost_agent_accounts) + (SELECT COUNT(*) FROM outpost_secrets)
 		      + (SELECT COUNT(*) FROM outpost_workspaces WHERE length(credential) > 0)
-		      + (SELECT COUNT(*) FROM outpost_notify_settings WHERE length(webhook_secret) > 0)`,
+		      + (SELECT COUNT(*) FROM outpost_notify_settings WHERE length(webhook_secret) > 0)
+		      + (SELECT COUNT(*) FROM outpost_proxy_ca)`,
 	).Scan(&sealed); err != nil {
 		return nil, fmt.Errorf("counting the sealed values: %w", err)
 	}
@@ -610,6 +663,9 @@ func (s *Server) ReviewTimeout() time.Duration { return s.reviewTimeout }
 // EgressAddr is the address the egress proxy is bound to; ” when it
 // could not be bound.
 func (s *Server) EgressAddr() string { return s.egress.Addr() }
+
+// ProxyCA is the egress proxy's CA certificate, in PEM.
+func (s *Server) ProxyCA() []byte { return s.ca.CertPEM() }
 
 // EventKeepalive is how often an idle event stream sends a comment line.
 func (s *Server) EventKeepalive() time.Duration { return s.stream.Keepalive }

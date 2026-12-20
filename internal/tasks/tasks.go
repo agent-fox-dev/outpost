@@ -81,7 +81,20 @@ type Options struct {
 	// for its port and a terminal for its task's container.
 	PreviewWait  time.Duration
 	TerminalWait time.Duration
+	// ProxyCA is the egress proxy's CA certificate in PEM, which every
+	// session trusts.
+	ProxyCA []byte
+	// CABundlePaths are where a task's image may keep its CA bundle, tried
+	// in order.
+	CABundlePaths []string
+	// CodexLogins refreshes the Codex ChatGPT logins on the server; nil
+	// gives a session the stored login as it is.
+	CodexLogins *accounts.CodexLogins
 }
+
+// DefaultCABundlePaths are where images keep their CA bundle: Debian and
+// Alpine, Fedora, and others.
+var DefaultCABundlePaths = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}
 
 // DefaultTaskNetwork is the network task containers join by default.
 const DefaultTaskNetwork = "outpost"
@@ -123,6 +136,9 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.TerminalWait <= 0 {
 		o.TerminalWait = TerminalWait
+	}
+	if o.CABundlePaths == nil {
+		o.CABundlePaths = DefaultCABundlePaths
 	}
 	return o
 }

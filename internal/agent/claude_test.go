@@ -75,8 +75,15 @@ func TestClaude_OneExecPerSession(t *testing.T) {
 			if spec.User != "1000:1000" || spec.Workdir != "/outpost/repo" || spec.MergeStderr {
 				t.Fatalf("exec as %q in %q (merged %v), want 1000:1000 in /outpost/repo with standard error apart", spec.User, spec.Workdir, spec.MergeStderr)
 			}
-			if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env[tc.credVar] != tc.session.Credential {
-				t.Fatalf("environment %v, want HOME, PATH and %s", spec.Env, tc.credVar)
+			// The credential stays on the server: the agent gets its
+			// variable's placeholder.
+			if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env[tc.credVar] != "outpost:credential:"+tc.credVar {
+				t.Fatalf("environment %v, want HOME, PATH and %s's placeholder", spec.Env, tc.credVar)
+			}
+			for k, v := range spec.Env {
+				if strings.Contains(v, tc.session.Credential) || strings.Contains(strings.Join(spec.Cmd, " "), tc.session.Credential) {
+					t.Fatalf("the exec holds the credential in %s or its command", k)
+				}
 			}
 			for k, v := range tc.session.Env {
 				if k != "HOME" && spec.Env[k] != v {

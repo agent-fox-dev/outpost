@@ -3,7 +3,12 @@ package tasks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
+	"net"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -188,4 +193,98 @@ func baseEnv(env map[string]string) map[string]string {
 	out["HOME"] = agent.Home
 	out["PATH"] = agent.Path
 	return out
+}
+
+// The files of the CA every session trusts, in the agent's home: the CA
+// alone, and the image's CA bundle followed by the CA.
+const (
+	CAFile       = agent.Home + "/.outpost/ca.pem"
+	CABundleFile = agent.Home + "/.outpost/ca-bundle.pem"
+)
+
+// noProxy is what the sessions' programs reach without the egress proxy,
+// as the guard gives it.
+const noProxy = "localhost,127.0.0.1"
+
+// MsgNoCABundle is the notice of a start whose image has no CA bundle.
+const MsgNoCABundle = "the image has no CA bundle; only Outpost's CA is trusted"
+
+// outpostVars are the variables of the egress proxy and its CA that every
+// session's resume, services, terminal and agent get, and no secret
+// replaces.
+var outpostVars = map[string]struct{}{
+	"HTTP_PROXY": {}, "HTTPS_PROXY": {}, "http_proxy": {}, "https_proxy": {}, "NO_PROXY": {}, "no_proxy": {},
+	"NODE_EXTRA_CA_CERTS": {}, "SSL_CERT_FILE": {}, "REQUESTS_CA_BUNDLE": {}, "CURL_CA_BUNDLE": {}, "GIT_SSL_CAINFO": {},
+}
+
+// caScript writes the CA, read on its standard input, to CAFile, and the
+// first of the bundle paths it is given that exists followed by the CA to
+// CABundleFile, both 0644; it prints "no bundle" when none exists.
+const caScript = `set -e; umask 022; d="$HOME/.outpost"; mkdir -p "$d"
+cat > "$d/ca.pem.new"
+bundle=""
+for p in "$@"; do if [ -f "$p" ]; then bundle="$p"; break; fi; done
+if [ -n "$bundle" ]; then cat "$bundle" "$d/ca.pem.new" > "$d/ca-bundle.pem.new"; else cp "$d/ca.pem.new" "$d/ca-bundle.pem.new"; echo "no bundle"; fi
+chmod 0644 "$d/ca.pem.new" "$d/ca-bundle.pem.new"
+mv "$d/ca.pem.new" "$d/ca.pem"; mv "$d/ca-bundle.pem.new" "$d/ca-bundle.pem"`
+
+// installCA writes the CA files in the container id, at every start before
+// any script runs, and tells the member when the image has no CA bundle.
+func (r *Runner) installCA(ctx context.Context, t *task, id string) error {
+	proc, err := r.engine().Exec(ctx, id, engine.ExecSpec{
+		Cmd: append([]string{"sh", "-c", caScript, "sh"}, r.opts.CABundlePaths...), Env: baseEnv(nil),
+		Workdir: agent.Home, User: agent.User, MergeStderr: true,
+	})
+	if err != nil {
+		return failed("writing the CA files: %s", err.Error())
+	}
+	go func() {
+		_, _ = proc.Stdin().Write(r.opts.ProxyCA)
+		_ = proc.Stdin().Close()
+	}()
+	out, _ := io.ReadAll(io.LimitReader(proc.Stdout(), maxOutput))
+	code, err := proc.Wait()
+	if err != nil {
+		return failed("writing the CA files: %s", err.Error())
+	}
+	if code != 0 {
+		return failed("%s", withOutput(fmt.Sprintf("writing the CA files: exit code %d", code), string(out)))
+	}
+	if strings.TrimSpace(string(out)) == "no bundle" {
+		r.notice(ctx, t, MsgNoCABundle)
+	}
+	return nil
+}
+
+// withOutpostEnv answers the environment given with the proxy and CA
+// variables of task t's session: the egress proxy's URL with the task's own
+// credentials, on the session URL's host and the egress proxy's port, and
+// the CA files.
+func (r *Runner) withOutpostEnv(ctx context.Context, t *task, given map[string]string) (map[string]string, error) {
+	env := maps.Clone(given)
+	if env == nil {
+		env = map[string]string{}
+	}
+	if r.egressPort != nil {
+		var secret string
+		if err := r.db.QueryRowContext(ctx, `SELECT proxy_secret FROM outpost_tasks WHERE id = ?`, t.id).Scan(&secret); err != nil {
+			return nil, err
+		}
+		host := ""
+		if r.sessionURL != nil {
+			if u, err := url.Parse(r.sessionURL()); err == nil {
+				host = u.Hostname()
+			}
+		}
+		proxy := fmt.Sprintf("http://t%d:%s@%s", t.number, secret, net.JoinHostPort(host, r.egressPort()))
+		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			env[k] = proxy
+		}
+		env["NO_PROXY"], env["no_proxy"] = noProxy, noProxy
+	}
+	env["NODE_EXTRA_CA_CERTS"] = CAFile
+	for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"} {
+		env[k] = CABundleFile
+	}
+	return env, nil
 }

@@ -52,8 +52,14 @@ func TestCodex_OneExecPerTurn(t *testing.T) {
 		if spec.User != "1000:1000" || spec.Workdir != "/outpost/repo" {
 			t.Fatalf("exec as %q in %q, want 1000:1000 in /outpost/repo", spec.User, spec.Workdir)
 		}
-		if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env["OPENAI_API_KEY"] != "sk-test" || spec.Env["CODEX_API_KEY"] != "sk-test" {
-			t.Fatalf("environment %v, want HOME, PATH and the API key", spec.Env)
+		if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env["OPENAI_API_KEY"] != "outpost:credential:OPENAI_API_KEY" ||
+			spec.Env["CODEX_API_KEY"] != "outpost:credential:CODEX_API_KEY" {
+			t.Fatalf("environment %v, want HOME, PATH and the API key's placeholders", spec.Env)
+		}
+		for k, v := range spec.Env {
+			if strings.Contains(v, "sk-test") {
+				t.Fatalf("the exec holds the API key in %s", k)
+			}
 		}
 	}
 }

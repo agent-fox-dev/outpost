@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -31,7 +32,7 @@ func newServeCmd() *cobra.Command {
 		Annotations: map[string]string{"auth": "none"},
 		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			limits, err := taskLimits(cmd, taskCPUs, taskMemoryMB, maxAwake, os.Getenv)
+			opts, err := serveOptions(cmd, os.Getenv)
 			if err != nil {
 				return &server.StartError{Err: err}
 			}
@@ -39,19 +40,7 @@ func newServeCmd() *cobra.Command {
 			if eng == nil {
 				eng = engine.NewPodman(engine.ResolveSocket(engineSocket, os.Getenv))
 			}
-			opts := server.Options{
-				AdminEmail:    firstSet(adminEmail, os.Getenv("OUTPOST_ADMIN_EMAIL")),
-				TeamName:      firstSet(teamName, os.Getenv("OUTPOST_TEAM_NAME"), "team"),
-				Stdout:        cmd.OutOrStdout(),
-				Engine:        eng,
-				TaskCPUs:      limits.cpus,
-				TaskMemoryMB:  limits.memoryMB,
-				MaxAwake:      limits.maxAwake,
-				SessionURL:    sessionURL,
-				TaskNetwork:   firstSet(taskNetwork, os.Getenv("OUTPOST_TASK_NETWORK"), "outpost"),
-				NotifyCommand: firstSet(notifyCommand, os.Getenv("OUTPOST_NOTIFY_COMMAND")),
-				EgressAddr:    firstSet(egressAddr, os.Getenv("OUTPOST_EGRESS_ADDR"), server.DefaultEgressAddr),
-			}
+			opts.Engine = eng
 			testOptions(&opts)
 			s, err := server.New(cmd.Context(), opts)
 			if err != nil {
@@ -70,8 +59,52 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&notifyCommand, "notify-command", "", "a command run with sh -c for each workspace turning red or held and each decision, the event as JSON on its standard input (env OUTPOST_NOTIFY_COMMAND)")
 	cmd.Flags().StringVar(&taskNetwork, "task-network", "", "the container network task containers join, on which the server reaches their services (env OUTPOST_TASK_NETWORK, default outpost)")
 	cmd.Flags().StringVar(&egressAddr, "egress-addr", "", "the address of the egress proxy the auto sessions' programs reach the network through (env OUTPOST_EGRESS_ADDR, default "+server.DefaultEgressAddr+")")
+	cmd.Flags().StringArray("proxy-gitlab-host", nil, "a self-managed GitLab host the egress proxy gives GITLAB_TOKEN to besides gitlab.com, repeatable (env OUTPOST_PROXY_GITLAB_HOSTS, comma-separated)")
 	cmd.Flags().StringVar(&engineSocket, "engine-socket", "", "the container engine's socket, unix:///path or tcp://host:port (env OUTPOST_ENGINE_SOCKET, else CONTAINER_HOST, default "+engine.DefaultSocket+")")
 	return cmd
+}
+
+// serveOptions builds the server's options from serve's flags, each else
+// its environment variable as getenv gives it.
+func serveOptions(cmd *cobra.Command, getenv func(string) string) (server.Options, error) {
+	flags := cmd.Flags()
+	str := func(name string) string { v, _ := flags.GetString(name); return v }
+	cpus, _ := flags.GetFloat64("task-cpus")
+	memoryMB, _ := flags.GetInt("task-memory-mb")
+	maxAwake, _ := flags.GetInt("max-awake")
+	limits, err := taskLimits(cmd, cpus, memoryMB, maxAwake, getenv)
+	if err != nil {
+		return server.Options{}, err
+	}
+	gitlab, _ := flags.GetStringArray("proxy-gitlab-host")
+	if len(gitlab) == 0 {
+		gitlab = splitHosts(getenv("OUTPOST_PROXY_GITLAB_HOSTS"))
+	}
+	return server.Options{
+		AdminEmail:       firstSet(str("admin-email"), getenv("OUTPOST_ADMIN_EMAIL")),
+		TeamName:         firstSet(str("team-name"), getenv("OUTPOST_TEAM_NAME"), "team"),
+		Stdout:           cmd.OutOrStdout(),
+		TaskCPUs:         limits.cpus,
+		TaskMemoryMB:     limits.memoryMB,
+		MaxAwake:         limits.maxAwake,
+		SessionURL:       str("session-url"),
+		TaskNetwork:      firstSet(str("task-network"), getenv("OUTPOST_TASK_NETWORK"), "outpost"),
+		NotifyCommand:    firstSet(str("notify-command"), getenv("OUTPOST_NOTIFY_COMMAND")),
+		EgressAddr:       firstSet(str("egress-addr"), getenv("OUTPOST_EGRESS_ADDR"), server.DefaultEgressAddr),
+		ProxyGitLabHosts: gitlab,
+	}, nil
+}
+
+// splitHosts splits a comma-separated list of hosts, dropping the spaces
+// around each and the empty ones.
+func splitHosts(list string) []string {
+	var hosts []string
+	for _, h := range strings.Split(list, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
 }
 
 // pingEngine pings the container engine and logs a warning when it does not

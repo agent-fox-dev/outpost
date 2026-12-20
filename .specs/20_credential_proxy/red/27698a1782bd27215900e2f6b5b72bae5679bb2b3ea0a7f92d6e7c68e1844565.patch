@@ -1,0 +1,422 @@
+diff --git a/internal/agent/claude_test.go b/internal/agent/claude_test.go
+index 53fb226..6b0242b 100644
+--- a/internal/agent/claude_test.go
++++ b/internal/agent/claude_test.go
+@@ -75,8 +75,15 @@ func TestClaude_OneExecPerSession(t *testing.T) {
+ 			if spec.User != "1000:1000" || spec.Workdir != "/outpost/repo" || spec.MergeStderr {
+ 				t.Fatalf("exec as %q in %q (merged %v), want 1000:1000 in /outpost/repo with standard error apart", spec.User, spec.Workdir, spec.MergeStderr)
+ 			}
+-			if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env[tc.credVar] != tc.session.Credential {
+-				t.Fatalf("environment %v, want HOME, PATH and %s", spec.Env, tc.credVar)
++			// The credential stays on the server: the agent gets its
++			// variable's placeholder.
++			if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env[tc.credVar] != "outpost:credential:"+tc.credVar {
++				t.Fatalf("environment %v, want HOME, PATH and %s's placeholder", spec.Env, tc.credVar)
++			}
++			for k, v := range spec.Env {
++				if strings.Contains(v, tc.session.Credential) || strings.Contains(strings.Join(spec.Cmd, " "), tc.session.Credential) {
++					t.Fatalf("the exec holds the credential in %s or its command", k)
++				}
+ 			}
+ 			for k, v := range tc.session.Env {
+ 				if k != "HOME" && spec.Env[k] != v {
+diff --git a/internal/agent/codex_test.go b/internal/agent/codex_test.go
+index 745174d..26bd37c 100644
+--- a/internal/agent/codex_test.go
++++ b/internal/agent/codex_test.go
+@@ -52,8 +52,14 @@ func TestCodex_OneExecPerTurn(t *testing.T) {
+ 		if spec.User != "1000:1000" || spec.Workdir != "/outpost/repo" {
+ 			t.Fatalf("exec as %q in %q, want 1000:1000 in /outpost/repo", spec.User, spec.Workdir)
+ 		}
+-		if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env["OPENAI_API_KEY"] != "sk-test" || spec.Env["CODEX_API_KEY"] != "sk-test" {
+-			t.Fatalf("environment %v, want HOME, PATH and the API key", spec.Env)
++		if spec.Env["HOME"] != "/outpost/home" || spec.Env["PATH"] != agent.Path || spec.Env["OPENAI_API_KEY"] != "outpost:credential:OPENAI_API_KEY" ||
++			spec.Env["CODEX_API_KEY"] != "outpost:credential:CODEX_API_KEY" {
++			t.Fatalf("environment %v, want HOME, PATH and the API key's placeholders", spec.Env)
++		}
++		for k, v := range spec.Env {
++			if strings.Contains(v, "sk-test") {
++				t.Fatalf("the exec holds the API key in %s", k)
++			}
+ 		}
+ 	}
+ }
+diff --git a/internal/guard/review_test.go b/internal/guard/review_test.go
+index 8d94e01..f4ed779 100644
+--- a/internal/guard/review_test.go
++++ b/internal/guard/review_test.go
+@@ -1,7 +1,13 @@
+ package guard_test
+ 
+ import (
++	"bufio"
++	"context"
++	"crypto/tls"
++	"crypto/x509"
+ 	"encoding/json"
++	"io/fs"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+@@ -15,6 +21,8 @@ import (
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+ 	"github.com/agent-fox-dev/outpost/internal/guard"
++	"github.com/agent-fox-dev/outpost/internal/intercept"
++	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ 	"github.com/agent-fox-dev/outpost/internal/tasks"
+ )
+@@ -217,12 +225,12 @@ func TestReview_Allows(t *testing.T) {
+ 			t.Fatalf("the reviewer's prompt does not hold %q:\n%s", s, prompt)
+ 		}
+ 	}
+-	if e.Env["HOME"] != "/outpost/home" || e.Env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("ada-key") ||
++	if e.Env["HOME"] != "/outpost/home" || e.Env["ANTHROPIC_API_KEY"] != "outpost:credential:REVIEWER_ANTHROPIC_API_KEY" ||
+ 		!strings.HasPrefix(e.Env["CLAUDE_CONFIG_DIR"], "/outpost/home/.outpost/review-config/") {
+ 		t.Fatalf("the reviewer's environment %v", e.Env)
+ 	}
+ 	for k := range e.Env {
+-		if k != "HOME" && k != "PATH" && k != "ANTHROPIC_API_KEY" && k != "CLAUDE_CONFIG_DIR" {
++		if k != "HOME" && k != "PATH" && k != "ANTHROPIC_API_KEY" && k != "CLAUDE_CONFIG_DIR" && !slices.Contains(proxyVars, k) {
+ 			t.Fatalf("the reviewer's environment holds %s: %v", k, e.Env)
+ 		}
+ 	}
+@@ -242,6 +250,112 @@ func TestReview_Allows(t *testing.T) {
+ 	g.WaitState(t, n, "idle")
+ }
+ 
++// proxyVars are the eleven variables of the egress proxy and its CA.
++var proxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
++	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"}
++
++func TestReview_OwnersCredentialStaysOnTheServer(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct{ kind, variable, header, scheme string }{
++		{"api_key", "ANTHROPIC_API_KEY", "x-api-key", ""},
++		{"subscription", "CLAUDE_CODE_OAUTH_TOKEN", "Authorization", "Bearer "},
++	} {
++		t.Run(tc.kind, func(t *testing.T) {
++			t.Parallel()
++			g := newGuarded(t)
++			// The task runs on a team key; its owner connects their own
++			// account after.
++			if r := g.Do(t, http.MethodDelete, "/api/v1/me/accounts/"+g.A.Account.ID, g.A.Key, nil); r.Status != http.StatusNoContent && r.Status != http.StatusOK {
++				t.Fatalf("removing A's account: status %d %s", r.Status, r.Body)
++			}
++			g.AddTeamKey(t, g.Admin.Key, "claude-code", "team-key")
++			n, _ := g.task(t, map[string]any{"mode": "auto"})
++			g.WaitState(t, n, "idle")
++			g.ConnectAccount(t, g.A.Key, "claude-code", tc.kind, "own-"+tc.kind)
++			owner := servertest.AccountCredential("own-" + tc.kind)
++
++			g.setReviewer(t, n, "allow")
++			g.send(t, n, `tool Write {"file_path":"/outpost/home/x","content":"a"}`)
++			held := g.eventWith(t, n, map[string]any{"kind": "write", "state": "held"})
++			g.eventWith(t, n, map[string]any{"id": held["id"], "state": "allowed", "by": "reviewer"})
++			g.WaitState(t, n, "idle")
++
++			execs := reviewerExecs(g, n)
++			if len(execs) != 1 {
++				t.Fatalf("%d reviewer execs, want 1", len(execs))
++			}
++			env := execs[0].Env
++			if env[tc.variable] != "outpost:credential:REVIEWER_"+tc.variable {
++				t.Fatalf("the reviewer's %s is %q, want its REVIEWER_ placeholder", tc.variable, env[tc.variable])
++			}
++			for _, k := range proxyVars {
++				if env[k] == "" {
++					t.Fatalf("the reviewer's environment lacks %s: %v", k, env)
++				}
++			}
++			for _, e := range execsOf(g, n) {
++				line := strings.Join(e.Cmd, " ")
++				for _, v := range e.Env {
++					line += "\n" + v
++				}
++				if strings.Contains(line, owner) {
++					t.Fatalf("the exec %q holds the owner's credential", e.Cmd)
++				}
++			}
++			_ = filepath.WalkDir(g.Local.VolumeDir(tasks.ContainerName(n)), func(path string, d fs.DirEntry, err error) error {
++				if err == nil && !d.IsDir() {
++					if b, _ := os.ReadFile(path); strings.Contains(string(b), owner) {
++						t.Errorf("%s holds the owner's credential", path)
++					}
++				}
++				return nil
++			})
++
++			ctx := context.Background()
++			if got, _ := g.Tasks().Credential(ctx, n, "REVIEWER_"+tc.variable); got != owner {
++				t.Fatalf("REVIEWER_%s is answered with %q, want the owner's credential", tc.variable, got)
++			}
++			if got, _ := g.Tasks().Credential(ctx, n, "ANTHROPIC_API_KEY"); got != servertest.TeamKeyCredential("claude-code", "team-key") {
++				t.Fatalf("ANTHROPIC_API_KEY is answered with %q, want the team key", got)
++			}
++
++			// The placeholder reaches api.anthropic.com as the owner's
++			// credential.
++			u := intercepttest.NewUpstream(t)
++			ca, err := intercept.NewCA()
++			if err != nil {
++				t.Fatal(err)
++			}
++			ic := &intercept.Interceptor{CA: ca, Bindings: intercept.NewBindings(nil), Source: g.Tasks(), Roots: u.Roots(),
++				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
++					return (&net.Dialer{}).DialContext(ctx, network, u.Addr())
++				}}
++			client, server := net.Pipe()
++			go ic.ServeConnect(ctx, n, "api.anthropic.com:443", server)
++			defer client.Close()
++			_ = client.SetDeadline(time.Now().Add(20 * time.Second))
++			if resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodConnect}); err != nil || resp.StatusCode != http.StatusOK {
++				t.Fatalf("the CONNECT's answer: %v %v", resp, err)
++			}
++			pool := x509.NewCertPool()
++			pool.AppendCertsFromPEM(ca.CertPEM())
++			tc2 := tls.Client(client, &tls.Config{RootCAs: pool, ServerName: "api.anthropic.com"})
++			req, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
++			req.Header.Set(tc.header, tc.scheme+"outpost:credential:REVIEWER_"+tc.variable)
++			if err := req.Write(tc2); err != nil {
++				t.Fatal(err)
++			}
++			if resp, err := http.ReadResponse(bufio.NewReader(tc2), req); err != nil || resp.StatusCode != http.StatusOK {
++				t.Fatalf("the request's answer: %v %v", resp, err)
++			}
++			got := u.Requests("api.anthropic.com")
++			if len(got) != 1 || got[0].Header.Get(tc.header) != tc.scheme+owner {
++				t.Fatalf("api.anthropic.com received %d requests, want one with the owner's credential", len(got))
++			}
++		})
++	}
++}
++
+ func TestReview_Defaults(t *testing.T) {
+ 	t.Parallel()
+ 	s := servertest.NewSessions(t)
+diff --git a/internal/tasks/drive_test.go b/internal/tasks/drive_test.go
+index cdec680..23e8fb3 100644
+--- a/internal/tasks/drive_test.go
++++ b/internal/tasks/drive_test.go
+@@ -111,8 +111,11 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
+ 	if len(execs) != 2 || !slices.Contains(last.Cmd, "--resume") {
+ 		t.Fatalf("the agent was not restarted with --resume for b's turn: %d execs, the last %q", len(execs), last.Cmd)
+ 	}
+-	if last.Env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("b-key") || last.Env["A_SECRET"] != "a-secret" {
+-		t.Fatalf("b's turn ran with ANTHROPIC_API_KEY %q and A_SECRET %q", last.Env["ANTHROPIC_API_KEY"], last.Env["A_SECRET"])
++	// The agent holds its credential's placeholder; the proxy answers it
++	// with the account of the turn.
++	if got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY"); last.Env["ANTHROPIC_API_KEY"] != "outpost:credential:ANTHROPIC_API_KEY" ||
++		got != servertest.AccountCredential("b-key") || last.Env["A_SECRET"] != "a-secret" {
++		t.Fatalf("b's turn ran with ANTHROPIC_API_KEY %q answered %q and A_SECRET %q", last.Env["ANTHROPIC_API_KEY"], got, last.Env["A_SECRET"])
+ 	}
+ 	evs := s.transcriptOf(t, n)
+ 	checkTurn(t, turnBefore(t, evs, "say 1"), "", "", s.A.Account.ID, "api_key", false)
+@@ -121,8 +124,9 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
+ 	s.SendMessage(t, s.A.Key, n, "again", "")
+ 	s.waitEcho(t, n, "again")
+ 	execs = s.agentExecs(n)
+-	if last = execs[len(execs)-1]; len(execs) != 3 || last.Env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("a-key") {
+-		t.Fatalf("a's turn after b's: %d execs, the last with %q", len(execs), last.Env["ANTHROPIC_API_KEY"])
++	got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY")
++	if last = execs[len(execs)-1]; len(execs) != 3 || got != servertest.AccountCredential("a-key") {
++		t.Fatalf("a's turn after b's: %d execs, ANTHROPIC_API_KEY answered %q", len(execs), got)
+ 	}
+ 	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "again"), s.A.ID, "a", s.A.Account.ID, "api_key", false)
+ 
+@@ -173,7 +177,7 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
+ 	s.waitEcho(t, n, "from d")
+ 	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "from d"), s.D.ID, "d", key.ID, "api_key", true)
+ 	execs = s.agentExecs(n)
+-	if got := execs[len(execs)-1].Env["ANTHROPIC_API_KEY"]; got != servertest.TeamKeyCredential("claude-code", "shared") {
++	if got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY"); got != servertest.TeamKeyCredential("claude-code", "shared") {
+ 		t.Fatalf("d's turn ran with %q, want the team key", got)
+ 	}
+ }
+diff --git a/internal/tasks/proxy_e2e_test.go b/internal/tasks/proxy_e2e_test.go
+index fd6e2b7..adf326c 100644
+--- a/internal/tasks/proxy_e2e_test.go
++++ b/internal/tasks/proxy_e2e_test.go
+@@ -22,6 +22,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/agent-fox-dev/outpost/internal/accounts"
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+ 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+ 	"github.com/agent-fox-dev/outpost/internal/server"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+@@ -528,3 +529,55 @@ func TestProxy_CodexRefreshFails(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestProxy_AgentCredential(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct {
++		name, agent, kind, model, host, variable, header, scheme string
++	}{
++		{"claude-code api_key", "claude-code", "api_key", "sonnet", "api.anthropic.com", "ANTHROPIC_API_KEY", "x-api-key", ""},
++		{"claude-code subscription", "claude-code", "subscription", "opus", "api.anthropic.com", "CLAUDE_CODE_OAUTH_TOKEN", "Authorization", "Bearer "},
++		{"codex api_key, OPENAI_API_KEY", "codex", "api_key", "gpt-5", "api.openai.com", "OPENAI_API_KEY", "Authorization", "Bearer "},
++		{"codex api_key, CODEX_API_KEY", "codex", "api_key", "gpt-5", "chatgpt.com", "CODEX_API_KEY", "Authorization", "Bearer "},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			p := newEgressed(t, nil)
++			_, ownerKey := p.s.MakeMember(t, "own")
++			p.s.ConnectAccount(t, ownerKey, tc.agent, tc.kind, "owner-acct")
++			bID, bKey := p.s.MakeMember(t, "bea")
++			p.s.ConnectAccount(t, bKey, tc.agent, tc.kind, "bea-acct")
++			command := `curl -sS -H "` + tc.header + `: ` + tc.scheme + `$` + tc.variable + `" https://` + tc.host + `/v1/ping`
++			prompt := "tool " + command
++			if tc.agent == "claude-code" {
++				b, _ := json.Marshal(map[string]string{"command": command})
++				prompt = "tool Bash " + string(b)
++			}
++			n := p.create(t, ownerKey, map[string]any{"workspace": "web", "agent": tc.agent, "model": tc.model, "prompt": prompt, "mode": "full"}).Number
++			p.waitState(t, n, "idle")
++			seen := func(i int) string {
++				eventually(t, fmt.Sprintf("request %d to %s", i+1, tc.host), func() bool { return len(p.u.Requests(tc.host)) > i })
++				return p.u.Requests(tc.host)[i].Header.Get(tc.header)
++			}
++			if got := seen(0); got != tc.scheme+servertest.AccountCredential("owner-acct") {
++				t.Fatalf("%s received %s %q, want the owner's credential", tc.host, tc.header, got)
++			}
++			// The agent sent the placeholder: the proxy put the credential in.
++			rec, err := agenttest.ReadRecord(filepath.Join(p.eng.VolumeDir(containerName(n)), "home"))
++			if err != nil || len(rec.Runs) == 0 || rec.Runs[0].Env[tc.variable] != "outpost:credential:"+tc.variable {
++				t.Fatalf("the agent ran with %s other than its placeholder (%v)", tc.variable, err)
++			}
++
++			// A Driver's turn runs on the Driver's account.
++			if r := p.s.Do(t, http.MethodPut, taskPath(n, "grants/"+bID), ownerKey, map[string]any{"role": "driver"}); r.Status != http.StatusOK && r.Status != http.StatusNoContent {
++				t.Fatalf("granting b driver: status %d %s", r.Status, r.Body)
++			}
++			if r := p.s.Do(t, http.MethodPost, taskPath(n, "messages"), bKey, map[string]any{"text": prompt}); r.Status != http.StatusCreated {
++				t.Fatalf("b's message: status %d %s", r.Status, r.Body)
++			}
++			if got := seen(1); got != tc.scheme+servertest.AccountCredential("bea-acct") {
++				t.Fatalf("on b's turn %s received %s %q, want b's credential", tc.host, tc.header, got)
++			}
++		})
++	}
++}
+diff --git a/internal/tasks/start_test.go b/internal/tasks/start_test.go
+index 0ac69d4..9af370b 100644
+--- a/internal/tasks/start_test.go
++++ b/internal/tasks/start_test.go
+@@ -265,7 +265,10 @@ func TestStartSession_Isolation(t *testing.T) {
+ 				rt.Fatalf("task %d: resume's environment %v, want %v", n, resume[0].Env, wantResume)
+ 			}
+ 			wantAgent := maps.Clone(wantResume)
+-			wantAgent["ANTHROPIC_API_KEY"] = credentialOf[task.owner]
++			wantAgent["ANTHROPIC_API_KEY"] = "outpost:credential:ANTHROPIC_API_KEY"
++			if got, _ := f.s.Tasks().Credential(bg(), n, "ANTHROPIC_API_KEY"); got != credentialOf[task.owner] {
++				rt.Fatalf("task %d's ANTHROPIC_API_KEY is answered with %q, want its owner's credential", n, got)
++			}
+ 			// The guard's settings, and git's hooks pinned to its own.
+ 			maps.Copy(wantAgent, map[string]string{
+ 				"OUTPOST_SESSION_URL": f.s.Server().SessionURL(), "OUTPOST_TASK": fmt.Sprint(n),
+@@ -363,7 +366,7 @@ func TestStartSession_Isolation(t *testing.T) {
+ 			t.Fatalf("%d agent execs, want one", len(agents))
+ 		}
+ 		env := agents[0].Env
+-		if env["HOME"] != homeDir || env["PATH"] != agent.Path || env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("mine") {
++		if env["HOME"] != homeDir || env["PATH"] != agent.Path || env["ANTHROPIC_API_KEY"] != "outpost:credential:ANTHROPIC_API_KEY" {
+ 			t.Fatalf("the agent's HOME %q, PATH %q, ANTHROPIC_API_KEY %q: a secret won over Outpost's own", env["HOME"], env["PATH"], env["ANTHROPIC_API_KEY"])
+ 		}
+ 		for _, name := range []string{"OUTPOST_X", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"} {
+@@ -489,6 +492,71 @@ func TestStartSession_CodexLoginLacksField(t *testing.T) {
+ 	}
+ }
+ 
++// holdsAny reports where under dir, or in the execs of task n, any of the
++// secrets is: "" for nowhere.
++func (f *fixture) holdsAny(t *testing.T, n int64, secrets ...string) string {
++	t.Helper()
++	for _, e := range f.execsOf(n) {
++		line := strings.Join(e.Cmd, " ")
++		for k, v := range e.Env {
++			line += "\n" + k + "=" + v
++		}
++		for _, s := range secrets {
++			if strings.Contains(line, s) {
++				return fmt.Sprintf("the exec %q", e.Cmd)
++			}
++		}
++	}
++	found := ""
++	_ = filepath.WalkDir(f.eng.VolumeDir(containerName(n)), func(path string, d os.DirEntry, err error) error {
++		if err != nil || d.IsDir() || found != "" {
++			return nil
++		}
++		b, _ := os.ReadFile(path)
++		for _, s := range secrets {
++			if strings.Contains(string(b), s) {
++				found = path
++			}
++		}
++		return nil
++	})
++	return found
++}
++
++func TestStartSession_CredentialNowhere(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.gitWorkspace(t, "web", nil)
++	for _, tc := range []struct{ login, agent, kind, model string }{
++		{"nai", "claude-code", "api_key", "sonnet"},
++		{"nas", "claude-code", "subscription", "opus"},
++		{"noa", "codex", "api_key", "gpt-5"},
++		{"nos", "codex", "subscription", "gpt-5-codex"},
++	} {
++		t.Run(tc.agent+" "+tc.kind, func(t *testing.T) {
++			t.Parallel()
++			_, key := f.s.MakeMember(t, tc.login)
++			secrets := []string{servertest.AccountCredential("acct-" + tc.login)}
++			if tc.agent == "codex" && tc.kind == "subscription" {
++				auth := servertest.CodexAuthJSON(t, time.Now().Add(2*time.Hour))
++				login, _ := accounts.ParseAuthJSON([]byte(auth))
++				secrets = []string{login.AccessToken, login.RefreshToken, login.IDToken}
++				f.s.ConnectAccountCredential(t, key, tc.agent, tc.kind, "acct-"+tc.login, auth)
++			} else {
++				f.s.ConnectAccount(t, key, tc.agent, tc.kind, "acct-"+tc.login)
++			}
++			n := f.create(t, key, map[string]any{"workspace": "web", "agent": tc.agent, "model": tc.model, "prompt": "hello"}).Number
++			f.waitState(t, n, "idle")
++			if !hasAgentText(f.transcript(t, key, n), "echo: hello") {
++				t.Fatal("the turn did not run")
++			}
++			if where := f.holdsAny(t, n, secrets...); where != "" {
++				t.Fatalf("%s holds the credential", where)
++			}
++		})
++	}
++}
++
+ func TestStartSession_AgentCredential(t *testing.T) {
+ 	t.Parallel()
+ 	f := newFixture(t)
+@@ -545,9 +613,17 @@ func TestStartSession_AgentCredential(t *testing.T) {
+ 					}
+ 					continue
+ 				}
+-				if want := place == tc.variable; (got == credential) != want {
+-					t.Errorf("%q holds %q; the credential belongs there: %v", place, got, want)
++				// The credential stays on the server: its variable holds the
++				// placeholder, and no place the credential.
++				if got == credential {
++					t.Errorf("%q holds the credential", place)
+ 				}
++				if place != "" && (got == "outpost:credential:"+place) != (place == tc.variable) {
++					t.Errorf("%q holds %q; the placeholder belongs there: %v", place, got, place == tc.variable)
++				}
++			}
++			if tc.agent == "codex" && tc.kind == "api_key" && run.Env["CODEX_API_KEY"] != "outpost:credential:CODEX_API_KEY" {
++				t.Errorf("CODEX_API_KEY holds %q, want its placeholder", run.Env["CODEX_API_KEY"])
+ 			}
+ 			if tc.variable == "" {
+ 				info, err := os.Stat(filepath.Join(home, ".codex", "auth.json"))

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
@@ -87,12 +89,16 @@ type Runner struct {
 	// sessionURL is the URL sessions reach the server at; nil gives them
 	// no MCP server.
 	sessionURL func() string
+	egressPort func() string
 
-	mu       sync.Mutex
-	closed   bool
-	locks    map[int64]*sync.Mutex
-	sessions map[int64]*session
-	procs    map[*trackedProc]struct{}
+	mu     sync.Mutex
+	closed bool
+	// refreshNoticed is when each task was last told that a Codex login
+	// could not be refreshed.
+	refreshNoticed map[int64]time.Time
+	locks          map[int64]*sync.Mutex
+	sessions       map[int64]*session
+	procs          map[*trackedProc]struct{}
 	// holds counts the holds open on each task (Hold), scripts the
 	// workspace scripts running for it.
 	holds   map[int64]int
@@ -164,6 +170,11 @@ func (r *Runner) Options() Options { return r.opts }
 // asked at each agent launch: the agent's MCP server is <url>/api/v1/mcp.
 // It is set before Recover.
 func (r *Runner) SetSessionURL(url func() string) { r.sessionURL = url }
+
+// SetEgressPort gives the runner the port of the egress proxy, asked at
+// each start: the sessions' proxy URL is on the session URL's host. It is
+// set before Recover.
+func (r *Runner) SetEgressPort(port func() string) { r.egressPort = port }
 
 // revoke revokes every token of task n's session, which has ended.
 func (r *Runner) revoke(ctx context.Context, n int64) {
@@ -284,6 +295,170 @@ func (r *Runner) isClosed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.closed
+}
+
+// Credential answers the value task n's session holds for the variable
+// name, as the egress proxy puts it in place of its placeholder: from the
+// moment the session's start begins, resume included, until it ends; and
+// nothing, for any name, while the task is failed or archived.
+func (r *Runner) Credential(ctx context.Context, n int64, name string) (string, bool) {
+	var state, owner string
+	var archivedAt sql.NullString
+	if err := r.db.QueryRowContext(ctx, `SELECT state, archived_at, owner_id FROM outpost_tasks WHERE number = ?`, n).
+		Scan(&state, &archivedAt, &owner); err != nil || archivedAt.Valid || state == StateFailed || state == StateArchived {
+		return "", false
+	}
+	if v, ok := strings.CutPrefix(name, ReviewerPrefix); ok {
+		return r.reviewerCredential(ctx, owner, v)
+	}
+	r.mu.Lock()
+	s, ok := r.sessions[n]
+	var account storedAccount
+	var v string
+	if ok {
+		if s.run != nil {
+			account = s.run.account
+		}
+		v, ok = s.given[name]
+	}
+	r.mu.Unlock()
+	if name == accounts.CodexAccessToken && isCodexLogin(account) && r.opts.CodexLogins != nil {
+		tokens, err := r.opts.CodexLogins.Current(ctx, account.ID)
+		var refresh *accounts.RefreshError
+		switch {
+		case errors.As(err, &refresh):
+			r.refreshNotice(ctx, n, account.ID, refresh)
+		case err != nil:
+			r.log.Warn("reading a codex login", "task", n, "error", err)
+			return "", false
+		}
+		return tokens.AccessToken, true
+	}
+	if account.ID != "" && slices.Contains(agent.CredentialVars(account.Agent, account.Kind), name) {
+		// The agent's credential, of the account its current turn runs on.
+		opened, err := r.vault.Open(account.sealed)
+		if err != nil {
+			r.log.Warn("opening an agent's credential", "task", n, "error", err)
+			return "", false
+		}
+		return string(opened), true
+	}
+	return v, ok
+}
+
+// ReviewerPrefix begins the names of the reviewer's credential variables,
+// which the egress proxy answers with the owner's own claude-code
+// credential.
+const ReviewerPrefix = "REVIEWER_"
+
+// ReviewerKind is the kind of the owner's claude-code account the
+// reviewer runs on: their latest; sql.ErrNoRows when they have none.
+func ReviewerKind(ctx context.Context, db *sql.DB, owner string) (string, error) {
+	kind, _, err := reviewerAccount(ctx, db, owner)
+	return kind, err
+}
+
+func reviewerAccount(ctx context.Context, db *sql.DB, owner string) (string, []byte, error) {
+	var kind string
+	var sealed []byte
+	err := db.QueryRowContext(ctx, `SELECT kind, sealed FROM outpost_agent_accounts
+		WHERE owner_id = ? AND agent = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, owner, accounts.AgentClaudeCode).Scan(&kind, &sealed)
+	return kind, sealed, err
+}
+
+// reviewerCredential answers the reviewer's variable with the owner's
+// claude-code credential, when the variable is the one of its kind.
+func (r *Runner) reviewerCredential(ctx context.Context, owner, variable string) (string, bool) {
+	kind, sealed, err := reviewerAccount(ctx, r.db, owner)
+	if err != nil || !slices.Contains(agent.CredentialVars(accounts.AgentClaudeCode, kind), variable) {
+		return "", false
+	}
+	opened, err := r.vault.Open(sealed)
+	if err != nil {
+		r.log.Warn("opening the reviewer's credential", "error", err)
+		return "", false
+	}
+	return string(opened), true
+}
+
+// OutpostEnv is the egress proxy's and its CA's variables of task n's
+// execs.
+func (r *Runner) OutpostEnv(ctx context.Context, n int64) (map[string]string, error) {
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		return nil, err
+	}
+	return r.withOutpostEnv(ctx, t, nil)
+}
+
+// sessionCredential is what the driver gets for the account's credential:
+// a Codex subscription's container auth.json, else the placeholder of its
+// first variable. The credential itself stays on the server, which the
+// egress proxy answers the placeholders with.
+func (r *Runner) sessionCredential(ctx context.Context, t *task, account storedAccount) (string, error) {
+	if t.agent == accounts.AgentCodex && isCodexLogin(account) {
+		opened, err := r.vault.Open(account.sealed)
+		if err != nil {
+			return "", fmt.Errorf("opening the credential of task %d: %w", t.number, err)
+		}
+		return r.codexCredential(ctx, t, account, opened)
+	}
+	if vars := agent.CredentialVars(t.agent, account.Kind); len(vars) > 0 {
+		return intercept.Placeholder(vars[0]), nil
+	}
+	return "", nil
+}
+
+// isCodexLogin reports whether the account is a Codex ChatGPT login.
+func isCodexLogin(a storedAccount) bool {
+	return a.Agent == accounts.AgentCodex && a.Kind == accounts.KindSubscription
+}
+
+// codexCredential answers the session's credential of a Codex ChatGPT
+// login: the container's auth.json, made after any refresh. A login that
+// cannot be read fails the start; a refresh that fails goes on with the
+// stored tokens and tells the member.
+func (r *Runner) codexCredential(ctx context.Context, t *task, account storedAccount, stored []byte) (string, error) {
+	var tokens accounts.Tokens
+	var err error
+	if r.opts.CodexLogins == nil {
+		tokens, err = accounts.ParseAuthJSON(stored)
+	} else {
+		tokens, err = r.opts.CodexLogins.Current(ctx, account.ID)
+	}
+	var refresh *accounts.RefreshError
+	switch {
+	case errors.As(err, &refresh):
+		r.refreshNotice(ctx, t.number, account.ID, refresh)
+	case err != nil && strings.HasPrefix(err.Error(), "codex login: "):
+		return "", failed("%s", err.Error())
+	case err != nil:
+		return "", err
+	}
+	return string(accounts.ContainerAuthJSON(tokens, r.now())), nil
+}
+
+// refreshNotice tells task n's member that the Codex login of the account
+// could not be refreshed, at most once an hour.
+func (r *Runner) refreshNotice(ctx context.Context, n int64, accountID string, refresh *accounts.RefreshError) {
+	now := r.now()
+	r.mu.Lock()
+	last, told := r.refreshNoticed[n]
+	if told && now.Sub(last) < time.Hour {
+		r.mu.Unlock()
+		return
+	}
+	if r.refreshNoticed == nil {
+		r.refreshNoticed = map[int64]time.Time{}
+	}
+	r.refreshNoticed[n] = now
+	r.mu.Unlock()
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		r.log.Warn("telling a codex login's refresh failed", "task", n, "error", err)
+		return
+	}
+	r.notice(ctx, t, "the ChatGPT login of account "+accountID+" could not be refreshed: "+refresh.Reason+"; reconnect the account")
 }
 
 // session returns task n's session, made when it has none; r.mu is held.
@@ -479,6 +654,9 @@ func (r *Runner) enterSession(ctx context.Context, t *task, ws workspaces.Sessio
 	if err := r.resumeBranch(ctx, t, ws, id); err != nil {
 		return nil, err
 	}
+	if err := r.installCA(ctx, t, id); err != nil {
+		return nil, err
+	}
 	given, err := r.secretsFor(ctx, t)
 	if err != nil {
 		return nil, err
@@ -486,7 +664,7 @@ func (r *Runner) enterSession(ctx context.Context, t *task, ws workspaces.Sessio
 	r.mu.Lock()
 	r.session(t.number).given = given
 	r.mu.Unlock()
-	return given, nil
+	return r.withOutpostEnv(ctx, t, withPlaceholders(given))
 }
 
 // resumeWork runs the workspace's scripts and services in the started
@@ -609,30 +787,33 @@ func reservedName(name string) bool {
 	case "HOME", "PATH", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY":
 		return true
 	}
+	if _, ok := outpostVars[name]; ok {
+		return true
+	}
 	return strings.HasPrefix(name, "OUTPOST_")
 }
 
-// sessionSecrets answers the secrets of task t's latest start, or, when
-// this runner did not start it (a server restarted since), the secrets
-// read again and kept for the session.
-func (r *Runner) sessionSecrets(ctx context.Context, t *task) (map[string]string, error) {
+// sessionEnv answers the environment of task t's session: the secrets of
+// its latest start, or, when this runner did not start it (a server
+// restarted since), the secrets read again and kept for the session; and
+// the proxy and CA variables.
+func (r *Runner) sessionEnv(ctx context.Context, t *task) (map[string]string, error) {
 	r.mu.Lock()
 	var given map[string]string
 	if s, ok := r.sessions[t.number]; ok {
 		given = s.given
 	}
 	r.mu.Unlock()
-	if given != nil {
-		return given, nil
+	if given == nil {
+		var err error
+		if given, err = r.secretsFor(ctx, t); err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.session(t.number).given = given
+		r.mu.Unlock()
 	}
-	given, err := r.secretsFor(ctx, t)
-	if err != nil {
-		return nil, err
-	}
-	r.mu.Lock()
-	r.session(t.number).given = given
-	r.mu.Unlock()
-	return given, nil
+	return r.withOutpostEnv(ctx, t, withPlaceholders(given))
 }
 
 // secretsFor reads the secrets the session receives, leaves out each one
@@ -682,6 +863,23 @@ func (r *Runner) secretsFor(ctx context.Context, t *task) (map[string]string, er
 		return tx.Commit()
 	})
 	return given, err
+}
+
+// providerSecrets are the secrets given to resume and the agent as their
+// placeholders, which the egress proxy answers with their values at the
+// hosts they are bound to.
+var providerSecrets = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"}
+
+// withPlaceholders is the secrets given with each provider secret's value
+// replaced by its placeholder.
+func withPlaceholders(given map[string]string) map[string]string {
+	env := maps.Clone(given)
+	for _, name := range providerSecrets {
+		if _, ok := env[name]; ok {
+			env[name] = intercept.Placeholder(name)
+		}
+	}
+	return env
 }
 
 // storedAccount is an account or team key with its sealed credential.
@@ -743,9 +941,9 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 // held. The agent's session id is stored as soon as the driver knows it,
 // before the agent writes any event.
 func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[string]string, resume bool, account storedAccount) (*agentRun, error) {
-	credential, err := r.vault.Open(account.sealed)
+	credential, err := r.sessionCredential(ctx, t, account)
 	if err != nil {
-		return nil, fmt.Errorf("opening the credential of task %d: %w", t.number, err)
+		return nil, err
 	}
 	driver, err := agent.For(t.agent)
 	if err != nil {
@@ -763,7 +961,7 @@ func (r *Runner) runAgent(ctx context.Context, t *task, id string, given map[str
 	}
 	run, err := driver.Start(ctx, r.engine(), id, agent.Session{
 		Agent: t.agent, Model: t.model, SessionID: sessionID, MCP: mcp,
-		Credential: string(credential), CredentialKind: account.Kind, Env: given, Guard: r.guardOf(t.number),
+		Credential: credential, CredentialKind: account.Kind, Env: given, Guard: r.guardOf(t.number),
 		Logger: r.log.With("task", t.number),
 		OnSession: func(sid string) {
 			err := r.exec(context.Background(), `UPDATE outpost_tasks SET `+column+` = ? WHERE id = ?`, sid, t.id)
@@ -1061,14 +1259,16 @@ func (r *Runner) agentFor(ctx context.Context, t *task, account storedAccount) (
 			return ar, nil
 		}
 		if t.agent == accounts.AgentCodex {
-			credential, err := r.vault.Open(account.sealed)
+			credential, err := r.sessionCredential(ctx, t, account)
 			if err != nil {
-				return nil, fmt.Errorf("opening the credential of task %d: %w", t.number, err)
-			}
-			if err := ar.run.SetCredential(account.Kind, string(credential)); err != nil {
 				return nil, err
 			}
+			if err := ar.run.SetCredential(account.Kind, credential); err != nil {
+				return nil, err
+			}
+			r.mu.Lock()
 			ar.account = account
+			r.mu.Unlock()
 			return ar, nil
 		}
 		r.stopAgent(t.number)
@@ -1076,7 +1276,7 @@ func (r *Runner) agentFor(ctx context.Context, t *task, account storedAccount) (
 	if t.containerID == "" {
 		return nil, errors.New("the task has no container")
 	}
-	given, err := r.sessionSecrets(ctx, t)
+	given, err := r.sessionEnv(ctx, t)
 	if err != nil {
 		return nil, err
 	}

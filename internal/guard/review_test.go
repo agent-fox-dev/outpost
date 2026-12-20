@@ -1,7 +1,13 @@
 package guard_test
 
 import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +21,8 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/guard"
+	"github.com/agent-fox-dev/outpost/internal/intercept"
+	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 )
@@ -217,12 +225,12 @@ func TestReview_Allows(t *testing.T) {
 			t.Fatalf("the reviewer's prompt does not hold %q:\n%s", s, prompt)
 		}
 	}
-	if e.Env["HOME"] != "/outpost/home" || e.Env["ANTHROPIC_API_KEY"] != servertest.AccountCredential("ada-key") ||
+	if e.Env["HOME"] != "/outpost/home" || e.Env["ANTHROPIC_API_KEY"] != "outpost:credential:REVIEWER_ANTHROPIC_API_KEY" ||
 		!strings.HasPrefix(e.Env["CLAUDE_CONFIG_DIR"], "/outpost/home/.outpost/review-config/") {
 		t.Fatalf("the reviewer's environment %v", e.Env)
 	}
 	for k := range e.Env {
-		if k != "HOME" && k != "PATH" && k != "ANTHROPIC_API_KEY" && k != "CLAUDE_CONFIG_DIR" {
+		if k != "HOME" && k != "PATH" && k != "ANTHROPIC_API_KEY" && k != "CLAUDE_CONFIG_DIR" && !slices.Contains(proxyVars, k) {
 			t.Fatalf("the reviewer's environment holds %s: %v", k, e.Env)
 		}
 	}
@@ -240,6 +248,112 @@ func TestReview_Allows(t *testing.T) {
 	id, _ := g.requestOf(t, n, held["id"].(string))
 	g.answer(t, id, "yes")
 	g.WaitState(t, n, "idle")
+}
+
+// proxyVars are the eleven variables of the egress proxy and its CA.
+var proxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
+	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"}
+
+func TestReview_OwnersCredentialStaysOnTheServer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, variable, header, scheme string }{
+		{"api_key", "ANTHROPIC_API_KEY", "x-api-key", ""},
+		{"subscription", "CLAUDE_CODE_OAUTH_TOKEN", "Authorization", "Bearer "},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			t.Parallel()
+			g := newGuarded(t)
+			// The task runs on a team key; its owner connects their own
+			// account after.
+			if r := g.Do(t, http.MethodDelete, "/api/v1/me/accounts/"+g.A.Account.ID, g.A.Key, nil); r.Status != http.StatusNoContent && r.Status != http.StatusOK {
+				t.Fatalf("removing A's account: status %d %s", r.Status, r.Body)
+			}
+			g.AddTeamKey(t, g.Admin.Key, "claude-code", "team-key")
+			n, _ := g.task(t, map[string]any{"mode": "auto"})
+			g.WaitState(t, n, "idle")
+			g.ConnectAccount(t, g.A.Key, "claude-code", tc.kind, "own-"+tc.kind)
+			owner := servertest.AccountCredential("own-" + tc.kind)
+
+			g.setReviewer(t, n, "allow")
+			g.send(t, n, `tool Write {"file_path":"/outpost/home/x","content":"a"}`)
+			held := g.eventWith(t, n, map[string]any{"kind": "write", "state": "held"})
+			g.eventWith(t, n, map[string]any{"id": held["id"], "state": "allowed", "by": "reviewer"})
+			g.WaitState(t, n, "idle")
+
+			execs := reviewerExecs(g, n)
+			if len(execs) != 1 {
+				t.Fatalf("%d reviewer execs, want 1", len(execs))
+			}
+			env := execs[0].Env
+			if env[tc.variable] != "outpost:credential:REVIEWER_"+tc.variable {
+				t.Fatalf("the reviewer's %s is %q, want its REVIEWER_ placeholder", tc.variable, env[tc.variable])
+			}
+			for _, k := range proxyVars {
+				if env[k] == "" {
+					t.Fatalf("the reviewer's environment lacks %s: %v", k, env)
+				}
+			}
+			for _, e := range execsOf(g, n) {
+				line := strings.Join(e.Cmd, " ")
+				for _, v := range e.Env {
+					line += "\n" + v
+				}
+				if strings.Contains(line, owner) {
+					t.Fatalf("the exec %q holds the owner's credential", e.Cmd)
+				}
+			}
+			_ = filepath.WalkDir(g.Local.VolumeDir(tasks.ContainerName(n)), func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					if b, _ := os.ReadFile(path); strings.Contains(string(b), owner) {
+						t.Errorf("%s holds the owner's credential", path)
+					}
+				}
+				return nil
+			})
+
+			ctx := context.Background()
+			if got, _ := g.Tasks().Credential(ctx, n, "REVIEWER_"+tc.variable); got != owner {
+				t.Fatalf("REVIEWER_%s is answered with %q, want the owner's credential", tc.variable, got)
+			}
+			if got, _ := g.Tasks().Credential(ctx, n, "ANTHROPIC_API_KEY"); got != servertest.TeamKeyCredential("claude-code", "team-key") {
+				t.Fatalf("ANTHROPIC_API_KEY is answered with %q, want the team key", got)
+			}
+
+			// The placeholder reaches api.anthropic.com as the owner's
+			// credential.
+			u := intercepttest.NewUpstream(t)
+			ca, err := intercept.NewCA()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ic := &intercept.Interceptor{CA: ca, Bindings: intercept.NewBindings(nil), Source: g.Tasks(), Roots: u.Roots(),
+				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, u.Addr())
+				}}
+			client, server := net.Pipe()
+			go ic.ServeConnect(ctx, n, "api.anthropic.com:443", server)
+			defer client.Close()
+			_ = client.SetDeadline(time.Now().Add(20 * time.Second))
+			if resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodConnect}); err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("the CONNECT's answer: %v %v", resp, err)
+			}
+			pool := x509.NewCertPool()
+			pool.AppendCertsFromPEM(ca.CertPEM())
+			tc2 := tls.Client(client, &tls.Config{RootCAs: pool, ServerName: "api.anthropic.com"})
+			req, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
+			req.Header.Set(tc.header, tc.scheme+"outpost:credential:REVIEWER_"+tc.variable)
+			if err := req.Write(tc2); err != nil {
+				t.Fatal(err)
+			}
+			if resp, err := http.ReadResponse(bufio.NewReader(tc2), req); err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("the request's answer: %v %v", resp, err)
+			}
+			got := u.Requests("api.anthropic.com")
+			if len(got) != 1 || got[0].Header.Get(tc.header) != tc.scheme+owner {
+				t.Fatalf("api.anthropic.com received %d requests, want one with the owner's credential", len(got))
+			}
+		})
+	}
 }
 
 func TestReview_Defaults(t *testing.T) {

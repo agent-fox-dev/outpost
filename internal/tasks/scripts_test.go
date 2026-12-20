@@ -3,11 +3,14 @@ package tasks_test
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/servertest"
 )
 
 func TestScripts_SetupOnceResumeEveryStart(t *testing.T) {
@@ -95,7 +98,8 @@ func TestScripts_OnlyResumeGetsSecrets(t *testing.T) {
 	f.waitState(t, v.Number, "idle")
 
 	resume := lines(f.volumeFile(t, v.Number, "home/resume.env"))
-	for _, kv := range []string{"GH_TOKEN=gh-value", "NPM_TOKEN=npm-value"} {
+	// A provider secret is given as its placeholder.
+	for _, kv := range []string{"GH_TOKEN=outpost:credential:GH_TOKEN", "NPM_TOKEN=npm-value"} {
 		if !slices.Contains(resume, kv) {
 			t.Errorf("resume's environment lacks %s: %q", kv, resume)
 		}
@@ -239,5 +243,139 @@ func TestScripts_RecordsSecretAndTeamKeyUse(t *testing.T) {
 	}
 	if uses := f.auditOfTask(t, audit.ActionSecretUse, own.Number); len(uses) != 2 {
 		t.Fatalf("the second task recorded %d secret.use entries, want 2", len(uses))
+	}
+}
+
+// caFile reads the volume's file of task n under home/.outpost, failing
+// the test unless its mode is 0644.
+func (f *fixture) caFile(t *testing.T, n int64, name string) string {
+	t.Helper()
+	path := filepath.Join(f.eng.VolumeDir(containerName(n)), "home", ".outpost", name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("%s has mode %o, want 644", name, info.Mode().Perm())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// repoFile reads the file of task n's repository.
+func (f *fixture) repoFile(t *testing.T, n int64, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.eng.VolumeDir(containerName(n)), "repo", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// copyCA is a script line copying the CA files into the repository's
+// directory dir.
+func copyCA(dir string) string {
+	return `mkdir -p ` + dir + ` && cp "$HOME/.outpost/ca.pem" "$HOME/.outpost/ca-bundle.pem" ` + dir + "/\n"
+}
+
+func TestScripts_CAFilesBeforeTheScripts(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	paths := []string{filepath.Join(dir, "first.crt"), filepath.Join(dir, "second.crt"), filepath.Join(dir, "third.crt")}
+	for _, tc := range []struct {
+		name  string
+		exist []int
+		first int
+	}{
+		{"all three exist", []int{0, 1, 2}, 0},
+		{"only the second", []int{1}, 1},
+		{"only the third", []int{2}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bundles := make([]string, len(paths))
+			for i := range paths {
+				bundles[i] = filepath.Join(t.TempDir(), filepath.Base(paths[i]))
+			}
+			for _, i := range tc.exist {
+				if err := os.WriteFile(bundles[i], []byte(fmt.Sprintf("bundle %d of %s\n", i, tc.name)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := newFixture(t, servertest.WithCABundlePaths(bundles...))
+			f.gitWorkspace(t, "web", scripts(copyCA(".setup-saw"), copyCA(".resume-saw")))
+			// The first start fails at resume, after setup ran.
+			f.eng.FailExec(".agents/resume", "resume could not run")
+			n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
+			f.waitState(t, n, "failed")
+
+			ca := string(f.s.ProxyCA())
+			bundle := fmt.Sprintf("bundle %d of %s\n", tc.first, tc.name) + ca
+			if got := f.caFile(t, n, "ca.pem"); got != ca {
+				t.Fatalf("ca.pem is %q, want the CA", got)
+			}
+			if got := f.caFile(t, n, "ca-bundle.pem"); got != bundle {
+				t.Fatalf("ca-bundle.pem is %q, want %q", got, bundle)
+			}
+			if f.repoFile(t, n, ".setup-saw/ca.pem") != ca || f.repoFile(t, n, ".setup-saw/ca-bundle.pem") != bundle {
+				t.Fatal("setup did not see the CA files")
+			}
+			execs := f.execsOf(n)
+			named, setup := -1, -1
+			for i, e := range execs {
+				line := strings.Join(e.Cmd, " ")
+				if named < 0 && strings.Contains(line, bundles[0]) && strings.Contains(line, bundles[1]) && strings.Contains(line, bundles[2]) {
+					named = i
+				}
+				if setup < 0 && isScriptRun(e, setupPath) {
+					setup = i
+				}
+			}
+			if named < 0 || setup < 0 || named > setup {
+				t.Fatalf("the exec naming the bundle paths is exec %d, setup exec %d; want it before setup", named, setup)
+			}
+
+			// The retry writes both files again before resume runs.
+			for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
+				if err := os.Remove(filepath.Join(f.eng.VolumeDir(containerName(n)), "home", ".outpost", name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.eng.Clear()
+			if r := f.retry(t, n); r.Status != http.StatusAccepted {
+				t.Fatalf("retrying: status %d %s", r.Status, r.Body)
+			}
+			f.waitState(t, n, "idle")
+			if f.repoFile(t, n, ".resume-saw/ca.pem") != ca || f.repoFile(t, n, ".resume-saw/ca-bundle.pem") != bundle {
+				t.Fatal("resume did not see the CA files written again")
+			}
+			if f.caFile(t, n, "ca.pem") != ca || f.caFile(t, n, "ca-bundle.pem") != bundle {
+				t.Fatal("the retry did not write the CA files again")
+			}
+		})
+	}
+}
+
+func TestScripts_NoCABundle(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f := newFixture(t, servertest.WithCABundlePaths(filepath.Join(dir, "a.crt"), filepath.Join(dir, "b.crt"), filepath.Join(dir, "c.crt")))
+	f.gitWorkspace(t, "web", nil)
+	n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
+	f.waitState(t, n, "idle")
+	if ca, bundle := f.caFile(t, n, "ca.pem"), f.caFile(t, n, "ca-bundle.pem"); ca != string(f.s.ProxyCA()) || bundle != ca {
+		t.Fatalf("ca.pem %q and ca-bundle.pem %q, want both the CA", ca, bundle)
+	}
+	count := 0
+	for _, e := range ofKind(f.transcript(t, f.memberKey, n), "notice") {
+		if e.Data["text"] == "the image has no CA bundle; only Outpost's CA is trusted" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the notice appears %d times, want once", count)
 	}
 }

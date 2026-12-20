@@ -18,6 +18,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 )
 
 // The kinds of transcript event. A driver makes agent, tool, result and
@@ -82,7 +83,10 @@ type Session struct {
 	Model string
 	// SessionID is the agent's session to resume; empty starts a new one.
 	SessionID string
-	// Credential is the account's credential, and CredentialKind
+	// Credential is what stands for the account's credential in the
+	// container: for a Codex subscription the container's auth.json, else
+	// unused, since an API key or a Claude Code token is given as its
+	// variables' placeholders (CredentialVars). CredentialKind is
 	// accounts.KindAPIKey or accounts.KindSubscription.
 	Credential     string
 	CredentialKind string
@@ -286,4 +290,28 @@ func (t *stderrTail) last() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.lines...)
+}
+
+// CredentialVars are the variables that give the agent a credential of
+// the kind: none for a Codex subscription, which is a file.
+func CredentialVars(agentName, kind string) []string {
+	switch {
+	case agentName == accounts.AgentClaudeCode && kind == accounts.KindAPIKey:
+		return []string{"ANTHROPIC_API_KEY"}
+	case agentName == accounts.AgentClaudeCode && kind == accounts.KindSubscription:
+		return []string{"CLAUDE_CODE_OAUTH_TOKEN"}
+	case agentName == accounts.AgentCodex && kind == accounts.KindAPIKey:
+		return []string{"OPENAI_API_KEY", "CODEX_API_KEY"}
+	}
+	return nil
+}
+
+// placeholders is the environment that gives each variable its
+// placeholder, named prefix and the variable.
+func placeholders(vars []string, prefix string) map[string]string {
+	env := make(map[string]string, len(vars))
+	for _, v := range vars {
+		env[v] = intercept.Placeholder(prefix + v)
+	}
+	return env
 }
