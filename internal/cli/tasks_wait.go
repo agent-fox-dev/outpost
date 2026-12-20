@@ -89,22 +89,39 @@ func newWaitCmds() []*cobra.Command {
 	}
 }
 
-// newSetTaskCmd returns `outpost tasks set <n> --idle-timeout <m>`.
+// newSetTaskCmd returns `outpost tasks set <n>`, which sends only the
+// flags given, as given: the API validates them.
 func newSetTaskCmd() *cobra.Command {
 	var idle int
+	var mode string
 	cmd := &cobra.Command{
 		Use:   "set <n>",
-		Short: "Change task n's settings: its idle timeout",
+		Short: "Change task n's settings: its idle timeout, its permission mode",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("idle-timeout") {
-				return errors.New("give --idle-timeout")
+			flags := cmd.Flags()
+			body := map[string]any{}
+			if flags.Changed("idle-timeout") {
+				body["idle_timeout_m"] = idle
 			}
-			return call(cmd, http.MethodPatch, taskPath(args[0], ""), map[string]any{"idle_timeout_m": idle},
-				func(w io.Writer, v any) { fmt.Fprintf(w, "idle timeout %s minutes\n", field(v, "idle_timeout_m")) })
+			if flags.Changed("mode") {
+				body["mode"] = mode
+			}
+			if len(body) == 0 {
+				return errors.New("give --idle-timeout or --mode")
+			}
+			return call(cmd, http.MethodPatch, taskPath(args[0], ""), body, func(w io.Writer, v any) {
+				if flags.Changed("idle-timeout") {
+					fmt.Fprintf(w, "idle timeout %s minutes\n", field(v, "idle_timeout_m"))
+				}
+				if flags.Changed("mode") {
+					fmt.Fprintf(w, "task %s: mode %s\n", field(v, "number"), field(v, "mode"))
+				}
+			})
 		},
 	}
 	cmd.Flags().IntVar(&idle, "idle-timeout", 0, "minutes idle after its last turn before the task may sleep: 5, 10, 15 or 30")
+	cmd.Flags().StringVar(&mode, "mode", "", "the permission mode: auto, where a reviewer and the owner check risky actions, or full; it applies from the next turn")
 	return cmd
 }
 

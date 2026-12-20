@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "2026-12-20T19:49:08Z",
+  "updated_at": "2026-12-20T19:55:26Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -841,7 +841,75 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestModeCommands",
+              "failed": {
+                "at": "2026-12-20T19:50:29Z",
+                "tree": "60e044b048e140e05247f713756717588d25f1ee",
+                "commit": "a2bfbdac149e53e13cf56080f90e4c2e3cf58cad",
+                "patch": "7f1017691fa7d147d451860820302576bf3265d17fc3738ad6e3b83fe86755f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:55:25Z",
+                "tree": "7ea763ccdabab4971e23773228f6e4619b740653"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/guard_test.go",
+              "red": "99abbce3d63e94782b1ba1b2fb6e6aeb4bb9734c70754ae159742d5b83d40154"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestModeCommands_Errors",
+              "failed": {
+                "at": "2026-12-20T19:50:29Z",
+                "tree": "60e044b048e140e05247f713756717588d25f1ee",
+                "commit": "a2bfbdac149e53e13cf56080f90e4c2e3cf58cad",
+                "patch": "7f1017691fa7d147d451860820302576bf3265d17fc3738ad6e3b83fe86755f4"
+              },
+              "passed": {
+                "at": "2026-12-20T19:55:25Z",
+                "tree": "7ea763ccdabab4971e23773228f6e4619b740653"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/guard_test.go",
+              "red": "99abbce3d63e94782b1ba1b2fb6e6aeb4bb9734c70754ae159742d5b83d40154"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "0bcfe9f60a67ac9a1b5134d3908c02abdda5422cfa8e683afbc12b1c0128cc55"
+        },
+        {
+          "path": "internal/cli/guard_test.go",
+          "sha256": "99abbce3d63e94782b1ba1b2fb6e6aeb4bb9734c70754ae159742d5b83d40154"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "000f35b33c47276ba28775bf21537e14731a9a626f7102b77af1ccecec1529ea"
+        },
+        {
+          "path": "internal/cli/workspaces.go",
+          "sha256": "ca757c929527d71b486dc64c9c4ad06a0e4dd31df337ed9e58075f2c45f3ed3e"
+        }
+      ]
     },
     {
       "id": 7,
