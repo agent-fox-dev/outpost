@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/vault"
@@ -183,19 +185,12 @@ func (r *Runner) notice(ctx context.Context, t *task, text string) {
 // .agents/resume runs, and once the prompt was sent the agent waits for
 // the next message.
 func (r *Runner) Start(ctx context.Context, n int64) error {
-	err := r.write(func() error {
-		res, err := r.db.ExecContext(ctx,
-			`UPDATE outpost_tasks SET state = ?, failure = NULL WHERE number = ? AND archived_at IS NULL`, StateStarting, n)
-		if err != nil {
-			return err
-		}
-		if changed, _ := res.RowsAffected(); changed == 0 {
-			return errNoTask
-		}
-		return nil
-	})
+	changed, err := r.moveState(ctx, n, StateStarting, "")
 	if err != nil {
 		return err
+	}
+	if !changed {
+		return errNoTask
 	}
 	r.launch(n)
 	return nil
@@ -322,8 +317,7 @@ func (r *Runner) start(ctx context.Context, n int64) {
 	}
 	r.mu.Unlock()
 	r.notice(ctx, t, msg)
-	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ?, failure = ? WHERE id = ? AND archived_at IS NULL`,
-		StateFailed, msg, t.id); err != nil {
+	if _, err := r.moveState(ctx, n, StateFailed, msg); err != nil {
 		r.log.Warn("recording a failed start", "task", n, "error", err)
 		return
 	}
@@ -597,7 +591,7 @@ func (r *Runner) startAgent(ctx context.Context, t *task, id string, given map[s
 		return err
 	}
 	r.appendEvent(ctx, t, agent.KindUser, t.ownerID, map[string]any{"text": t.prompt, "mode": ModeQueue})
-	if err := r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND archived_at IS NULL`, StateWorking, t.id); err != nil {
+	if _, err := r.moveState(ctx, t.number, StateWorking, ""); err != nil {
 		return err
 	}
 	if err := ar.run.Turn(t.prompt); err != nil {
@@ -729,7 +723,8 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 		return nil
 	}
 	idle := func() error {
-		return r.exec(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ? AND state = ?`, StateIdle, t.id, from)
+		_, err := r.moveState(ctx, n, StateIdle, "", from)
+		return err
 	}
 	m, err := oldestQueued(ctx, r.db, t.id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -751,19 +746,17 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 		return r.startAgain(ctx, t, from, idle)
 	}
 	err = r.write(func() error {
-		tx, err := r.db.BeginTx(ctx, nil)
-		if err != nil {
+		return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ?, delivered_at = ? WHERE id = ?`,
+				MessageDelivered, now(), m.ID); err != nil {
+				return err
+			}
+			if err := publishMessage(ctx, tx, t.number, t.ownerID, m.ID, MessageDelivered); err != nil {
+				return err
+			}
+			_, err := setState(ctx, tx, t.number, StateWorking, "")
 			return err
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ?, delivered_at = ? WHERE id = ?`,
-			MessageDelivered, now(), m.ID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET state = ? WHERE id = ?`, StateWorking, t.id); err != nil {
-			return err
-		}
-		return tx.Commit()
+		})
 	})
 	if err != nil {
 		return err
@@ -772,8 +765,20 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	if err := give(ar.run, m.Text); err != nil {
 		r.notice(ctx, t, "the agent did not take the message, which is queued again: "+err.Error())
 		r.stopAgent(t.number)
-		if err := r.exec(ctx, `UPDATE outpost_messages SET state = ?, delivered_at = NULL WHERE id = ? AND state = ?`,
-			MessageQueued, m.ID, MessageDelivered); err != nil {
+		err := r.write(func() error {
+			return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+				res, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ?, delivered_at = NULL WHERE id = ? AND state = ?`,
+					MessageQueued, m.ID, MessageDelivered)
+				if err != nil {
+					return err
+				}
+				if changed, _ := res.RowsAffected(); changed == 0 {
+					return nil
+				}
+				return publishMessage(ctx, tx, t.number, t.ownerID, m.ID, MessageQueued)
+			})
+		})
+		if err != nil {
 			return err
 		}
 		return r.startAgain(ctx, t, from, idle)
@@ -1004,4 +1009,59 @@ func (p *trackedProc) Wait() (int, error) {
 	delete(p.r.procs, p)
 	p.r.mu.Unlock()
 	return code, err
+}
+
+// setState sets task n's state to `to` in tx, and its failure to failure
+// ("" clears it), when the task is not archived and, with from given, is in
+// one of those states; it records the event task.state {from, to} when the
+// state changes. It reports whether the task was set.
+func setState(ctx context.Context, tx *sql.Tx, n int64, to, failure string, from ...string) (bool, error) {
+	var state, owner string
+	var archived sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT state, owner_id, archived_at FROM outpost_tasks WHERE number = ?`, n).
+		Scan(&state, &owner, &archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if archived.Valid || (len(from) > 0 && !slices.Contains(from, state)) {
+		return false, nil
+	}
+	var f any
+	if failure != "" {
+		f = failure
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET state = ?, failure = ? WHERE number = ?`, to, f, n); err != nil {
+		return false, err
+	}
+	if state != to {
+		if _, err := events.Publish(ctx, tx, events.Task(events.TaskState, n, owner,
+			map[string]string{"from": state, "to": to})); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// moveState runs setState in a transaction of its own, through the
+// runner's write.
+func (r *Runner) moveState(ctx context.Context, n int64, to, failure string, from ...string) (bool, error) {
+	var changed bool
+	err := r.write(func() error {
+		return events.WithTx(context.WithoutCancel(ctx), r.db, func(tx *sql.Tx) error {
+			var err error
+			changed, err = setState(context.WithoutCancel(ctx), tx, n, to, failure, from...)
+			return err
+		})
+	})
+	return changed, err
+}
+
+// publishMessage records the event task.message {id, state} of a message
+// of task n in tx.
+func publishMessage(ctx context.Context, tx *sql.Tx, n int64, owner, id, state string) error {
+	_, err := events.Publish(ctx, tx, events.Task(events.TaskMessage, n, owner, map[string]string{"id": id, "state": state}))
+	return err
 }

@@ -305,6 +305,9 @@ func (s *Server) ConfigDir() string { return s.configDir }
 // TeamID is the id of the team's organization.
 func (s *Server) TeamID() string { return s.srv.TeamID() }
 
+// Server is the *server.Server the test server runs.
+func (s *Server) Server() *server.Server { return s.srv }
+
 // Engine is the server's container engine.
 func (s *Server) Engine() engine.Engine { return s.srv.Engine() }
 

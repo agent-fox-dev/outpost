@@ -18,6 +18,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/store"
@@ -60,6 +61,9 @@ type Options struct {
 	// SweepEvery is how often the running server deletes the volumes of
 	// tasks archived long ago; zero means tasks.SweepEvery.
 	SweepEvery time.Duration
+	// EventsPruneEvery is how often the running server deletes events
+	// older than 7 days; zero means events.PruneEvery.
+	EventsPruneEvery time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -86,6 +90,9 @@ type Server struct {
 	sweepEvery  time.Duration
 	stopSweeper func()
 	runner      *tasks.Runner
+
+	eventsPruneEvery time.Duration
+	stopEvents       func()
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -158,6 +165,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	if err := audit.Prune(ctx, db.SqlDB, time.Now()); err != nil {
 		return nil, fmt.Errorf("pruning the audit log: %w", err)
 	}
+	// Events older than 7 days go at every start, then every
+	// eventsPruneEvery while the server runs.
+	if err := events.Prune(ctx, db, time.Now()); err != nil {
+		return nil, fmt.Errorf("pruning the events: %w", err)
+	}
 	teamID, err := team.EnsureTeam(ctx, db, opts.TeamName)
 	if err != nil {
 		return nil, err
@@ -224,9 +236,15 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
 	stopSweeper := tasks.StartSweeper(context.Background(), db.SqlDB, eng, taskOpts.SweepEvery, time.Now)
+	eventsPruneEvery := opts.EventsPruneEvery
+	if eventsPruneEvery <= 0 {
+		eventsPruneEvery = events.PruneEvery
+	}
+	stopEvents := events.StartPruner(context.Background(), db, eventsPruneEvery, time.Now)
 	return &Server{
 		api: api, db: db, teamID: teamID, vault: v, engine: eng,
 		pruneEvery: pruneEvery, stopPruner: stop, sweepEvery: taskOpts.SweepEvery, stopSweeper: stopSweeper,
+		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents,
 		runner: runner,
 	}, nil
 }
@@ -309,6 +327,7 @@ func (s *Server) Start() error {
 	// the sweeper and the task runner stop before the database closes.
 	defer s.stopPruner()
 	defer s.stopSweeper()
+	defer s.stopEvents()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
@@ -329,6 +348,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	runnerErr := s.runner.Shutdown(ctx)
 	s.stopSweeper()
 	s.stopPruner()
+	s.stopEvents()
 	return errors.Join(runnerErr, s.api.Shutdown(ctx))
 }
 
@@ -358,3 +378,6 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
 // SweepEvery is how often the running server deletes the volumes of tasks
 // archived long ago.
 func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }
+
+// EventsPruneEvery is how often the running server deletes old events.
+func (s *Server) EventsPruneEvery() time.Duration { return s.eventsPruneEvery }

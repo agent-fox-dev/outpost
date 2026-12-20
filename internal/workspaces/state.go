@@ -11,6 +11,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
@@ -20,24 +21,32 @@ import (
 const MsgRecheckRaced = "workspace changed during the recheck; recheck it again"
 
 // SetState stores the state of the workspace id, StateGreen, StateRed or
-// StateHeld, and the reason it gives for it, in tx. An id that names no
+// StateHeld, and the reason it gives for it, in tx, and records the event
+// workspace.state {workspace_id, from, to, reason} when the state changes;
+// the caller commits tx through events.Commit. An id that names no
 // workspace is ErrNotFound.
 func SetState(ctx context.Context, tx *sql.Tx, id, state, reason string) error {
 	if !slices.Contains([]string{StateGreen, StateRed, StateHeld}, state) {
 		return fmt.Errorf("state must be %s, %s or %s, not %q", StateGreen, StateRed, StateHeld, state)
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET state = ?, state_reason = ? WHERE id = ?`, state, reason, id)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
+	var from string
+	err := tx.QueryRowContext(ctx, `SELECT state FROM outpost_workspaces WHERE id = ?`, id).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET state = ?, state_reason = ? WHERE id = ?`, state, reason, id); err != nil {
+		return err
+	}
+	if from == state {
+		return nil
+	}
+	_, err = events.Publish(ctx, tx, events.Workspace(events.WorkspaceState, id, map[string]string{
+		"workspace_id": id, "from": from, "to": state, "reason": reason,
+	}))
+	return err
 }
 
 // recheck serves POST /workspaces/:ref/recheck: it runs the four checks on
@@ -77,7 +86,7 @@ func (h *Handlers) recheck(c echo.Context) error {
 	}
 	pol, read := hb.last()
 
-	err = h.DB.WithTx(ctx, func(tx *sql.Tx) error {
+	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
 
@@ -110,10 +111,17 @@ func (r *Runner) Message(ctx context.Context, n int64, author, text, mode string
 		if m.State == MessageDelivered {
 			delivered = m.CreatedAt
 		}
-		return r.exec(ctx,
-			`INSERT INTO outpost_messages (id, task_id, author_id, text, mode, state, created_at, delivered_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			m.ID, t.id, m.Author, m.Text, m.Mode, m.State, m.CreatedAt, delivered)
+		return r.write(func() error {
+			return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO outpost_messages (id, task_id, author_id, text, mode, state, created_at, delivered_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+					m.ID, t.id, m.Author, m.Text, m.Mode, m.State, m.CreatedAt, delivered); err != nil {
+					return err
+				}
+				return publishMessage(ctx, tx, t.number, t.ownerID, m.ID, m.State)
+			})
+		})
 	}
 
 	if t.state == StateWorking && mode == ModeSteer {
@@ -178,7 +186,19 @@ func (r *Runner) Withdraw(ctx context.Context, n int64, id, sender string) error
 	case m.State == MessageDelivered:
 		return errAlreadyDelivers
 	}
-	return r.exec(ctx, `UPDATE outpost_messages SET state = ? WHERE id = ? AND state = ?`, MessageWithdrawn, id, MessageQueued)
+	return r.write(func() error {
+		return events.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `UPDATE outpost_messages SET state = ? WHERE id = ? AND state = ?`,
+				MessageWithdrawn, id, MessageQueued)
+			if err != nil {
+				return err
+			}
+			if changed, _ := res.RowsAffected(); changed == 0 {
+				return nil
+			}
+			return publishMessage(ctx, tx, t.number, t.ownerID, id, MessageWithdrawn)
+		})
+	})
 }
 
 // queued reads the messages queued for the task, oldest first.

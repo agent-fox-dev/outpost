@@ -1,0 +1,1042 @@
+diff --git a/internal/events/events.go b/internal/events/events.go
+new file mode 100644
+index 0000000..ea07253
+--- /dev/null
++++ b/internal/events/events.go
+@@ -0,0 +1,63 @@
++// Package events records every change clients follow as an event, in the
++// change's own transaction, and serves the events a caller may see.
++package events
++
++import (
++	"context"
++	"database/sql"
++	"encoding/json"
++)
++
++// The types of this package's events.
++const (
++	TaskCreated    = "task.created"
++	TaskState      = "task.state"
++	TaskTranscript = "task.transcript"
++	TaskMessage    = "task.message"
++	TaskArchived   = "task.archived"
++	WorkspaceState = "workspace.state"
++)
++
++// Event is one recorded change.
++type Event struct {
++	ID          int64           `json:"id"`
++	At          string          `json:"at"`
++	Type        string          `json:"type"`
++	TaskNumber  *int64          `json:"task_number,omitempty"`
++	WorkspaceID *string         `json:"workspace_id,omitempty"`
++	OwnerID     string          `json:"-"`
++	Data        json.RawMessage `json:"data"`
++}
++
++// Task is an event of the type about task n of the owner, with data.
++func Task(typ string, n int64, owner string, data any) Event {
++	return Event{}
++}
++
++// Workspace is an event of the type about workspace id, with data.
++func Workspace(typ, id string, data any) Event {
++	return Event{}
++}
++
++// Publish records e in tx and returns its id.
++func Publish(ctx context.Context, tx *sql.Tx, e Event) (int64, error) {
++	return 0, nil
++}
++
++// Commit commits tx.
++func Commit(tx *sql.Tx) error {
++	return tx.Commit()
++}
++
++// WithTx runs fn in a transaction committed through Commit.
++func WithTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
++	tx, err := db.BeginTx(ctx, nil)
++	if err != nil {
++		return err
++	}
++	defer tx.Rollback()
++	if err := fn(tx); err != nil {
++		return err
++	}
++	return Commit(tx)
++}
+diff --git a/internal/events/helpers_test.go b/internal/events/helpers_test.go
+new file mode 100644
+index 0000000..12701ab
+--- /dev/null
++++ b/internal/events/helpers_test.go
+@@ -0,0 +1,117 @@
++package events_test
++
++import (
++	"context"
++	"database/sql"
++	"encoding/json"
++	"flag"
++	"strconv"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/events"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// stored is an event as the table holds it.
++type stored struct {
++	ID          int64
++	At          string
++	Type        string
++	TaskNumber  sql.NullInt64
++	WorkspaceID sql.NullString
++	Data        map[string]any
++}
++
++// after reads every stored event after the id, in id order.
++func after(t testing.TB, s *servertest.Server, id int64) []stored {
++	t.Helper()
++	rows, err := s.DB().SqlDB.Query(
++		`SELECT id, at, type, task_number, workspace_id, data FROM outpost_events WHERE id > ? ORDER BY id`, id)
++	if err != nil {
++		t.Fatalf("reading the events: %v", err)
++	}
++	defer rows.Close()
++	var out []stored
++	for rows.Next() {
++		var e stored
++		var data string
++		if err := rows.Scan(&e.ID, &e.At, &e.Type, &e.TaskNumber, &e.WorkspaceID, &data); err != nil {
++			t.Fatal(err)
++		}
++		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
++			t.Fatalf("event %d: data %q: %v", e.ID, data, err)
++		}
++		out = append(out, e)
++	}
++	if err := rows.Err(); err != nil {
++		t.Fatal(err)
++	}
++	return out
++}
++
++// newest is the highest stored event id, 0 with none.
++func newest(t testing.TB, s *servertest.Server) int64 {
++	t.Helper()
++	var id sql.NullInt64
++	if err := s.DB().SqlDB.QueryRow(`SELECT MAX(id) FROM outpost_events`).Scan(&id); err != nil {
++		t.Fatalf("reading the newest event: %v", err)
++	}
++	return id.Int64
++}
++
++// types is the types of the events, in order.
++func types(evs []stored) []string {
++	out := make([]string, len(evs))
++	for i, e := range evs {
++		out[i] = e.Type
++	}
++	return out
++}
++
++// eventually polls cond every 20 ms until it holds, failing the test with
++// what after 20 s.
++func eventually(t testing.TB, what string, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("after 20 s: %s", what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++// fewChecks lowers rapid's checks to n while the test runs, unless they
++// are lower already: every check of these properties runs whole sessions.
++func fewChecks(t *testing.T, n int) {
++	t.Helper()
++	f := flag.Lookup("rapid.checks")
++	if f == nil {
++		return
++	}
++	old := f.Value.String()
++	if cur, err := strconv.Atoi(old); err == nil && cur <= n {
++		return
++	}
++	if err := f.Value.Set(strconv.Itoa(n)); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = f.Value.Set(old) })
++}
++
++// publishRaw records an event of the type with the data through Publish
++// and Commit, in a transaction of its own.
++func publishRaw(t testing.TB, s *servertest.Server, e events.Event) int64 {
++	t.Helper()
++	var id int64
++	err := events.WithTx(context.Background(), s.DB().SqlDB, func(tx *sql.Tx) error {
++		var err error
++		id, err = events.Publish(context.Background(), tx, e)
++		return err
++	})
++	if err != nil {
++		t.Fatalf("publishing %s: %v", e.Type, err)
++	}
++	return id
++}
+diff --git a/internal/events/prune.go b/internal/events/prune.go
+new file mode 100644
+index 0000000..c480645
+--- /dev/null
++++ b/internal/events/prune.go
+@@ -0,0 +1,21 @@
++package events
++
++import (
++	"context"
++	"time"
++
++	"github.com/txsvc/apikit"
++)
++
++// PruneEvery is how often a running server deletes old events.
++const PruneEvery = time.Hour
++
++// Prune deletes the events more than 7 days older than now.
++func Prune(ctx context.Context, db *apikit.DB, now time.Time) error {
++	return nil
++}
++
++// PrunedThrough is the highest id Prune deleted.
++func PrunedThrough(ctx context.Context, db *apikit.DB) (int64, error) {
++	return 0, nil
++}
+diff --git a/internal/events/prune_test.go b/internal/events/prune_test.go
+new file mode 100644
+index 0000000..5b0dee4
+--- /dev/null
++++ b/internal/events/prune_test.go
+@@ -0,0 +1,96 @@
++package events_test
++
++import (
++	"context"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/audit"
++	"github.com/agent-fox-dev/outpost/internal/events"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// insertAt stores an event of id at the time, as if it had been recorded
++// then.
++func insertAt(t testing.TB, s *servertest.Server, id int64, at time.Time) {
++	t.Helper()
++	if _, err := s.DB().SqlDB.Exec(
++		`INSERT INTO outpost_events (id, at, type, workspace_id, owner_id, data) VALUES (?, ?, 'workspace.state', 'w', NULL, '{}')`,
++		id, at.UTC().Format(audit.TimeLayout)); err != nil {
++		t.Fatalf("storing event %d: %v", id, err)
++	}
++}
++
++// storedIDs is the ids of the stored events.
++func storedIDs(t testing.TB, s *servertest.Server) []int64 {
++	t.Helper()
++	return idsOfStored(after(t, s, 0))
++}
++
++func TestPrune_KeepsSevenDays(t *testing.T) {
++	ctx := context.Background()
++	s := servertest.New(t)
++	if got, err := events.PrunedThrough(ctx, s.DB()); err != nil || got != 0 {
++		t.Fatalf("a new database's pruned_through: %d %v, want 0", got, err)
++	}
++	now := time.Now()
++	insertAt(t, s, 1, now.Add(-7*24*time.Hour-time.Minute))
++	insertAt(t, s, 2, now.Add(-7*24*time.Hour+time.Minute))
++	insertAt(t, s, 3, now.Add(-time.Hour))
++	prune := func(at time.Time) {
++		t.Helper()
++		if err := events.Prune(ctx, s.DB(), at); err != nil {
++			t.Fatal(err)
++		}
++	}
++	through := func() int64 {
++		t.Helper()
++		got, err := events.PrunedThrough(ctx, s.DB())
++		if err != nil {
++			t.Fatal(err)
++		}
++		return got
++	}
++	prune(now)
++	if got := storedIDs(t, s); !slices.Equal(got, []int64{2, 3}) || through() != 1 {
++		t.Fatalf("after pruning: ids %v, pruned through %d; want [2 3] and 1", got, through())
++	}
++	prune(now)
++	if through() != 1 {
++		t.Errorf("pruning again: pruned through %d, want 1", through())
++	}
++	prune(now.Add(7 * 24 * time.Hour))
++	if got := storedIDs(t, s); len(got) != 0 || through() != 3 {
++		t.Errorf("pruning a week later: ids %v, pruned through %d; want none and 3", got, through())
++	}
++
++	if events.PruneEvery != time.Hour {
++		t.Errorf("events.PruneEvery = %v, want 1h", events.PruneEvery)
++	}
++	if got := s.Server().EventsPruneEvery(); got != events.PruneEvery {
++		t.Errorf("a server without the option prunes every %v, want %v", got, events.PruneEvery)
++	}
++
++	// A running server prunes on its own clock.
++	fast := servertest.New(t, servertest.WithOptions(func(o *server.Options) { o.EventsPruneEvery = 50 * time.Millisecond }))
++	insertAt(t, fast, 100, time.Now().Add(-8*24*time.Hour))
++	deadline := time.Now().Add(time.Second)
++	for len(storedIDs(t, fast)) != 0 {
++		if time.Now().After(deadline) {
++			t.Fatal("a server pruning every 50 ms kept an event 8 days old for 1 s")
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++
++	// A start prunes before it serves.
++	configDir, dataDir := t.TempDir(), t.TempDir()
++	first := servertest.New(t, servertest.WithDirs(configDir, dataDir))
++	insertAt(t, first, 7, time.Now().Add(-8*24*time.Hour))
++	first.Shutdown()
++	second := servertest.New(t, servertest.WithDirs(configDir, dataDir))
++	if got := storedIDs(t, second); len(got) != 0 {
++		t.Errorf("after a restart: ids %v, want the old event pruned", got)
++	}
++}
+diff --git a/internal/events/publish_test.go b/internal/events/publish_test.go
+new file mode 100644
+index 0000000..9f3fd0b
+--- /dev/null
++++ b/internal/events/publish_test.go
+@@ -0,0 +1,338 @@
++package events_test
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"slices"
++	"sync"
++	"testing"
++
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/agent"
++	"github.com/agent-fox-dev/outpost/internal/events"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++// checkTypes fails the test unless the events have exactly the types.
++func checkTypes(t *testing.T, what string, got []stored, want ...string) {
++	t.Helper()
++	if !slices.Equal(types(got), want) {
++		t.Fatalf("%s: events %v, want %v", what, types(got), want)
++	}
++}
++
++func TestPublish_OneEventPerChange(t *testing.T) {
++	s := servertest.NewSessions(t)
++	wsID := s.WorkspaceID(t)
++
++	// Creating a task: task.created, then the runner's state changes and
++	// the start's transcript events up to the task going idle.
++	n0 := newest(t, s.Server)
++	n := s.CreateTask(t, s.A.Key, "say 1")
++	s.WaitState(t, n, "idle")
++	created := after(t, s.Server, n0)
++	if len(created) == 0 || created[0].Type != events.TaskCreated {
++		t.Fatalf("creating a task: events %v, want task.created first", types(created))
++	}
++	c := created[0]
++	ws, _ := c.Data["workspace"].(map[string]any)
++	if c.TaskNumber.Int64 != n || c.Data["number"] != float64(n) || c.Data["title"] != "say 1" ||
++		ws["id"] != wsID || ws["name"] != s.Workspace {
++		t.Errorf("task.created: task %v data %v", c.TaskNumber, c.Data)
++	}
++	var lastState stored
++	var sawUser bool
++	for _, e := range created[1:] {
++		switch e.Type {
++		case events.TaskState:
++			lastState = e
++		case events.TaskTranscript:
++			if e.Data["kind"] == agent.KindUser {
++				sawUser = true
++				d, _ := e.Data["data"].(map[string]any)
++				if e.Data["author"] != s.A.ID || d["text"] != "say 1" || e.Data["seq"] == nil {
++					t.Errorf("the prompt's task.transcript: %v", e.Data)
++				}
++			}
++		default:
++			t.Errorf("creating a task: unexpected %s event %v", e.Type, e.Data)
++		}
++		if e.TaskNumber.Int64 != n {
++			t.Errorf("event %d of task %d", e.ID, e.TaskNumber.Int64)
++		}
++	}
++	if !sawUser {
++		t.Error("no task.transcript of the prompt")
++	}
++	// The task reaching idle.
++	if lastState.Data["from"] != "working" || lastState.Data["to"] != "idle" {
++		t.Errorf("the last task.state: %v, want working to idle", lastState.Data)
++	}
++	for _, e := range created {
++		if !servertest.MillisUTC.MatchString(e.At) {
++			t.Errorf("event %d at %q, want RFC 3339 UTC with milliseconds", e.ID, e.At)
++		}
++	}
++
++	// A message queued to a working task, withdrawn; another delivered at
++	// the end of the turn.
++	busy := s.CreateTask(t, s.A.Key, "sleep 3")
++	s.WaitState(t, busy, "working")
++	n1 := newest(t, s.Server)
++	q, state := s.SendMessage(t, s.A.Key, busy, "say 1", "")
++	if state != "queued" {
++		t.Fatalf("the message is %s, want queued", state)
++	}
++	got := after(t, s.Server, n1)
++	checkTypes(t, "queueing a message", got, events.TaskMessage)
++	if got[0].Data["id"] != q || got[0].Data["state"] != "queued" {
++		t.Errorf("queueing a message: %v", got[0].Data)
++	}
++	n2 := newest(t, s.Server)
++	if r := s.Do(t, http.MethodDelete, fmt.Sprintf("/api/v1/tasks/%d/messages/%s", busy, q), s.A.Key, nil); r.Status != http.StatusNoContent {
++		t.Fatalf("withdrawing: status %d: %s", r.Status, r.Body)
++	}
++	got = after(t, s.Server, n2)
++	checkTypes(t, "withdrawing a message", got, events.TaskMessage)
++	if got[0].Data["id"] != q || got[0].Data["state"] != "withdrawn" {
++		t.Errorf("withdrawing a message: %v", got[0].Data)
++	}
++	d, _ := s.SendMessage(t, s.A.Key, busy, "say 1", "")
++	s.WaitState(t, busy, "idle")
++	eventually(t, "the queued message's delivery", func() bool {
++		for _, e := range after(t, s.Server, n2) {
++			if e.Type == events.TaskMessage && e.Data["id"] == d && e.Data["state"] == "delivered" {
++				return true
++			}
++		}
++		return false
++	})
++
++	// Archiving a task with a queued message: the message cancelled, then
++	// task.archived, and no task.state.
++	gone := s.CreateTask(t, s.A.Key, "sleep 3")
++	s.WaitState(t, gone, "working")
++	g, _ := s.SendMessage(t, s.A.Key, gone, "say 1", "")
++	n3 := newest(t, s.Server)
++	if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/archive", gone), s.A.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("archiving: status %d: %s", r.Status, r.Body)
++	}
++	got = after(t, s.Server, n3)
++	checkTypes(t, "archiving a task", got, events.TaskMessage, events.TaskArchived)
++	if got[0].Data["id"] != g || got[0].Data["state"] != "cancelled" {
++		t.Errorf("archiving: the message's event %v", got[0].Data)
++	}
++	if got[1].Data["number"] != float64(gone) || got[1].Data["from"] != "working" {
++		t.Errorf("task.archived: %v", got[1].Data)
++	}
++
++	// A recheck turning the workspace red.
++	n4 := newest(t, s.Server)
++	s.TurnWorkspaceRed(t)
++	got = after(t, s.Server, n4)
++	checkTypes(t, "a recheck turning the workspace red", got, events.WorkspaceState)
++	w := got[0]
++	if w.WorkspaceID.String != wsID || w.Data["workspace_id"] != wsID || w.Data["from"] != "green" ||
++		w.Data["to"] != "red" || w.Data["reason"] == "" || w.Data["reason"] == nil {
++		t.Errorf("workspace.state: %v %v", w.WorkspaceID, w.Data)
++	}
++	s.TurnWorkspaceGreen(t)
++
++	// Without the events table, no change is stored: a change and its
++	// event commit together.
++	db := s.DB().SqlDB
++	if _, err := db.Exec(`ALTER TABLE outpost_events RENAME TO outpost_events_away`); err != nil {
++		t.Fatal(err)
++	}
++	restored := false
++	restore := func() {
++		if !restored {
++			restored = true
++			if _, err := db.Exec(`ALTER TABLE outpost_events_away RENAME TO outpost_events`); err != nil {
++				t.Fatal(err)
++			}
++		}
++	}
++	defer restore()
++	count := func(query string, args ...any) int {
++		var c int
++		if err := db.QueryRow(query, args...).Scan(&c); err != nil {
++			t.Fatal(err)
++		}
++		return c
++	}
++	messages := count(`SELECT COUNT(*) FROM outpost_messages`)
++	if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/messages", n), s.A.Key, map[string]any{"text": "say 1"}); r.Status != http.StatusInternalServerError {
++		t.Errorf("a message without the events table: status %d: %s", r.Status, r.Body)
++	}
++	if got := count(`SELECT COUNT(*) FROM outpost_messages`); got != messages {
++		t.Errorf("a message without the events table: %d messages stored, want %d", got, messages)
++	}
++	if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/archive", n), s.A.Key, nil); r.Status != http.StatusInternalServerError {
++		t.Errorf("an archive without the events table: status %d: %s", r.Status, r.Body)
++	}
++	if st := s.State(t, n); st != "idle" {
++		t.Errorf("an archive without the events table left the task %s, want idle", st)
++	}
++	path := "/api/v1/workspaces/" + s.Workspace
++	if r := s.Do(t, http.MethodPatch, path, s.Admin.Key, map[string]any{"health_command": "false"}); r.Status != http.StatusOK {
++		t.Fatalf("changing the health command: status %d: %s", r.Status, r.Body)
++	}
++	if r := s.Do(t, http.MethodPost, path+"/recheck", s.Admin.Key, nil); r.Status != http.StatusInternalServerError {
++		t.Errorf("a recheck without the events table: status %d: %s", r.Status, r.Body)
++	}
++	var wsState string
++	if err := db.QueryRow(`SELECT state FROM outpost_workspaces WHERE id = ?`, wsID).Scan(&wsState); err != nil || wsState != "green" {
++		t.Errorf("a recheck without the events table left the workspace %q (%v), want green", wsState, err)
++	}
++	tasks := count(`SELECT COUNT(*) FROM outpost_tasks`)
++	r := s.Do(t, http.MethodPost, "/api/v1/tasks", s.A.Key, map[string]any{
++		"workspace": s.Workspace, "agent": "claude-code", "model": "sonnet", "prompt": "say 1",
++	})
++	if r.Status != http.StatusInternalServerError {
++		t.Errorf("a create without the events table: status %d: %s", r.Status, r.Body)
++	}
++	if got := count(`SELECT COUNT(*) FROM outpost_tasks`); got != tasks {
++		t.Errorf("a create without the events table: %d tasks stored, want %d", got, tasks)
++	}
++	rows := count(`SELECT COUNT(*) FROM outpost_transcript`)
++	if _, err := s.Tasks().AppendTranscript(context.Background(), n, agent.Event{
++		Kind: agent.KindNotice, Data: map[string]any{"text": "hello"},
++	}); err == nil {
++		t.Error("AppendTranscript without the events table: no error")
++	}
++	if got := count(`SELECT COUNT(*) FROM outpost_transcript`); got != rows {
++		t.Errorf("AppendTranscript without the events table: %d transcript rows, want %d", got, rows)
++	}
++	restore()
++}
++
++func TestPublish_OrderUnderConcurrency(t *testing.T) {
++	fewChecks(t, 3)
++	s := servertest.NewSessions(t)
++	rapid.Check(t, func(rt *rapid.T) {
++		var tasks []int64
++		for range rapid.IntRange(2, 4).Draw(rt, "tasks") {
++			tasks = append(tasks, s.CreateTask(t, s.A.Key, "sleep 0.3"))
++		}
++		ops := rapid.SliceOfN(rapid.IntRange(0, 3), 5, 30).Draw(rt, "ops")
++		targets := rapid.SliceOfN(rapid.IntRange(0, len(tasks)-1), len(ops), len(ops)).Draw(rt, "targets")
++		workers := rapid.IntRange(1, 4).Draw(rt, "workers")
++		var mu sync.Mutex
++		sent := map[int64][]string{}
++		var wg sync.WaitGroup
++		for w := range workers {
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				for i := w; i < len(ops); i += workers {
++					n := tasks[targets[i]]
++					switch ops[i] {
++					case 0, 1:
++						r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/messages", n), s.A.Key, map[string]any{"text": "say 1"})
++						var m struct {
++							ID string `json:"id"`
++						}
++						if r.Status == http.StatusCreated {
++							r.JSON(t, &m)
++							mu.Lock()
++							sent[n] = append(sent[n], m.ID)
++							mu.Unlock()
++						}
++						if ops[i] == 1 && m.ID != "" {
++							s.Do(t, http.MethodDelete, fmt.Sprintf("/api/v1/tasks/%d/messages/%s", n, m.ID), s.A.Key, nil)
++						}
++					case 2:
++						s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/archive", n), s.A.Key, nil)
++					case 3:
++						cmd := "false"
++						if i%2 == 0 {
++							cmd = "true"
++						}
++						path := "/api/v1/workspaces/" + s.Workspace
++						s.Do(t, http.MethodPatch, path, s.Admin.Key, map[string]any{"health_command": cmd})
++						s.Do(t, http.MethodPost, path+"/recheck", s.Admin.Key, nil)
++					}
++				}
++			}()
++		}
++		wg.Wait()
++		for _, n := range tasks {
++			eventually(t, fmt.Sprintf("task %d settling", n), func() bool {
++				st := s.State(t, n)
++				return st == "idle" || st == "archived" || st == "failed"
++			})
++		}
++		eventually(t, "no message queued to an idle task", func() bool {
++			var c int
++			_ = s.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_messages m JOIN outpost_tasks t ON t.id = m.task_id
++				WHERE m.state = 'queued' AND t.state != 'archived'`).Scan(&c)
++			return c == 0
++		})
++
++		all := after(t, s.Server, 0)
++		for i := 1; i < len(all); i++ {
++			if all[i].ID <= all[i-1].ID {
++				rt.Fatalf("ids out of order: %d after %d", all[i].ID, all[i-1].ID)
++			}
++		}
++		for _, n := range tasks {
++			var seqs []float64
++			var states []string
++			var archivedFrom any
++			msgStates := map[any][]string{}
++			for _, e := range all {
++				if e.TaskNumber.Int64 != n || !e.TaskNumber.Valid {
++					continue
++				}
++				switch e.Type {
++				case events.TaskTranscript:
++					seqs = append(seqs, e.Data["seq"].(float64))
++				case events.TaskState:
++					if len(states) > 0 && states[len(states)-1] != e.Data["from"] {
++						rt.Fatalf("task %d: task.state from %v after a change to %s", n, e.Data["from"], states[len(states)-1])
++					}
++					if len(states) == 0 {
++						states = append(states, e.Data["from"].(string))
++					}
++					states = append(states, e.Data["to"].(string))
++				case events.TaskArchived:
++					archivedFrom = e.Data["from"]
++				case events.TaskMessage:
++					msgStates[e.Data["id"]] = append(msgStates[e.Data["id"]], e.Data["state"].(string))
++				}
++			}
++			for i := 1; i < len(seqs); i++ {
++				if seqs[i] <= seqs[i-1] {
++					rt.Fatalf("task %d: transcript seq %v after %v", n, seqs[i], seqs[i-1])
++				}
++			}
++			current := s.State(t, n)
++			last := states[len(states)-1]
++			if current == "archived" {
++				if archivedFrom != last {
++					rt.Fatalf("task %d: archived from %v, last task.state to %s", n, archivedFrom, last)
++				}
++			} else if last != current {
++				rt.Fatalf("task %d: last task.state to %s, the task is %s", n, last, current)
++			}
++			for _, id := range sent[n] {
++				got := msgStates[id]
++				var want string
++				if err := s.DB().SqlDB.QueryRow(`SELECT state FROM outpost_messages WHERE id = ?`, id).Scan(&want); err != nil {
++					rt.Fatal(err)
++				}
++				if len(got) == 0 || got[0] != "queued" || got[len(got)-1] != want {
++					rt.Fatalf("message %s: events %v, stored %s", id, got, want)
++				}
++				for i := 1; i < len(got); i++ {
++					if got[i] == got[i-1] {
++						rt.Fatalf("message %s: events %v repeat a state", id, got)
++					}
++				}
++			}
++		}
++	})
++}
+diff --git a/internal/events/visibility.go b/internal/events/visibility.go
+new file mode 100644
+index 0000000..2ee225e
+--- /dev/null
++++ b/internal/events/visibility.go
+@@ -0,0 +1,21 @@
++package events
++
++import (
++	"context"
++
++	"github.com/txsvc/apikit"
++)
++
++// VisibilityFunc decides whether the user may see the event.
++type VisibilityFunc func(ctx context.Context, db *apikit.DB, userID string, e Event) bool
++
++// RegisterVisibility makes fn decide the visibility of the events whose
++// type starts with the prefix, and returns the function it replaced.
++func RegisterVisibility(typePrefix string, fn VisibilityFunc) VisibilityFunc {
++	return nil
++}
++
++// Visible answers the events after the id the user may see, at most limit.
++func Visible(ctx context.Context, db *apikit.DB, userID string, after int64, limit int) ([]Event, error) {
++	return nil, nil
++}
+diff --git a/internal/events/visibility_test.go b/internal/events/visibility_test.go
+new file mode 100644
+index 0000000..70d9d87
+--- /dev/null
++++ b/internal/events/visibility_test.go
+@@ -0,0 +1,117 @@
++package events_test
++
++import (
++	"context"
++	"slices"
++	"testing"
++
++	"github.com/txsvc/apikit"
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/events"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++)
++
++func TestVisibility_OwnerAndTeam(t *testing.T) {
++	fewChecks(t, 3)
++	s := servertest.NewSessions(t)
++	members := []servertest.Member{s.A, s.B}
++	c, k := s.MakeMember(t, "cy")
++	cy := servertest.Member{ID: c, Key: k}
++	cy.Account = s.ConnectAccount(t, k, "claude-code", "api_key", "cy-key")
++	members = append(members, cy)
++	ctx := context.Background()
++
++	rapid.Check(t, func(rt *rapid.T) {
++		team := members[:rapid.IntRange(2, 3).Draw(rt, "members")]
++		var created []int64
++		for range rapid.IntRange(1, 4).Draw(rt, "tasks") {
++			owner := team[rapid.IntRange(0, len(team)-1).Draw(rt, "owner")]
++			created = append(created, s.CreateTask(t, owner.Key, "say 1"))
++		}
++		for i := range rapid.IntRange(0, 3).Draw(rt, "rechecks") {
++			if i%2 == 0 {
++				s.TurnWorkspaceRed(t)
++			} else {
++				s.TurnWorkspaceGreen(t)
++			}
++		}
++		for _, n := range created {
++			s.WaitState(t, n, "idle")
++		}
++
++		owners := map[int64]string{}
++		rows, err := s.DB().SqlDB.Query(`SELECT number, owner_id FROM outpost_tasks`)
++		if err != nil {
++			rt.Fatal(err)
++		}
++		for rows.Next() {
++			var n int64
++			var o string
++			if err := rows.Scan(&n, &o); err != nil {
++				rt.Fatal(err)
++			}
++			owners[n] = o
++		}
++		rows.Close()
++		all := after(t, s.Server, 0)
++		for _, m := range team {
++			var want []int64
++			for _, e := range all {
++				if e.Type == events.WorkspaceState || (e.TaskNumber.Valid && owners[e.TaskNumber.Int64] == m.ID) {
++					want = append(want, e.ID)
++				}
++			}
++			got, err := events.Visible(ctx, s.DB(), m.ID, 0, 10000)
++			if err != nil {
++				rt.Fatal(err)
++			}
++			if ids := idsOf(got); !slices.Equal(ids, want) {
++				rt.Fatalf("member %s sees %v, want %v", m.ID, ids, want)
++			}
++		}
++
++		// A rule replaced for the prefix shows every task to every member,
++		// and the rule it replaced restores the owner's.
++		prev := events.RegisterVisibility("task.", func(context.Context, *apikit.DB, string, events.Event) bool { return true })
++		got, err := events.Visible(ctx, s.DB(), team[0].ID, 0, 10000)
++		events.RegisterVisibility("task.", prev)
++		if err != nil {
++			rt.Fatal(err)
++		}
++		if ids, want := idsOf(got), idsOfStored(all); !slices.Equal(ids, want) {
++			rt.Fatalf("with every task shown: %v, want %v", ids, want)
++		}
++	})
++
++	// An event of a type no rule's prefix matches is visible to nobody.
++	id := publishRaw(t, s.Server, events.Workspace("other.thing", s.WorkspaceID(t), map[string]any{}))
++	for _, m := range members {
++		got, err := events.Visible(ctx, s.DB(), m.ID, id-1, 10)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if len(got) != 0 {
++			t.Errorf("member %s sees %v of an unregistered type", m.ID, idsOf(got))
++		}
++	}
++	if n := newest(t, s.Server); n != id {
++		t.Fatalf("the unregistered event is %d, the newest %d", id, n)
++	}
++}
++
++func idsOf(evs []events.Event) []int64 {
++	var out []int64
++	for _, e := range evs {
++		out = append(out, e.ID)
++	}
++	return out
++}
++
++func idsOfStored(evs []stored) []int64 {
++	var out []int64
++	for _, e := range evs {
++		out = append(out, e.ID)
++	}
++	return out
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 07d7488..6d45771 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -60,6 +60,9 @@ type Options struct {
+ 	// SweepEvery is how often the running server deletes the volumes of
+ 	// tasks archived long ago; zero means tasks.SweepEvery.
+ 	SweepEvery time.Duration
++	// EventsPruneEvery is how often the running server deletes events
++	// older than 7 days; zero means events.PruneEvery.
++	EventsPruneEvery time.Duration
+ }
+ 
+ // StartError is a failure met before the server serves. `outpost serve`
+@@ -358,3 +361,6 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
+ // SweepEvery is how often the running server deletes the volumes of tasks
+ // archived long ago.
+ func (s *Server) SweepEvery() time.Duration { return s.sweepEvery }
++
++// EventsPruneEvery is how often the running server deletes old events.
++func (s *Server) EventsPruneEvery() time.Duration { return 0 }
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 8643f01..8fa1e1d 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -305,6 +305,9 @@ func (s *Server) ConfigDir() string { return s.configDir }
+ // TeamID is the id of the team's organization.
+ func (s *Server) TeamID() string { return s.srv.TeamID() }
+ 
++// Server is the *server.Server the test server runs.
++func (s *Server) Server() *server.Server { return s.srv }
++
+ // Engine is the server's container engine.
+ func (s *Server) Engine() engine.Engine { return s.srv.Engine() }
+ 
+diff --git a/internal/servertest/sessions.go b/internal/servertest/sessions.go
+new file mode 100644
+index 0000000..83ede5f
+--- /dev/null
++++ b/internal/servertest/sessions.go
+@@ -0,0 +1,170 @@
++package servertest
++
++import (
++	"database/sql"
++	"errors"
++	"fmt"
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// Member is a member of a Sessions server, with the claude-code API key
++// account it holds.
++type Member struct {
++	ID, Key string
++	Account Account
++}
++
++// Sessions is a test server whose tasks run their sessions on the local
++// engine with the fake agent as claude and codex, with an Admin, a plain
++// Git workspace and the members A (login ada) and B (login bob), each
++// holding a claude-code API key account.
++type Sessions struct {
++	*Server
++	Local *enginetest.Local
++	// Workspace is the name of the Git workspace, Repo its repository.
++	Workspace string
++	Repo      *gitrepo.Repo
++
++	// Admin is the team's first Admin, who holds no account.
++	Admin Member
++	A, B  Member
++}
++
++// NewSessions starts a Sessions server with the options.
++func NewSessions(t testing.TB, opts ...Option) *Sessions {
++	t.Helper()
++	local := enginetest.New()
++	t.Cleanup(func() { _ = local.Close() })
++	local.PathDirs(agenttest.Install(t))
++	s := &Sessions{Local: local, Workspace: "app"}
++	s.Server = New(t, append([]Option{WithEngine(local)}, opts...)...)
++	s.Admin.ID, s.Admin.Key = s.Server.AdminKey(t)
++	s.A.ID, s.A.Key = s.MakeMember(t, "ada")
++	s.B.ID, s.B.Key = s.MakeMember(t, "bob")
++	s.A.Account = s.ConnectAccount(t, s.A.Key, "claude-code", "api_key", "ada-key")
++	s.B.Account = s.ConnectAccount(t, s.B.Key, "claude-code", "api_key", "bob-key")
++	s.Repo = gitrepo.New(t)
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", s.Repo)
++	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", s.Admin.Key, map[string]any{
++		"name": s.Workspace, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": "test -f README.md", "image": "registry.test/outpost/app:1",
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering the workspace: status %d: %s", r.Status, r.Body)
++	}
++	return s
++}
++
++// WorkspaceID is the id of the Git workspace.
++func (s *Sessions) WorkspaceID(t testing.TB) string {
++	t.Helper()
++	var id string
++	if err := s.DB().SqlDB.QueryRow(`SELECT id FROM outpost_workspaces WHERE name = ?`, s.Workspace).Scan(&id); err != nil {
++		t.Fatalf("reading the workspace's id: %v", err)
++	}
++	return id
++}
++
++// CreateTask creates a claude-code task on the workspace with the prompt
++// through the credential, and returns its number.
++func (s *Sessions) CreateTask(t testing.TB, credential, prompt string) int64 {
++	t.Helper()
++	r := s.Do(t, http.MethodPost, "/api/v1/tasks", credential, map[string]any{
++		"workspace": s.Workspace, "agent": "claude-code", "model": "sonnet", "prompt": prompt,
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating a task: status %d: %s", r.Status, r.Body)
++	}
++	var v struct {
++		Number int64 `json:"number"`
++	}
++	r.JSON(t, &v)
++	return v.Number
++}
++
++// State reads the state of task n.
++func (s *Sessions) State(t testing.TB, n int64) string {
++	t.Helper()
++	var state string
++	if err := s.DB().SqlDB.QueryRow(`SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&state); err != nil {
++		t.Fatalf("reading the state of task %d: %v", n, err)
++	}
++	return state
++}
++
++// WaitState waits until task n is in the state, failing the test after
++// 20 s, or when the task fails instead.
++func (s *Sessions) WaitState(t testing.TB, n int64, state string) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	var last string
++	for time.Now().Before(deadline) {
++		err := s.DB().SqlDB.QueryRow(`SELECT state FROM outpost_tasks WHERE number = ?`, n).Scan(&last)
++		if err == nil && last == state {
++			return
++		}
++		if err == nil && last == "failed" && state != "failed" {
++			var failure sql.NullString
++			_ = s.DB().SqlDB.QueryRow(`SELECT failure FROM outpost_tasks WHERE number = ?`, n).Scan(&failure)
++			t.Fatalf("task %d failed: %s", n, failure.String)
++		}
++		if err != nil && !errors.Is(err, sql.ErrNoRows) {
++			t.Fatalf("reading the state of task %d: %v", n, err)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++	t.Fatalf("task %d is %q after 20 s, want %q", n, last, state)
++}
++
++// SendMessage sends the message text to task n through the credential with
++// the mode ("" for the default), and returns the message's id and state,
++// failing the test on anything but 201.
++func (s *Sessions) SendMessage(t testing.TB, credential string, n int64, text, mode string) (id, state string) {
++	t.Helper()
++	body := map[string]any{"text": text}
++	if mode != "" {
++		body["mode"] = mode
++	}
++	r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/messages", n), credential, body)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("sending a message to task %d: status %d: %s", n, r.Status, r.Body)
++	}
++	var m struct {
++		ID    string `json:"id"`
++		State string `json:"state"`
++	}
++	r.JSON(t, &m)
++	return m.ID, m.State
++}
++
++// TurnWorkspaceRed makes the workspace's health command fail and rechecks
++// it as the Admin, failing the test unless the recheck answers 200.
++func (s *Sessions) TurnWorkspaceRed(t testing.TB) {
++	t.Helper()
++	path := "/api/v1/workspaces/" + s.Workspace
++	if r := s.Do(t, http.MethodPatch, path, s.Admin.Key, map[string]any{"health_command": "false"}); r.Status != http.StatusOK {
++		t.Fatalf("changing the health command: status %d: %s", r.Status, r.Body)
++	}
++	if r := s.Do(t, http.MethodPost, path+"/recheck", s.Admin.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("rechecking the workspace: status %d: %s", r.Status, r.Body)
++	}
++}
++
++// TurnWorkspaceGreen gives the workspace a health command that passes and
++// rechecks it as the Admin.
++func (s *Sessions) TurnWorkspaceGreen(t testing.TB) {
++	t.Helper()
++	path := "/api/v1/workspaces/" + s.Workspace
++	if r := s.Do(t, http.MethodPatch, path, s.Admin.Key, map[string]any{"health_command": "true"}); r.Status != http.StatusOK {
++		t.Fatalf("changing the health command: status %d: %s", r.Status, r.Body)
++	}
++	if r := s.Do(t, http.MethodPost, path+"/recheck", s.Admin.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("rechecking the workspace: status %d: %s", r.Status, r.Body)
++	}
++}
+diff --git a/internal/tasks/transcript.go b/internal/tasks/transcript.go
+index 4d359fc..adfb28a 100644
+--- a/internal/tasks/transcript.go
++++ b/internal/tasks/transcript.go
+@@ -83,6 +83,11 @@ func AppendEvent(ctx context.Context, db *sql.DB, taskID, kind, author string, d
+ 	return seq, tx.Commit()
+ }
+ 
++// AppendTranscript appends the driver's event ev to task n's transcript.
++func (r *Runner) AppendTranscript(ctx context.Context, n int64, ev agent.Event) (int64, error) {
++	return 0, nil
++}
++
+ // eventData is what the transcript stores of a driver's event: its data,
+ // with a tool result's output cut to MaxToolOutput bytes, at a character's
+ // start.
