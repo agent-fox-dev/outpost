@@ -22,6 +22,7 @@ const (
 )
 
 func TestGuarantee_PerHub(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	cases := []struct {
 		name  string
@@ -49,6 +50,7 @@ func TestGuarantee_PerHub(t *testing.T) {
 }
 
 func TestAdoptPolicy_Parley(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	b := parleyBody(t, f.parley, "adopt")
 	f.parley.SetPolicy("adopt", fakeparley.Policy{
@@ -93,6 +95,7 @@ func TestAdoptPolicy_Parley(t *testing.T) {
 }
 
 func TestPolicyCheck_ParleyWithoutAdopt(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	three := fakeparley.Requirement{Checks: outpostChecks}
 	cases := []struct {
@@ -134,6 +137,7 @@ func TestPolicyCheck_ParleyWithoutAdopt(t *testing.T) {
 }
 
 func TestWeakPolicy_GitHub(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	appID := int64(1)
 	cases := []struct {
@@ -219,6 +223,7 @@ func TestWeakPolicy_GitHub(t *testing.T) {
 }
 
 func TestPolicy_PlainGit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	t.Run("a git workspace accepts work items", func(t *testing.T) {
 		t.Parallel()
@@ -284,6 +289,7 @@ func TestPolicy_PlainGit(t *testing.T) {
 }
 
 func TestWeakPolicy_GitHubProtectionUnreadable(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	t.Run("a refusal is the reason work items wait", func(t *testing.T) {
 		b, _ := githubBody(t, f.github, "forbidden")

@@ -83,6 +83,7 @@ func without(v map[string]any, keys ...string) map[string]any {
 }
 
 func TestSettings_Change(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	b, _, _ := gitBody(t, "settings")
 	id := f.mustRegister(t, b)["id"].(string)
@@ -188,6 +189,7 @@ func TestSettings_Change(t *testing.T) {
 }
 
 func TestAdminEndpoints_RefuseOthers(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.mustRegister(t, parleyBody(t, f.parley, "guarded"))
 	f.mustProtect(t, "guarded", map[string]any{"glob": "secrets/**", "block": true})

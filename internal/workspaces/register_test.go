@@ -25,6 +25,7 @@ var viewFields = []string{
 }
 
 func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 
 	type registration struct {
@@ -184,6 +185,7 @@ func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
 }
 
 func TestRegister_RejectsBadFields(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 
 	// Each case builds its body on a hub that records requests, so that no
@@ -324,6 +326,7 @@ func TestRegister_RejectsBadFields(t *testing.T) {
 }
 
 func TestRegister_RefusesADuplicateName(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	first, _, _ := gitBody(t, "web")
 	f.mustRegister(t, first)
@@ -340,6 +343,7 @@ func TestRegister_RefusesADuplicateName(t *testing.T) {
 }
 
 func TestRegister_StopsAtTheFirstFailingCheck(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 
 	type outcome struct {
@@ -456,6 +460,9 @@ func TestRegister_StopsAtTheFirstFailingCheck(t *testing.T) {
 	}
 }
 
+// TestRegister_HealthTimeout does not run in parallel: it bounds how long a
+// killed health command takes to answer, which the load of the other tests
+// would stretch.
 func TestRegister_HealthTimeout(t *testing.T) {
 	f := newFixture(t)
 	// The subtests share the engine's count of running processes, so they
@@ -500,6 +507,7 @@ func TestRegister_HealthTimeout(t *testing.T) {
 }
 
 func TestListWorkspaces(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	const credential = "list-secret-pw"
 	ids := map[string]string{}

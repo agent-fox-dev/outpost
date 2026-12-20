@@ -77,6 +77,7 @@ func wantPrefix(t *testing.T, r *servertest.Response, status int, prefix string)
 }
 
 func TestRecheck_SetsState(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	weakProtection := &fakegithub.Protection{Contexts: []string{"ci"}}
 	threeProtection := &fakegithub.Protection{Contexts: outpostChecks}
@@ -231,6 +232,7 @@ func pathsOf(t *testing.T, v map[string]any) []protectedPath {
 }
 
 func TestState_SurvivesRestart(t *testing.T) {
+	t.Parallel()
 	configDir, dataDir := t.TempDir(), t.TempDir()
 	repo := gitrepo.New(t)
 	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
@@ -258,6 +260,7 @@ func TestState_SurvivesRestart(t *testing.T) {
 }
 
 func TestCapabilities_PerHub(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	type capability struct {
 		Available bool   `json:"available"`
@@ -311,6 +314,7 @@ type issue struct {
 }
 
 func TestIssues_FromTheHub(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	t.Run("parley", func(t *testing.T) {
 		t.Parallel()
@@ -394,6 +398,7 @@ func wantIssues(t *testing.T, r *servertest.Response) []issue {
 }
 
 func TestIssues_UnavailableOnPlainGit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	b, _, srv := gitBody(t, "issues-git")
 	f.mustRegister(t, b)
@@ -409,6 +414,7 @@ func TestIssues_UnavailableOnPlainGit(t *testing.T) {
 }
 
 func TestHubUnreachable(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// limit is how long a call that needs a hub may take before it answers
 	// 503: the hub's ten seconds and a little.
@@ -531,6 +537,7 @@ func TestHubUnreachable(t *testing.T) {
 }
 
 func TestEngineUnreachable(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.mustRegister(t, parleyBody(t, f.parley, "engine-away"))
 	f.parley.SetSync("engine-away", fakeparley.SyncBranch{Name: "main", Result: "diverged"})
@@ -561,6 +568,7 @@ func TestEngineUnreachable(t *testing.T) {
 }
 
 func TestRecheck_RefusesWhenTheSettingsChangedMeanwhile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	b, _, _ := gitBody(t, "moving")
 	id := f.mustRegister(t, b)["id"].(string)
