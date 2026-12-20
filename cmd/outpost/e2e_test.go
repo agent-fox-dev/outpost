@@ -1219,3 +1219,123 @@ func TestE2E_AskAndAnswer(t *testing.T) {
 		t.Fatalf("the task's status is %q, want Idle", task.Status)
 	}
 }
+
+// guardServing is taskServingOn with sessions reaching the server at its
+// own address, the volumes under a root of the test's own, and the web
+// workspace's reviewer model set; the fake reviewer of task 1 answers
+// verdict. It returns the team and the volumes' root.
+func guardServing(t *testing.T, verdict string) (*joinedTeam, string) {
+	t.Helper()
+	port := freePort(t)
+	root := t.TempDir()
+	j, _ := taskServingOn(t, port, []string{"--session-url", fmt.Sprintf("http://127.0.0.1:%d", port)}, "OUTPOST_LOCAL_VOLUME_ROOT="+root)
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+	cliJSON(t, j, adminKey, "", nil, "workspaces", "set", "web", "--model", "reviewer=claude-haiku-4-5@anthropic")
+	home := filepath.Join(root, "outpost-task-1", "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".fake-reviewer"), []byte(verdict), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return j, root
+}
+
+// guardEvent waits for task n's guard event whose data holds every field
+// given, and answers it.
+func guardEvent(t *testing.T, j *joinedTeam, n int, fields map[string]any) transcriptEvent {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		for _, e := range taskTranscript(t, j, j.memberKey, n) {
+			match := e.Kind == "guard"
+			for k, v := range fields {
+				match = match && fmt.Sprint(e.Data[k]) == fmt.Sprint(v)
+			}
+			if match {
+				return e
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task %d's transcript holds no guard event %v after 30 s", n, fields)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// originMain is the commit of origin's main, as the task's repository
+// sees it.
+func originMain(t *testing.T, repo string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", repo, "ls-remote", "origin", "refs/heads/main").Output()
+	if err != nil {
+		t.Fatalf("git ls-remote: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestE2E_PushRefused(t *testing.T) {
+	j, root := guardServing(t, "refuse")
+	push := "GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com " +
+		"git commit -q --allow-empty -m x && git push origin HEAD:main"
+	prompt, _ := json.Marshal(map[string]string{"command": push})
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet",
+		"--mode", "auto", "--prompt", "tool Bash "+string(prompt))
+
+	held := guardEvent(t, j, 1, map[string]any{"kind": "push", "state": "held", "summary": push})
+	guardEvent(t, j, 1, map[string]any{"id": held.Data["id"], "state": "asked"})
+	repo := filepath.Join(root, "outpost-task-1", "repo")
+	before := originMain(t, repo)
+
+	// The member finds the request in the inbox and answers no.
+	var request string
+	deadline := time.Now().Add(30 * time.Second)
+	for request == "" {
+		var inbox struct {
+			NeedsYou []struct {
+				ID   string `json:"id"`
+				Text string `json:"text"`
+			} `json:"needs_you"`
+		}
+		cliJSON(t, j, j.memberKey, "", &inbox, "inbox")
+		for _, a := range inbox.NeedsYou {
+			if strings.HasPrefix(a.Text, "Allow push: ") {
+				request = a.ID
+			}
+		}
+		if request == "" && time.Now().After(deadline) {
+			t.Fatal("no request in the member's inbox after 30 s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	cliJSON(t, j, j.memberKey, "", nil, "answer", request, "no")
+
+	refused := guardEvent(t, j, 1, map[string]any{"id": held.Data["id"], "state": "refused", "by": "mia"})
+	want := "refused by the reviewer: fake reviewer refuses; refused by mia"
+	if fmt.Sprint(refused.Data["reason"]) != want {
+		t.Fatalf("the refusal's reason %q, want %q", refused.Data["reason"], want)
+	}
+	waitTask(t, j, j.memberKey, 1, "idle")
+	found := false
+	for _, e := range taskTranscript(t, j, j.memberKey, 1) {
+		found = found || (e.Kind == "tool" && strings.Contains(fmt.Sprint(e.Data["output"]), want))
+	}
+	if !found {
+		t.Fatalf("no tool result holds the refusal %q", want)
+	}
+	if after := originMain(t, repo); after != before {
+		t.Fatalf("origin's main moved from %s to %s", before, after)
+	}
+}
+
+func TestE2E_WriteAllowed(t *testing.T) {
+	j, root := guardServing(t, "allow")
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet",
+		"--prompt", `tool Write {"file_path":"/outpost/home/note","content":"x"}`)
+	held := guardEvent(t, j, 1, map[string]any{"kind": "write", "state": "held"})
+	guardEvent(t, j, 1, map[string]any{"id": held.Data["id"], "state": "allowed", "by": "reviewer"})
+	waitTask(t, j, j.memberKey, 1, "idle")
+	if b, err := os.ReadFile(filepath.Join(root, "outpost-task-1", "home", "note")); err != nil || string(b) != "x" {
+		t.Fatalf("the note holds %q (%v), want x", b, err)
+	}
+}

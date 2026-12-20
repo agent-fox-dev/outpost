@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "permission_modes",
   "schema_version": 3,
-  "updated_at": "2026-12-20T19:55:26Z",
+  "updated_at": "2026-12-20T19:58:22Z",
   "activation": {
     "profile": "full",
     "intent_hash": "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e",
@@ -913,7 +913,47 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke check runs the finished tasks 1-6 end to end through the built binary; every step it exercises landed, test first, in those tasks",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_PushRefused",
+              "passed": {
+                "at": "2026-12-20T19:58:19Z",
+                "tree": "95039cb5b3da4d4fa1a9775ec8348f0324441aff"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "6416bac42e758ac31e42412da65974b76c8fb340e2053044fba5ce3c52112fd6"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke check runs the finished tasks 1-6 end to end through the built binary; every step it exercises landed, test first, in those tasks",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_WriteAllowed",
+              "passed": {
+                "at": "2026-12-20T19:58:19Z",
+                "tree": "95039cb5b3da4d4fa1a9775ec8348f0324441aff"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "6416bac42e758ac31e42412da65974b76c8fb340e2053044fba5ce3c52112fd6"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
