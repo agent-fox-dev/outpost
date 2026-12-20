@@ -460,8 +460,10 @@ func TestRegister_StopsAtTheFirstFailingCheck(t *testing.T) {
 	}
 }
 
+// TestRegister_HealthTimeout does not run in parallel: it bounds how long a
+// killed health command takes to answer, which the load of the other tests
+// would stretch.
 func TestRegister_HealthTimeout(t *testing.T) {
-	t.Parallel()
 	f := newFixture(t)
 	// The subtests share the engine's count of running processes, so they
 	// run one after the other.
