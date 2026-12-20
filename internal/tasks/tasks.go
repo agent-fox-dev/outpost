@@ -327,7 +327,6 @@ func loadTask(ctx context.Context, db *sql.DB, n int64) (*task, error) {
 	return t, err
 }
 
-// view is the task as the API answers it.
 // viewFor is t's view for the caller, with the caller's status of it.
 func (h *Handlers) viewFor(c echo.Context, t *task) View {
 	v := t.view()
@@ -337,6 +336,7 @@ func (h *Handlers) viewFor(c echo.Context, t *task) View {
 	return v
 }
 
+// view is the task as the API answers it.
 func (t *task) view() View {
 	v := View{
 		Number: t.number, Title: t.title, Workspace: WorkspaceRef{ID: t.workspaceID, Name: t.workspaceName},
@@ -565,16 +565,23 @@ func (h *Handlers) list(c echo.Context) error {
 		return err
 	}
 	defer rows.Close()
-	out := []View{}
+	var all []*task
 	for rows.Next() {
 		t, err := scanTask(rows)
 		if err != nil {
 			return err
 		}
-		out = append(out, h.viewFor(c, t))
+		all = append(all, t)
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	// The views are built once the rows are read: a status reads the
+	// database too.
+	rows.Close()
+	out := []View{}
+	for _, t := range all {
+		out = append(out, h.viewFor(c, t))
 	}
 	return c.JSON(http.StatusOK, map[string][]View{"tasks": out})
 }

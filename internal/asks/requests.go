@@ -129,12 +129,14 @@ type Handlers struct {
 	Logger *slog.Logger
 }
 
-// Register mounts POST /tasks/:n/requests and POST /requests/:id/answer
-// on the API group, behind the team's membership check.
+// Register mounts POST /tasks/:n/requests, POST /requests/:id/answer and
+// GET /me/inbox on the API group, behind the team's membership check.
 func (h *Handlers) Register(api *echo.Group) {
 	member := team.RequireMember(h.DB.SqlDB, h.TeamID)
 	api.POST("/tasks/:n/requests", h.ask, member)
 	api.POST("/requests/:id/answer", h.answer, member)
+	// Outside the /me group, whose routes need the scope me:manage.
+	api.GET("/me/inbox", h.inbox, member, team.RequirePerson)
 }
 
 // taskRow is the part of a task the requests read.
@@ -380,6 +382,8 @@ func (h *Handlers) logger() *slog.Logger {
 func init() {
 	// Archiving a task cancels its open requests and decisions.
 	tasks.OnArchive(cancelOpen)
+	// Every task view carries the caller's status.
+	tasks.SetStatus(taskStatus)
 	mcp.MustRegister(mcp.Tool{
 		Name: "request_human",
 		Description: "Ask a person a question and go on: the call answers at once, and the answer arrives later " +

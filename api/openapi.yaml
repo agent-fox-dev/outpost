@@ -1436,6 +1436,33 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /me/inbox:
+    get:
+      operationId: getInbox
+      summary: What waits for the caller, and what the caller waits for
+      description: |
+        Members with a person's credential (the admin token is refused); a
+        personal access token needs `tasks:read`. `needs_you` is the open
+        requests and decisions addressed to the caller and `waiting_on` the
+        open ones of the caller's tasks addressed to others, both oldest
+        first (then by id). Packages may add sections of their own, each
+        under its name; a section that fails answers 500.
+      responses:
+        "200":
+          description: The inbox
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [needs_you, waiting_on]
+                properties:
+                  needs_you: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
+                  waiting_on: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
+                additionalProperties: true
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/services:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2885,6 +2912,14 @@ components:
           type: integer
           enum: [5, 10, 15, 30]
           description: Minutes after its last turn the idle task may sleep; 5 for a new task.
+        status:
+          type: string
+          description: |
+            The task's status for the caller: Finished when archived, Failed
+            when failed, Needs you when an open request or decision of the
+            task is addressed to the caller, Waiting on <username> when the
+            oldest open one is addressed to someone else, Queued when queued,
+            Working when starting or working, else Idle.
 
     Checkin:
       type: object
@@ -2937,6 +2972,20 @@ components:
         comment: { type: string }
         answered_by: { $ref: "#/components/schemas/Person" }
         answered_at: { type: string, format: date-time }
+
+    InboxAsk:
+      type: object
+      required: [type, id, task_number, item_ref, kind, text, options, to, created_at]
+      properties:
+        type: { type: string, enum: [request, decision] }
+        id: { type: string }
+        task_number: { type: [integer, "null"] }
+        item_ref: { type: [string, "null"] }
+        kind: { type: string }
+        text: { type: string, description: "A request's question, a decision's title." }
+        options: { type: array, items: { type: string } }
+        to: { $ref: "#/components/schemas/Person" }
+        created_at: { type: string, format: date-time }
 
     Person:
       type: object
