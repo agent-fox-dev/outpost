@@ -280,7 +280,7 @@ func (h *Handlers) answer(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	a, err := Load(ctx, h.DB.SqlDB, c.Param("id"))
-	if errors.Is(err, errNoAsk) || (err == nil && a.Type != TypeRequest) {
+	if errors.Is(err, ErrNotFound) || (err == nil && a.Type != TypeRequest) {
 		return echo.NewHTTPError(http.StatusNotFound, MsgRequestNotFound)
 	}
 	if err != nil {

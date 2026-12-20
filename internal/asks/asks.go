@@ -79,14 +79,14 @@ func scanAsk(row scanner) (Ask, error) {
 	return a, nil
 }
 
-// errNoAsk is an ask that does not exist.
-var errNoAsk = errors.New("no such ask")
+// ErrNotFound is an ask that does not exist.
+var ErrNotFound = errors.New("no such ask")
 
-// Load reads the ask id; errNoAsk when there is none.
+// Load reads the ask id; ErrNotFound when there is none.
 func Load(ctx context.Context, q Querier, id string) (Ask, error) {
 	a, err := scanAsk(q.QueryRowContext(ctx, `SELECT `+askColumns+askFrom+` WHERE a.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Ask{}, errNoAsk
+		return Ask{}, ErrNotFound
 	}
 	return a, err
 }

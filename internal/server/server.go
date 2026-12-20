@@ -20,6 +20,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
@@ -350,6 +351,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers.RegisterPreviews(api.Echo())
 	taskHandlers.RegisterTerminals(api.Echo())
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
+	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}

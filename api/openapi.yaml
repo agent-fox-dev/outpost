@@ -1373,6 +1373,69 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /decisions/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getDecision
+      summary: Show a decision
+      description: |
+        The decision's addressee and its task's owner only; anyone else is
+        answered 404 "decision not found". A personal access token needs
+        `tasks:read`.
+      responses:
+        "200":
+          description: The decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Decision"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /decisions/{id}/answer:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: answerDecision
+      summary: Answer a decision
+      description: |
+        The decision's addressee only, with a person's credential (a
+        personal access token needs `decisions:answer`). The decision is
+        marked answered once, with `decision.answer` in the audit log, and
+        after the commit the handler of its kind runs; a handler's error is
+        logged and the answer stands. No timer ever answers a decision.
+        Refusals change nothing and run no handler: 403 "only a person can
+        answer" (the admin token), "this token is limited to task <n>" (a
+        session token), "insufficient permissions", "this decision is
+        addressed to <username>"; 404 "decision not found"; 400 "option
+        must be one of: <options>", "comment must be at most 2000
+        characters"; 409 "decision already answered: <option> by
+        <username>", "decision cancelled" (its task was archived).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [option]
+              properties:
+                option: { type: string }
+                comment: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: The answered decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Decision"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/services:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2851,6 +2914,27 @@ components:
         state: { type: string, enum: [open, answered, cancelled] }
         created_at: { type: string, format: date-time }
         answer: { type: string, description: "Once answered." }
+        answered_by: { $ref: "#/components/schemas/Person" }
+        answered_at: { type: string, format: date-time }
+
+    Decision:
+      type: object
+      required: [id, kind, task_number, item_ref, title, body, options, to, state, created_at]
+      properties:
+        id: { type: string }
+        kind:
+          type: string
+          enum: [plan, blocked, review_disagreement, approval, conflict, policy, main_red, origin, session_failed, session_limit]
+        task_number: { type: [integer, "null"], description: "null for an item's decision." }
+        item_ref: { type: [string, "null"], description: "null for a task's decision." }
+        title: { type: string }
+        body: { type: string }
+        options: { type: array, items: { type: string }, description: "The kind's fixed options." }
+        to: { $ref: "#/components/schemas/Person" }
+        state: { type: string, enum: [open, answered, cancelled] }
+        created_at: { type: string, format: date-time }
+        option: { type: string, description: "Once answered." }
+        comment: { type: string }
         answered_by: { $ref: "#/components/schemas/Person" }
         answered_at: { type: string, format: date-time }
 
