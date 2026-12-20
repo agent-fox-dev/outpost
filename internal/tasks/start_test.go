@@ -259,6 +259,10 @@ func TestStartSession_Isolation(t *testing.T) {
 				rt.Fatalf("task %d: %d resume and %d agent execs, want one each", n, len(resume), len(agents))
 			}
 			wantResume := maps.Clone(given)
+			if _, ok := wantResume["GH_TOKEN"]; ok {
+				// A provider secret is given as its placeholder.
+				wantResume["GH_TOKEN"] = "outpost:credential:GH_TOKEN"
+			}
 			wantResume["HOME"], wantResume["PATH"] = homeDir, agent.Path
 			maps.Copy(wantResume, outpostEnv(rt, f.s, n))
 			if !maps.Equal(resume[0].Env, wantResume) {
@@ -554,6 +558,86 @@ func TestStartSession_CredentialNowhere(t *testing.T) {
 				t.Fatalf("%s holds the credential", where)
 			}
 		})
+	}
+}
+
+// providerSecrets are the secrets given as placeholders, half a member's
+// and half the team's.
+var providerSecrets = []struct{ scope, name string }{
+	{"member", "GOOGLE_API_KEY"}, {"member", "GH_TOKEN"}, {"member", "GITLAB_TOKEN"},
+	{"team", "GEMINI_API_KEY"}, {"team", "OPENROUTER_API_KEY"}, {"team", "GITHUB_TOKEN"},
+}
+
+func TestStartSession_ProviderSecrets(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gitWorkspace(t, "web", map[string]string{
+		setupPath:  `env > "$HOME/setup.env"` + "\n",
+		resumePath: `env > "$HOME/resume.env"` + "\n",
+	})
+	var values []string
+	for _, ps := range providerSecrets {
+		owner := ""
+		if ps.scope == "member" {
+			owner = f.memberID
+		}
+		values = append(values, "value-of-"+ps.name)
+		f.sealSecret(t, ps.scope, owner, ps.name, "value-of-"+ps.name, nil)
+	}
+	// Any other secret is given as its value.
+	f.sealSecret(t, "member", f.memberID, "NPM_TOKEN", "npm-value", nil)
+
+	n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
+	f.waitState(t, n, "idle")
+	vol := f.eng.VolumeDir(containerName(n))
+	resume, agents := f.scriptExecs(n, resumePath), f.agentRuns(n)
+	setup, clone := f.scriptExecs(n, setupPath), f.cloneExecs(n)
+	if len(resume) == 0 || len(agents) == 0 || len(setup) == 0 || len(clone) == 0 {
+		t.Fatalf("execs: %d resume, %d agent, %d setup, %d clone", len(resume), len(agents), len(setup), len(clone))
+	}
+	setupEnv, err := os.ReadFile(filepath.Join(vol, "home", "setup.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ps := range providerSecrets {
+		placeholder := "outpost:credential:" + ps.name
+		holds(t, "resume", resume[0].Env, map[string]string{ps.name: placeholder})
+		holds(t, "the agent", agents[0].Env, map[string]string{ps.name: placeholder})
+		for what, env := range map[string]map[string]string{"setup": setup[0].Env, "the clone": clone[0].Env} {
+			if _, ok := env[ps.name]; ok {
+				t.Fatalf("%s was given %s", what, ps.name)
+			}
+		}
+		if strings.Contains("\n"+string(setupEnv), "\n"+ps.name+"=") {
+			t.Fatalf("setup's environment holds %s", ps.name)
+		}
+	}
+	if where := f.holdsAny(t, n, values...); where != "" {
+		t.Fatalf("%s holds a provider secret's value", where)
+	}
+	holds(t, "resume", resume[0].Env, map[string]string{"NPM_TOKEN": "npm-value"})
+	holds(t, "the agent", agents[0].Env, map[string]string{"NPM_TOKEN": "npm-value"})
+}
+
+func TestStartSession_ProviderSecretsAudited(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gitWorkspace(t, "web", nil)
+	f.sealSecret(t, "member", f.memberID, "GH_TOKEN", "gh-value", nil)
+	f.sealSecret(t, "team", "", "GEMINI_API_KEY", "gemini-value", nil)
+	n := f.create(t, f.memberKey, taskBody("web", "hi", nil)).Number
+	f.waitState(t, n, "idle")
+	got := map[string]int{}
+	for _, e := range f.auditOfTask(t, "secret.use", n) {
+		if e.Actor.ID != f.memberID {
+			t.Fatalf("the secret.use entry %+v is not by the task's owner", e)
+		}
+		got[e.Subject.Kind+" "+e.Subject.ID]++
+	}
+	for _, want := range []string{"member_secret " + f.memberID + ":GH_TOKEN", "team_secret GEMINI_API_KEY"} {
+		if got[want] != 1 {
+			t.Fatalf("the audit log holds %d secret.use entries of %s, want 1: %v", got[want], want, got)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -663,7 +664,7 @@ func (r *Runner) enterSession(ctx context.Context, t *task, ws workspaces.Sessio
 	r.mu.Lock()
 	r.session(t.number).given = given
 	r.mu.Unlock()
-	return r.withOutpostEnv(ctx, t, given)
+	return r.withOutpostEnv(ctx, t, withPlaceholders(given))
 }
 
 // resumeWork runs the workspace's scripts and services in the started
@@ -812,7 +813,7 @@ func (r *Runner) sessionEnv(ctx context.Context, t *task) (map[string]string, er
 		r.session(t.number).given = given
 		r.mu.Unlock()
 	}
-	return r.withOutpostEnv(ctx, t, given)
+	return r.withOutpostEnv(ctx, t, withPlaceholders(given))
 }
 
 // secretsFor reads the secrets the session receives, leaves out each one
@@ -862,6 +863,23 @@ func (r *Runner) secretsFor(ctx context.Context, t *task) (map[string]string, er
 		return tx.Commit()
 	})
 	return given, err
+}
+
+// providerSecrets are the secrets given to resume and the agent as their
+// placeholders, which the egress proxy answers with their values at the
+// hosts they are bound to.
+var providerSecrets = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"}
+
+// withPlaceholders is the secrets given with each provider secret's value
+// replaced by its placeholder.
+func withPlaceholders(given map[string]string) map[string]string {
+	env := maps.Clone(given)
+	for _, name := range providerSecrets {
+		if _, ok := env[name]; ok {
+			env[name] = intercept.Placeholder(name)
+		}
+	}
+	return env
 }
 
 // storedAccount is an account or team key with its sealed credential.

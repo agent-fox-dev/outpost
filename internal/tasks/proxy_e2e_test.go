@@ -581,3 +581,73 @@ func TestProxy_AgentCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestProxy_ProviderSecrets(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		scope, name, host, curl, header, want string
+	}{
+		{"team", "GEMINI_API_KEY", "generativelanguage.googleapis.com", `-H "x-goog-api-key: $GEMINI_API_KEY"`, "X-Goog-Api-Key", "%s"},
+		{"member", "GOOGLE_API_KEY", "generativelanguage.googleapis.com", `-H "Authorization: Bearer $GOOGLE_API_KEY"`, "Authorization", "Bearer %s"},
+		{"team", "OPENROUTER_API_KEY", "openrouter.ai", `-H "Authorization: Bearer $OPENROUTER_API_KEY"`, "Authorization", "Bearer %s"},
+		{"team", "GITHUB_TOKEN", "github.com", `-u "x-access-token:$GITHUB_TOKEN"`, "Authorization", "basic x-access-token:%s"},
+		{"member", "GITLAB_TOKEN", "gitlab.com", `-H "PRIVATE-TOKEN: $GITLAB_TOKEN"`, "Private-Token", "%s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newEgressed(t, nil)
+			owner := ""
+			if tc.scope == "member" {
+				owner = p.memberID
+			}
+			value := "real-" + strings.ToLower(tc.name)
+			p.sealSecret(t, tc.scope, owner, tc.name, value, nil)
+			b, _ := json.Marshal(map[string]string{"command": "curl -sS " + tc.curl + " https://" + tc.host + "/v1/ping"})
+			n := p.create(t, p.memberKey, taskBody("web", "tool Bash "+string(b), map[string]any{"mode": "full"})).Number
+			p.waitState(t, n, "idle")
+			eventually(t, "the request to "+tc.host, func() bool { return len(p.u.Requests(tc.host)) > 0 })
+			got := p.u.Requests(tc.host)[0].Header.Get(tc.header)
+			want := fmt.Sprintf(tc.want, value)
+			if strings.HasPrefix(tc.want, "basic ") {
+				got = basicUser(got)
+			}
+			if got != want {
+				t.Fatalf("%s received %s %q, want the secret's value", tc.host, tc.header, got)
+			}
+			// The agent sent the placeholder: the proxy put the value in.
+			rec, err := agenttest.ReadRecord(filepath.Join(p.eng.VolumeDir(containerName(n)), "home"))
+			if err != nil || len(rec.Runs) == 0 || rec.Runs[0].Env[tc.name] != "outpost:credential:"+tc.name {
+				t.Fatalf("the agent ran with %s other than its placeholder (%v)", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("resume", func(t *testing.T) {
+		t.Parallel()
+		p := newEgressed(t, map[string]string{
+			resumePath: `curl -s https://api.github.com/user -H "Authorization: token $GH_TOKEN"` + "\n",
+		})
+		p.sealSecret(t, "member", p.memberID, "GH_TOKEN", "real-gh-token", nil)
+		n := p.create(t, p.memberKey, taskBody("web", "hi", map[string]any{"mode": "full"})).Number
+		// resume runs before the agent starts: its request is in when the
+		// agent first answers.
+		p.waitState(t, n, "idle")
+		got := p.u.Requests("api.github.com")
+		if len(got) == 0 || got[0].Header.Get("Authorization") != "token real-gh-token" {
+			t.Fatalf("api.github.com received %d requests, want resume's with the real token", len(got))
+		}
+	})
+}
+
+// basicUser decodes a Basic Authorization as "basic <user>:<password>".
+func basicUser(header string) string {
+	scheme, encoded, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "basic") {
+		return header
+	}
+	b, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return header
+	}
+	return "basic " + string(b)
+}

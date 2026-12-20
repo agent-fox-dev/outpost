@@ -3,7 +3,7 @@
   "spec_id": "20",
   "spec_name": "credential_proxy",
   "schema_version": 3,
-  "updated_at": "2026-12-20T23:00:24Z",
+  "updated_at": "2026-12-20T23:06:55Z",
   "activation": {
     "profile": "full",
     "intent_hash": "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856",
@@ -1086,7 +1086,121 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "changed_after_red": "the file's isolation property, drawn with GH_TOKEN among its secret names, now expects resume and the agent to get GH_TOKEN's placeholder; the tests of these criteria are unchanged",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_ProviderSecrets",
+              "failed": {
+                "at": "2026-12-20T23:03:03Z",
+                "tree": "8980bbe3bbbb557907385add8b9baab44c70571c",
+                "commit": "df6761449ef5fdc701a9bf15315f8ad66c8db932",
+                "patch": "fdda4a7105baeaa3d646f268016e9a626ba109172e3ca40c633e24fe2d97dba0"
+              },
+              "passed": {
+                "at": "2026-12-20T23:06:53Z",
+                "tree": "20672c9177f2868b5d27a9b177821e7f31f97d54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "36e8f58f9bd4cb9a061c4bddd0cf9629c5f0d43bb967a6507c4392fe7b44bc41",
+              "green": "763176d3ca3c1eebf1df887632e1d460bb9945947d5b6aba71a73e46b56625b1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "no_red": "a secret of any other name was already given as its value; the test's NPM_TOKEN guards that it stays so beside the placeholders",
+          "changed_after_red": "the file's isolation property, drawn with GH_TOKEN among its secret names, now expects resume and the agent to get GH_TOKEN's placeholder; the tests of these criteria are unchanged",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_ProviderSecrets",
+              "failed": {
+                "at": "2026-12-20T23:03:03Z",
+                "tree": "8980bbe3bbbb557907385add8b9baab44c70571c",
+                "commit": "df6761449ef5fdc701a9bf15315f8ad66c8db932",
+                "patch": "fdda4a7105baeaa3d646f268016e9a626ba109172e3ca40c633e24fe2d97dba0"
+              },
+              "passed": {
+                "at": "2026-12-20T23:06:53Z",
+                "tree": "20672c9177f2868b5d27a9b177821e7f31f97d54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "36e8f58f9bd4cb9a061c4bddd0cf9629c5f0d43bb967a6507c4392fe7b44bc41",
+              "green": "763176d3ca3c1eebf1df887632e1d460bb9945947d5b6aba71a73e46b56625b1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "no_red": "secretsFor already records a secret.use entry for every secret given; the test guards that a provider secret given as its placeholder keeps it",
+          "changed_after_red": "the file's isolation property, drawn with GH_TOKEN among its secret names, now expects resume and the agent to get GH_TOKEN's placeholder; the tests of these criteria are unchanged",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestStartSession_ProviderSecretsAudited",
+              "passed": {
+                "at": "2026-12-20T23:06:53Z",
+                "tree": "20672c9177f2868b5d27a9b177821e7f31f97d54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/start_test.go",
+              "red": "36e8f58f9bd4cb9a061c4bddd0cf9629c5f0d43bb967a6507c4392fe7b44bc41",
+              "green": "763176d3ca3c1eebf1df887632e1d460bb9945947d5b6aba71a73e46b56625b1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestProxy_ProviderSecrets",
+              "failed": {
+                "at": "2026-12-20T23:03:03Z",
+                "tree": "8980bbe3bbbb557907385add8b9baab44c70571c",
+                "commit": "df6761449ef5fdc701a9bf15315f8ad66c8db932",
+                "patch": "fdda4a7105baeaa3d646f268016e9a626ba109172e3ca40c633e24fe2d97dba0"
+              },
+              "passed": {
+                "at": "2026-12-20T23:06:53Z",
+                "tree": "20672c9177f2868b5d27a9b177821e7f31f97d54"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/proxy_e2e_test.go",
+              "red": "a3aea279a74f46166633a8d2f4ac4e8cbd252b3cfa83a629e3e088ba4c0cba27"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/tasks/proxy_e2e_test.go",
+          "sha256": "a3aea279a74f46166633a8d2f4ac4e8cbd252b3cfa83a629e3e088ba4c0cba27"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "32acde2a5740aacb7cf4d08acabc921deb5ce5c6830ad3ef711c298e3e845ba9"
+        },
+        {
+          "path": "internal/tasks/start_test.go",
+          "sha256": "36e8f58f9bd4cb9a061c4bddd0cf9629c5f0d43bb967a6507c4392fe7b44bc41"
+        }
+      ]
     },
     {
       "id": 7,

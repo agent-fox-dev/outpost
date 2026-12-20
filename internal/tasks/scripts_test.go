@@ -98,7 +98,8 @@ func TestScripts_OnlyResumeGetsSecrets(t *testing.T) {
 	f.waitState(t, v.Number, "idle")
 
 	resume := lines(f.volumeFile(t, v.Number, "home/resume.env"))
-	for _, kv := range []string{"GH_TOKEN=gh-value", "NPM_TOKEN=npm-value"} {
+	// A provider secret is given as its placeholder.
+	for _, kv := range []string{"GH_TOKEN=outpost:credential:GH_TOKEN", "NPM_TOKEN=npm-value"} {
 		if !slices.Contains(resume, kv) {
 			t.Errorf("resume's environment lacks %s: %q", kv, resume)
 		}
