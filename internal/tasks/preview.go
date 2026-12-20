@@ -31,6 +31,10 @@ const PreviewWait = 30 * time.Second
 // task, or not a preview ticket.
 const MsgPreviewNotFound = "preview not found"
 
+// MsgPreviewAsleep ends a Watcher's preview of a task that is not awake,
+// which a Watcher's preview does not wake.
+const MsgPreviewAsleep = "task is not awake"
+
 // MsgSessionTicket refuses a preview or terminal to a session token: they
 // are opened by people, and a request through one holds the task awake.
 const MsgSessionTicket = "a session token cannot open previews or terminals"
@@ -48,7 +52,7 @@ func (h *Handlers) openPreview(c echo.Context) error {
 	if _, session := sessions.TaskOf(c); session {
 		return echo.NewHTTPError(http.StatusForbidden, MsgSessionTicket)
 	}
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}
@@ -118,16 +122,29 @@ func (h *Handlers) servePreview(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if t.archivedAt.Valid || t.ownerID != tk.userID || !member {
+	// The ticket holds while its member may open previews of the task.
+	role, err := Role(ctx, h.DB.SqlDB, t.number, tk.userID)
+	if err != nil {
+		return err
+	}
+	if t.archivedAt.Valid || role < RoleWatcher || !member {
 		return apikit.WriteAPIError(c, http.StatusNotFound, MsgPreviewNotFound)
 	}
 
-	// The hold comes first, then the wake: a task the sleep check is
-	// putting to sleep meanwhile is asleep once Wake has its lock.
-	release := h.Runner.Hold(t.number)
-	defer release()
-	if err := h.Runner.Wake(ctx, t.number, "a preview"); err != nil {
-		return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())
+	if role == RoleWatcher {
+		// A Watcher's preview neither holds the task awake nor wakes it,
+		// so a forgotten tab cannot keep it from sleeping.
+		if t.state == StateAsleep || t.state == StateHeld {
+			return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+MsgPreviewAsleep)
+		}
+	} else {
+		// The hold comes first, then the wake: a task the sleep check is
+		// putting to sleep meanwhile is asleep once Wake has its lock.
+		release := h.Runner.Hold(t.number)
+		defer release()
+		if err := h.Runner.Wake(ctx, t.number, "a preview"); err != nil {
+			return apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())
+		}
 	}
 	addr, err := h.Runner.reach(ctx, t.number, tk.port, h.Runner.opts.PreviewWait)
 	if err != nil {

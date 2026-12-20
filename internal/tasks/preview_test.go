@@ -41,6 +41,21 @@ func (f *fixture) previewOf(t *testing.T, n int64, port int) preview {
 	return p
 }
 
+// setGrant gives the member the role on task n as its owner, or with ""
+// takes their grant away.
+func (f *fixture) setGrant(t *testing.T, n int64, userID, role string) {
+	t.Helper()
+	if role == "" {
+		if r := f.s.Do(t, http.MethodDelete, taskPath(n, "grants/"+userID), f.memberKey, nil); r.Status != http.StatusNoContent {
+			t.Fatalf("taking the grant away: status %d: %s", r.Status, r.Body)
+		}
+		return
+	}
+	if r := f.s.Do(t, http.MethodPut, taskPath(n, "grants/"+userID), f.memberKey, map[string]any{"role": role}); r.Status != http.StatusOK {
+		t.Fatalf("granting %s: status %d: %s", role, r.Status, r.Body)
+	}
+}
+
 // proxied is an answer under /p/.
 type proxied struct {
 	status int
@@ -112,9 +127,21 @@ func TestPreview_Open(t *testing.T) {
 		t.Fatalf("the ticket %q holds %d bytes (%v), want at least 16", ticket, len(raw), err)
 	}
 
-	_, otherKey := f.s.MakeMember(t, "other")
+	otherID, otherKey := f.s.MakeMember(t, "other")
 	if r := f.openPreview(t, otherKey, n, port); r.Status != http.StatusNotFound || r.ErrorMessage() != "task not found" {
 		t.Fatalf("another member: status %d %q, want 404 task not found", r.Status, r.ErrorMessage())
+	}
+
+	// A Watcher's ticket is honoured while they hold the role.
+	f.setGrant(t, n, otherID, "watcher")
+	r = f.openPreview(t, otherKey, n, port)
+	var watched preview
+	r.JSON(t, &watched)
+	if r.Status != http.StatusCreated {
+		t.Fatalf("a Watcher opening a preview: status %d: %s", r.Status, r.Body)
+	}
+	if got := f.through(t, http.MethodGet, watched.URL, "/", ""); got.status != http.StatusOK {
+		t.Fatalf("a Watcher's preview: status %d %q, want 200", got.status, got.errorOf())
 	}
 	if r := f.openPreview(t, f.memberKey, n, 9999); r.Status != http.StatusBadRequest || r.ErrorMessage() != "port 9999 is not a service of this task" {
 		t.Fatalf("an undeclared port: status %d %q", r.Status, r.ErrorMessage())
@@ -129,6 +156,17 @@ func TestPreview_Open(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	f.wantState(t, n, "asleep", "after a preview was opened")
+
+	// A Watcher's preview does not wake the task; without the role the
+	// ticket is not honoured.
+	if got := f.through(t, http.MethodGet, watched.URL, "/", ""); got.status != http.StatusBadGateway || got.errorOf() != "preview unreachable: task is not awake" {
+		t.Fatalf("a Watcher's preview of an asleep task: status %d %q, want 502 preview unreachable: task is not awake", got.status, got.errorOf())
+	}
+	f.wantState(t, n, "asleep", "after a Watcher's preview")
+	f.setGrant(t, n, otherID, "")
+	if got := f.through(t, http.MethodGet, watched.URL, "/", ""); got.status != http.StatusNotFound || got.errorOf() != "preview not found" {
+		t.Fatalf("a former Watcher's preview: status %d %q, want 404 preview not found", got.status, got.errorOf())
+	}
 
 	// A ticket is honoured only while its user may still open the task.
 	if r := f.s.Do(t, http.MethodDelete, "/api/v1/team/members/"+f.memberID, f.adminKey, nil); r.Status != http.StatusNoContent {

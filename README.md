@@ -311,9 +311,10 @@ rechecking and protecting need the Admin role and, of a token,
 ## Tasks
 
 A task is an agent's session on a branch of a workspace. Reading tasks
-needs the PAT scope `tasks:read`, creating and driving them `tasks:drive`;
-a task is its owner's alone, and anyone else is answered 404 `task not
-found`.
+needs the PAT scope `tasks:read`, creating and driving them `tasks:drive`.
+A task is its owner's until they share it (see
+[Sharing, driving and take-over](#sharing-driving-and-take-over)); a
+member with no role on it is answered 404 `task not found`.
 
 - **Create.** `POST /api/v1/tasks` with `{workspace, agent, model, prompt}`
   and optionally `base_branch` (default the workspace's default branch),
@@ -439,8 +440,8 @@ found`.
   asleep (502 `preview unreachable: <reason>` when the port does not
   answer within 30 s). A port no service declares answers 400 `port <p> is
   not a service of this task`; an unknown or expired ticket, or one whose
-  task is archived or whose member left the team, 404 `preview not
-  found`. A session token cannot open a preview or a terminal (403 `a
+  task is archived or whose member left the team or no longer has a role
+  on the task, 404 `preview not found`. A session token cannot open a preview or a terminal (403 `a
   session token cannot open previews or terminals`).
 - **Terminal.** `POST /api/v1/tasks/{n}/terminal` answers 201 `{url:
   "/t/<ticket>", expires_at}`, usable once within 5 minutes, waking an
@@ -456,6 +457,84 @@ found`.
   hours the server deletes the volumes of tasks archived more than 30 days
   ago and sets their `files_deleted_at`; the task and its transcript stay
   readable.
+
+## Sharing, driving and take-over
+
+Each member has a role on each task: **owner** for its owner, else the
+higher of their grant and the task's general access (`team_watch` makes
+every member a watcher, `team_drive` a driver), else none.
+
+- **Watcher** reads the task, its transcript, messages, diff, thread,
+  services, check-ins, previews and its events. A Watcher's stream and
+  preview requests neither wake the task nor keep it awake.
+- **Driver** also sends and withdraws their own messages, sends notes and
+  diff comments, answers the task's requests and decisions addressed to
+  the owner, stops the agent, opens the terminal, reruns setup, schedules
+  check-ins and CI waits, and takes over.
+- **Owner** alone changes access, grants, mode and idle timeout, archives,
+  retries, withdraws another member's message and asks requests. A
+  watcher on a driver's route gets 403 `only a driver can do this`, a
+  watcher or driver on the owner's 403 `only the owner can change this`.
+  A session token cannot change access or grants, stop, take over,
+  resume, or send notes or comments (403 `a session cannot do this`).
+
+- **Access.** `GET /api/v1/tasks/{n}/access` answers `{general, grants:
+  [{user: {id, username}, role}]}`; `PUT` with `{general}` (`private`,
+  `team_watch` or `team_drive`) sets it, and `PUT` or `DELETE
+  /api/v1/tasks/{n}/grants/{user}` (an id or username; `{role}` watcher
+  or driver) gives or takes a grant. A member who loses drive access has
+  their queued messages cancelled; a running turn finishes. `GET
+  /api/v1/tasks?shared=true` lists the tasks shared with the caller, each
+  with their `role`.
+- **Driving.** A Driver's message or comment runs its turn on the
+  Driver's own account for the agent, else a team key, else answers 409
+  `connect an account for <agent>`; the owner's own and Outpost's turns
+  run on the owner's. Each turn appends a `turn` event `{by: {id,
+  username} | null, account: {id, kind, team}}` to the transcript. A
+  codex session swaps its credential between turns; a claude session is
+  started again with `--resume`.
+- **Stop.** `POST /api/v1/tasks/{n}/stop` stops the running turn, waits
+  up to 10 s for it to end and answers the task (409 `no turn is
+  running`); the transcript notes `stopped by <username>`.
+- **Notes.** `POST /api/v1/tasks/{n}/notes` with `{text}` (1 to 10000
+  characters) stores a note for the task's next session: when a session
+  starts, its pending notes go to the agent first, as one message headed
+  `Notes for this session; follow them:` with a `- <username>: <text>`
+  line each, ahead of the prompt or queued messages. A note to an asleep
+  task wakes it.
+- **Diff.** `GET /api/v1/tasks/{n}/diff` answers `{base, merge_base,
+  files, patch, truncated, snapshot_at}`: live from the container while
+  the task is idle or working, else the snapshot taken when it last slept,
+  was taken over or archived (409 `no diff yet` before any). The patch is
+  cut at 1 MiB.
+- **Comments.** `POST /api/v1/tasks/{n}/comments` with `{path, line,
+  text}` stores a review comment and sends the agent `Review comment on
+  <path>:<line>: <text>` as a message.
+- **Thread.** `GET /api/v1/tasks/{n}/thread` answers `{entries}`, the
+  task's notes, comments and mentions, oldest first, each `{type, id,
+  author, text, created_at}` with `state` for a note, `path` and `line`
+  for a comment and `mentioned` for a mention.
+- **Take over.** `POST /api/v1/tasks/{n}/takeover` commits the working
+  tree as `wip: taken over by <username>` (when it has changes), pushes
+  the branch plainly (no force, `--no-verify`), ends the session and
+  holds the task for the caller: `{branch, remote, head}`. A running turn
+  answers 409 `a turn is running; stop it first`, a held task 409 `task
+  is held by <username>`, and a refused push 502 `push failed: <git's
+  message>` with nothing changed. While held, messages queue and
+  check-ins and previews do not wake it; the holder's status reads
+  `Needs you`, everyone else's `Waiting on <username>`.
+- **Resume.** `POST /api/v1/tasks/{n}/resume`, by the holder, the owner
+  or a Driver, queues the task; its next session starts from the branch's head on the remote,
+  noting `resumed by <username> at <sha7>` (409 `task is not held`).
+- **Mentions.** A message, note or comment that names `@<username>` of a
+  member, not preceded by a letter, digit, `_`, `.` or `@`, mentions them,
+  once per text. A member with a role gets an entry in the inbox's
+  `mentions` `{id, task_number, by, kind, excerpt, created_at}` (the
+  excerpt runs 100 characters either side, `…` where cut) and a `mention`
+  notification. For a member with none the owner is asked `Grant
+  <username> watch access to task <n>?`, which only the owner answers:
+  yes grants watcher and delivers the mention, no drops it. `DELETE /api/v1/me/mentions/{id}` removes an
+  inbox entry; the thread keeps the mention.
 
 ## Permission modes
 
@@ -725,6 +804,17 @@ outpost tasks wait-ci <n> <ref>
 outpost tasks services <n>
 outpost tasks preview <n> <port>
 outpost tasks terminal <n>
+outpost tasks list --shared
+outpost tasks share <n> --general private|team_watch|team_drive
+outpost tasks grant <n> <member> --role watcher|driver
+outpost tasks ungrant <n> <member>
+outpost tasks note <n> <text>
+outpost tasks diff <n>
+outpost tasks comment <n> <path>:<line> <text>
+outpost tasks thread <n>
+outpost tasks stop <n>
+outpost tasks takeover <n> [--stop]
+outpost tasks resume <n>
 outpost events [--after <id>] [--task <n>]
 outpost inbox
 outpost answer <id> <answer>
@@ -740,6 +830,13 @@ outpost notifications set [--webhook <url>] [--types a,b] [--no-webhook] [--brow
 alone changes the stored webhook's types. `notifications show` and `set`
 print `<type> browser on|off` per type, then `webhook <url> <types>` or
 `webhook none`, and a new webhook's secret once.
+
+`tasks takeover` prints the `git push <remote> HEAD:<branch>` that sends
+work to the held task's branch; with `--stop` it stops a running turn
+first, going on when none is running. `tasks thread` prints one line per
+entry, `<time> <username> <type>: <text>`, and `tasks diff` the patch.
+`tasks comment` takes the file and line as `<path>:<line>`, split at the
+last colon; anything else exits 2 before any request.
 
 `tasks preview` prints the preview's full URL. `tasks terminal` needs a
 terminal on standard input: it puts it in raw mode, sends its size at the

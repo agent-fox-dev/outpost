@@ -189,7 +189,7 @@ var schema = []string{
 	task_id TEXT NOT NULL REFERENCES outpost_tasks(id) ON DELETE CASCADE,
 	seq INTEGER NOT NULL,
 	at TEXT NOT NULL,
-	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice', 'guard')),
+	kind TEXT NOT NULL CHECK (kind IN ('user', 'agent', 'tool', 'result', 'script', 'notice', 'guard', 'turn')),
 	author TEXT,
 	data TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
@@ -260,6 +260,85 @@ var schema = []string{
 	// strings. A request's or decision's state is open until its addressee
 	// answers it or its task is archived (cancelled).
 	// The hosts a verdict allowed a task to reach, beyond its workspace's.
+	// outpost_task_access holds a task's general access: private (the
+	// default, also for a task with no row), team_watch or team_drive.
+	`CREATE TABLE IF NOT EXISTS outpost_task_access (
+	task_number INTEGER PRIMARY KEY,
+	general TEXT NOT NULL CHECK (general IN ('private', 'team_watch', 'team_drive'))
+)`,
+	// outpost_task_grants holds the members' grants on tasks: watcher or
+	// driver.
+	`CREATE TABLE IF NOT EXISTS outpost_task_grants (
+	task_number INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	role TEXT NOT NULL CHECK (role IN ('watcher', 'driver')),
+	PRIMARY KEY (task_number, user_id)
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_task_grants_user ON outpost_task_grants (user_id)`,
+	// outpost_notes holds the notes for a subject's next session: a task
+	// (subject_ref its number) or an item (its ref). state is pending
+	// until the note is delivered.
+	`CREATE TABLE IF NOT EXISTS outpost_notes (
+	id TEXT NOT NULL PRIMARY KEY,
+	subject_kind TEXT NOT NULL CHECK (subject_kind IN ('task', 'item')),
+	subject_ref TEXT NOT NULL,
+	author_id TEXT NOT NULL,
+	text TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('pending', 'delivered')),
+	created_at TEXT NOT NULL,
+	delivered_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_notes_subject ON outpost_notes (subject_kind, subject_ref, state, created_at)`,
+	// outpost_task_comments holds the comments on lines of tasks' diffs.
+	`CREATE TABLE IF NOT EXISTS outpost_task_comments (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	author_id TEXT NOT NULL,
+	path TEXT NOT NULL,
+	line INTEGER NOT NULL CHECK (line >= 1),
+	text TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	// outpost_task_thread orders a task's notes, comments and mentions:
+	// one row each, ref_id the note's, comment's or mention's id.
+	`CREATE TABLE IF NOT EXISTS outpost_task_thread (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_number INTEGER NOT NULL,
+	type TEXT NOT NULL CHECK (type IN ('note', 'comment', 'mention')),
+	ref_id TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_task_thread_task ON outpost_task_thread (task_number, id)`,
+	// outpost_task_mentions is each task's history of mentions: the member
+	// mentioned, by whom, in what kind of text (message, note or comment),
+	// its excerpt, and its state, delivered, pending_grant (the owner is
+	// asked to grant the member watch access) or refused.
+	`CREATE TABLE IF NOT EXISTS outpost_task_mentions (
+	id TEXT NOT NULL PRIMARY KEY,
+	task_number INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	by_id TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('message', 'note', 'comment')),
+	excerpt TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('delivered', 'pending_grant', 'refused')),
+	created_at TEXT NOT NULL
+)`,
+	// outpost_mentions is the members' inbox of mentions: one entry for each
+	// delivered mention, until its member removes it.
+	`CREATE TABLE IF NOT EXISTS outpost_mentions (
+	id TEXT NOT NULL PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	task_mention_id TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_mentions_user ON outpost_mentions (user_id, created_at)`,
+	// outpost_task_diffs holds each task's diff as it was when its last
+	// session stopped: the JSON of the diff, taken at snapshot_at.
+	`CREATE TABLE IF NOT EXISTS outpost_task_diffs (
+	task_number INTEGER PRIMARY KEY,
+	diff TEXT NOT NULL,
+	snapshot_at TEXT NOT NULL
+)`,
 	`CREATE TABLE IF NOT EXISTS outpost_task_hosts (
 		task_number INTEGER NOT NULL,
 		host        TEXT NOT NULL,
@@ -444,9 +523,18 @@ var columns = []struct{ table, column, decl string }{
 	// .agents/services.yaml declared at the task's last start,
 	// [{name, command, port}], port 0 for none.
 	{"outpost_tasks", "services", `TEXT NOT NULL DEFAULT '[]'`},
+	// outpost_tasks.held_by is the member who took the held task over;
+	// resume_by the member whose resume its next start carries out ('' for
+	// none).
+	{"outpost_tasks", "held_by", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_tasks", "resume_by", `TEXT NOT NULL DEFAULT ''`},
 	// outpost_messages.source is what sent the message: message (a
-	// person's, or an answer), checkin or ci.
+	// person's), answer, comment, note, prompt, checkin or ci.
 	{"outpost_messages", "source", `TEXT NOT NULL DEFAULT 'message'`},
+	// outpost_messages.ahead puts a message ahead of the queue: 2 for the
+	// notes of a session, 1 for a prompt delivered after them, 0 for the
+	// rest, which go oldest first.
+	{"outpost_messages", "ahead", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds
@@ -462,7 +550,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	if err := allowGuardEvents(ctx, db); err != nil {
+	if err := allowTranscriptKinds(ctx, db); err != nil {
 		return err
 	}
 	if err := giveProxySecrets(ctx, db); err != nil {
@@ -476,15 +564,15 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// allowGuardEvents rebuilds a transcript table created before guard
-// events existed, whose kind check refuses them: SQLite cannot change a
-// table's check in place.
-func allowGuardEvents(ctx context.Context, db *sql.DB) error {
+// allowTranscriptKinds rebuilds a transcript table created before guard
+// or turn events existed, whose kind check refuses them: SQLite cannot
+// change a table's check in place.
+func allowTranscriptKinds(ctx context.Context, db *sql.DB) error {
 	var ddl string
 	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outpost_transcript'`).Scan(&ddl); err != nil {
 		return fmt.Errorf("reading the transcript's table: %w", err)
 	}
-	if strings.Contains(ddl, "'guard'") {
+	if strings.Contains(ddl, "'turn'") {
 		return nil
 	}
 	var create string
@@ -506,7 +594,7 @@ func allowGuardEvents(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE outpost_transcript_new RENAME TO outpost_transcript`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("letting the transcript hold guard events: %w", err)
+			return fmt.Errorf("letting the transcript hold guard and turn events: %w", err)
 		}
 	}
 	return tx.Commit()

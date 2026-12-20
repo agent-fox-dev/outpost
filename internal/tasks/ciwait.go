@@ -80,7 +80,7 @@ func (r *Runner) hubOf(ctx context.Context, t *task) (hub.Hub, workspaces.Sessio
 // error, a hub that does not answer 503 with its error, and a ref it does
 // not know 400 "ref <ref> not found".
 func (h *Handlers) startCIWait(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}

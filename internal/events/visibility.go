@@ -17,10 +17,40 @@ var (
 	visibility   = map[string]VisibilityFunc{}
 )
 
+// TaskAccessFunc reports whether the member may see task n.
+type TaskAccessFunc func(ctx context.Context, userID string, n int64) bool
+
+var (
+	taskAccessMu sync.RWMutex
+	taskAccess   TaskAccessFunc
+)
+
+// SetTaskAccess makes fn decide who besides its owner may see a task: its
+// events, and a stream of them (?task=<n>). The tasks package sets it from
+// init, so that this package imports none of it.
+func SetTaskAccess(fn TaskAccessFunc) {
+	taskAccessMu.Lock()
+	defer taskAccessMu.Unlock()
+	taskAccess = fn
+}
+
+// mayAccessTask reports whether the member, who is not its owner, may see
+// task n.
+func mayAccessTask(ctx context.Context, userID string, n int64) bool {
+	taskAccessMu.RLock()
+	fn := taskAccess
+	taskAccessMu.RUnlock()
+	return fn != nil && userID != "" && fn(ctx, userID, n)
+}
+
 func init() {
-	// A task's events are its owner's; a workspace's every member's.
-	RegisterVisibility("task.", func(_ context.Context, _ *apikit.DB, userID string, e Event) bool {
-		return e.OwnerID != "" && e.OwnerID == userID
+	// A task's events are its owner's and those of every member the task
+	// is shared with; a workspace's every member's.
+	RegisterVisibility("task.", func(ctx context.Context, _ *apikit.DB, userID string, e Event) bool {
+		if e.OwnerID != "" && e.OwnerID == userID {
+			return true
+		}
+		return e.TaskNumber != nil && mayAccessTask(ctx, userID, *e.TaskNumber)
 	})
 	RegisterVisibility("workspace.", func(context.Context, *apikit.DB, string, Event) bool { return true })
 }

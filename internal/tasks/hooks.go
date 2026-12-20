@@ -22,6 +22,49 @@ var hooks struct {
 	mu        sync.Mutex
 	onArchive []func(ctx context.Context, tx *sql.Tx, n int64) error
 	status    func(ctx context.Context, q Querier, n int64, state, viewerID string) string
+	onText    []TextFunc
+}
+
+// The kinds of text a person writes to a task, as OnText's hooks get them.
+const (
+	TextMessage = "message"
+	TextNote    = "note"
+	TextComment = "comment"
+)
+
+// TextFunc is a hook on the text a person writes to task n: kind is
+// TextMessage, TextNote or TextComment.
+type TextFunc func(ctx context.Context, tx *sql.Tx, n int64, authorID, kind, text string) error
+
+// OnText registers fn to run once for each message, note and comment a
+// person writes to a task (not a comment's message, nor Outpost's own), in
+// the transaction that stores it: an error rolls the text back.
+func OnText(fn TextFunc) {
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	hooks.onText = append(hooks.onText, fn)
+}
+
+// textWritten runs the text hooks for the author's text to task n in tx.
+func textWritten(ctx context.Context, tx *sql.Tx, n int64, authorID, kind, text string) error {
+	hooks.mu.Lock()
+	fns := append([]TextFunc(nil), hooks.onText...)
+	hooks.mu.Unlock()
+	for _, fn := range fns {
+		if err := fn(ctx, tx, n, authorID, kind, text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DB is the database of the runner ctx carries, nil without one: what a
+// hook given no database reads.
+func DB(ctx context.Context) *sql.DB {
+	if r := runnerOf(ctx); r != nil {
+		return r.db
+	}
+	return nil
 }
 
 // OnArchive registers fn to run in the transaction that archives a task:

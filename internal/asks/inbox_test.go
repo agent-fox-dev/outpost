@@ -197,7 +197,7 @@ func TestInbox_Rule(t *testing.T) {
 // alone, before the parallel tests.
 func TestInbox_Sections(t *testing.T) {
 	f := newFixture(t)
-	unregister, err := asks.RegisterInboxSection("mentions", func(ctx context.Context, userID string) (any, error) {
+	unregister, err := asks.RegisterInboxSection("extra", func(ctx context.Context, userID string) (any, error) {
 		if userID == f.A.ID {
 			return []map[string]int{{"x": 1}}, nil
 		}
@@ -209,14 +209,15 @@ func TestInbox_Sections(t *testing.T) {
 	t.Cleanup(unregister)
 	var got map[string]any
 	f.Do(t, http.MethodGet, "/api/v1/me/inbox", f.A.Key, nil).JSON(t, &got)
-	if fmt.Sprint(got["mentions"]) != "[map[x:1]]" {
+	if fmt.Sprint(got["extra"]) != "[map[x:1]]" {
 		t.Fatalf("ada's inbox: %v", got)
 	}
 	f.Do(t, http.MethodGet, "/api/v1/me/inbox", f.B.Key, nil).JSON(t, &got)
-	if fmt.Sprint(got["mentions"]) != "[]" {
+	if fmt.Sprint(got["extra"]) != "[]" {
 		t.Fatalf("bob's inbox: %v", got)
 	}
-	for _, name := range []string{"mentions", "needs_you", "waiting_on"} {
+	// mentions is the mentions package's own.
+	for _, name := range []string{"extra", "mentions", "needs_you", "waiting_on"} {
 		if _, err := asks.RegisterInboxSection(name, nil); err == nil || err.Error() != "inbox section "+name+" exists" {
 			t.Fatalf("registering %s: %v", name, err)
 		}

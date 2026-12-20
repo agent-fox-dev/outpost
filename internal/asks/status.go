@@ -20,18 +20,24 @@ const (
 	waitingOn      = "Waiting on "
 )
 
-// Status is a task's status for the viewer, from its state and its asks,
-// of which only the open ones count, by this precedence: Finished when
-// archived, Failed when failed, Needs you when an open ask is addressed to
-// the viewer, Waiting on <username> when the oldest open ask (by creation,
-// then id) is addressed to someone else, Queued when queued, Working when
-// starting or working, else Idle.
-func Status(state string, all []Ask, viewerID string) string {
+// Status is a task's status for the viewer, from its state, the member
+// holding it and its asks, of which only the open ones count, by this
+// precedence: Finished when archived, Failed when failed, for a held task
+// Needs you for its holder and Waiting on <holder> for anyone else, Needs
+// you when an open ask is addressed to the viewer, Waiting on <username>
+// when the oldest open ask (by creation, then id) is addressed to someone
+// else, Queued when queued, Working when starting or working, else Idle.
+func Status(state string, heldBy tasks.UserRef, all []Ask, viewerID string) string {
 	switch state {
 	case tasks.StateArchived:
 		return StatusFinished
 	case tasks.StateFailed:
 		return StatusFailed
+	case tasks.StateHeld:
+		if heldBy.ID == viewerID {
+			return StatusNeedsYou
+		}
+		return waitingOn + heldBy.Username
 	}
 	var open []Ask
 	for _, a := range all {
@@ -66,7 +72,14 @@ func taskStatus(ctx context.Context, q tasks.Querier, n int64, state, viewerID s
 	if err != nil {
 		slog.Warn("reading the asks of a task for its status", "task", n, "error", err)
 	}
-	return Status(state, open, viewerID)
+	var heldBy tasks.UserRef
+	if state == tasks.StateHeld {
+		if err := q.QueryRowContext(ctx, `SELECT t.held_by, COALESCE(u.username, '') FROM outpost_tasks t
+			LEFT JOIN users u ON u.id = t.held_by WHERE t.number = ?`, n).Scan(&heldBy.ID, &heldBy.Username); err != nil {
+			slog.Warn("reading the holder of a task for its status", "task", n, "error", err)
+		}
+	}
+	return Status(state, heldBy, open, viewerID)
 }
 
 // query reads the asks the where clause selects, oldest first.

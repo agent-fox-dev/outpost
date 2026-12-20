@@ -25,7 +25,8 @@ func TestTranscript_Pages(t *testing.T) {
 	// A secret named like Outpost's variables gives every start a notice.
 	f.sealSecret(t, "team", "", "OUTPOST_X", "x", nil)
 
-	// notice, setup, resume, the prompt, the agent's texts and the result.
+	// notice, setup, resume, the turn, the prompt, the agent's texts and
+	// the result.
 	run := func(prompt string, events int) int64 {
 		t.Helper()
 		v := f.create(t, f.memberKey, taskBody("web", prompt, nil))
@@ -58,7 +59,7 @@ func TestTranscript_Pages(t *testing.T) {
 		return fmt.Sprint(*p.NextAfter)
 	}
 
-	seven := run("say 2", 7)
+	seven := run("say 1", 7)
 	for _, tc := range []struct {
 		query string
 		seqs  []int64
@@ -84,12 +85,12 @@ func TestTranscript_Pages(t *testing.T) {
 		}
 	}
 
-	six := run("say 1", 6)
-	if _, p := read(six, "?after=3&limit=3"); !slices.Equal(seqs(p), []int64{4, 5, 6}) || p.NextAfter != nil {
-		t.Errorf("the last full page: seqs %v, next_after %s; want [4 5 6] and null", seqs(p), next(p))
+	eight := run("say 2", 8)
+	if _, p := read(eight, "?after=4&limit=4"); !slices.Equal(seqs(p), []int64{5, 6, 7, 8}) || p.NextAfter != nil {
+		t.Errorf("the last full page: seqs %v, next_after %s; want [5 6 7 8] and null", seqs(p), next(p))
 	}
 
-	many := run("say 245", 250)
+	many := run("say 244", 250)
 	if _, p := read(many, ""); len(p.Events) != 200 || next(p) != "200" {
 		t.Errorf("no limit: %d events, next_after %s; want 200 and 200", len(p.Events), next(p))
 	}
@@ -102,7 +103,7 @@ func TestTranscript_Pages(t *testing.T) {
 		}
 	}
 
-	tool := run(`tool head -c 70000 /dev/zero | tr '\000' a`, 8)
+	tool := run(`tool head -c 70000 /dev/zero | tr '\000' a`, 9)
 	events := f.transcript(t, f.memberKey, tool)
 	var output string
 	for _, e := range ofKind(events, "tool") {
@@ -121,6 +122,7 @@ func TestTranscript_Pages(t *testing.T) {
 		"result": {{"duration_ms", "is_error", "subtype"}},
 		"script": {{"exit_code", "name", "output_tail"}},
 		"notice": {{"text"}},
+		"turn":   {{"account", "by"}},
 	}
 	seen := map[string]bool{}
 	for _, e := range append(f.transcript(t, f.memberKey, seven), events...) {

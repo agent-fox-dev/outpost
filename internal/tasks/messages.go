@@ -63,7 +63,8 @@ type Message struct {
 	State     string `json:"state"`
 	Author    string `json:"author"`
 	CreatedAt string `json:"created_at"`
-	// Source is what sent it: SourceMessage, SourceCheckin or SourceCI.
+	// Source is what sent it: SourceMessage, SourceCheckin, SourceCI,
+	// SourceComment or SourceAnswer.
 	Source string `json:"-"`
 }
 
@@ -72,6 +73,10 @@ const (
 	SourceMessage = "message"
 	SourceCheckin = "checkin"
 	SourceCI      = "ci"
+	// SourceComment is a diff comment's message, SourceAnswer the message
+	// of an answer to a request.
+	SourceComment = "comment"
+	SourceAnswer  = "answer"
 )
 
 // sourceOf is the source of a message sent for the wake reason.
@@ -81,6 +86,10 @@ func sourceOf(reason string) string {
 		return SourceCheckin
 	case "a CI result":
 		return SourceCI
+	case "a comment":
+		return SourceComment
+	case "an answer":
+		return SourceAnswer
 	}
 	return SourceMessage
 }
@@ -100,7 +109,7 @@ func now() string { return time.Now().UTC().Format(audit.TimeLayout) }
 // sql.ErrNoRows when none is.
 func oldestQueued(ctx context.Context, db *sql.DB, taskID string) (Message, error) {
 	return scanMessage(db.QueryRowContext(ctx,
-		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY created_at, rowid LIMIT 1`,
+		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY ahead DESC, created_at, rowid LIMIT 1`,
 		taskID, MessageQueued))
 }
 
@@ -127,7 +136,8 @@ func (r *Runner) Message(ctx context.Context, n int64, author, text, mode string
 		return Message{}, errFailed
 	}
 	m := Message{ID: uuid.NewString(), Text: text, Mode: mode, State: MessageQueued, Author: author, CreatedAt: now()}
-	store := func() error { return r.storeMessage(ctx, t, m) }
+	// A person's message, whose text the text hooks see.
+	store := func() error { return r.storeMessageWith(ctx, t, m, TextMessage) }
 
 	if t.state == StateWorking && mode == ModeSteer {
 		if t.agent == accounts.AgentCodex {
@@ -176,6 +186,12 @@ func (r *Runner) Message(ctx context.Context, n int64, author, text, mode string
 // storeMessage stores the task's message m in its state, with the event
 // task.message, through the runner's write.
 func (r *Runner) storeMessage(ctx context.Context, t *task, m Message) error {
+	return r.storeMessageWith(ctx, t, m, "")
+}
+
+// storeMessageWith is storeMessage running the text hooks for the text of
+// kind (none for "") in the same transaction.
+func (r *Runner) storeMessageWith(ctx context.Context, t *task, m Message, kind string) error {
 	var delivered any
 	if m.State == MessageDelivered {
 		delivered = m.CreatedAt
@@ -188,7 +204,13 @@ func (r *Runner) storeMessage(ctx context.Context, t *task, m Message) error {
 				m.ID, t.id, m.Author, m.Text, m.Mode, m.State, m.CreatedAt, delivered, cmp.Or(m.Source, SourceMessage)); err != nil {
 				return err
 			}
-			return publishMessage(ctx, tx, t.number, t.ownerID, m.ID, m.State)
+			if err := publishMessage(ctx, tx, t.number, t.ownerID, m.ID, m.State); err != nil {
+				return err
+			}
+			if kind == "" {
+				return nil
+			}
+			return textWritten(ctx, tx, t.number, m.Author, kind, m.Text)
 		})
 	})
 }
@@ -242,7 +264,7 @@ func (r *Runner) Withdraw(ctx context.Context, n int64, id, sender string) error
 // queued reads the messages queued for the task, oldest first.
 func queued(ctx context.Context, db *sql.DB, taskID string) ([]Message, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY created_at, rowid`,
+		`SELECT `+messageColumns+` FROM outpost_messages WHERE task_id = ? AND state = ? ORDER BY ahead DESC, created_at, rowid`,
 		taskID, MessageQueued)
 	if err != nil {
 		return nil, err
@@ -261,7 +283,7 @@ func queued(ctx context.Context, db *sql.DB, taskID string) ([]Message, error) {
 
 // sendMessage serves POST /tasks/:n/messages {text, mode}.
 func (h *Handlers) sendMessage(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleDriver)
 	if err != nil {
 		return err
 	}
@@ -284,6 +306,9 @@ func (h *Handlers) sendMessage(c echo.Context) error {
 	case !ok || (mode != ModeQueue && mode != ModeSteer):
 		return bad(MsgBadMode)
 	}
+	if err := h.driverAccount(c, t, me); err != nil {
+		return err
+	}
 	m, err := h.Runner.Message(c.Request().Context(), t.number, me, body, mode)
 	switch {
 	case errors.Is(err, errArchived), errors.Is(err, errFailed):
@@ -301,7 +326,7 @@ func (h *Handlers) sendMessage(c echo.Context) error {
 // messages serves GET /tasks/:n/messages: the queued messages, oldest
 // first.
 func (h *Handlers) messages(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleWatcher)
 	if err != nil {
 		return err
 	}
@@ -312,9 +337,10 @@ func (h *Handlers) messages(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string][]Message{"messages": list})
 }
 
-// withdraw serves DELETE /tasks/:n/messages/:id.
+// withdraw serves DELETE /tasks/:n/messages/:id: a Driver withdraws their
+// own queued message, the owner anyone's.
 func (h *Handlers) withdraw(c echo.Context) error {
-	t, err := h.owned(c)
+	t, role, err := h.taskAt(c, RoleDriver)
 	if err != nil {
 		return err
 	}
@@ -322,7 +348,15 @@ func (h *Handlers) withdraw(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	err = h.Runner.Withdraw(c.Request().Context(), t.number, c.Param("id"), me)
+	ctx := c.Request().Context()
+	sender := me
+	if m, err := readMessage(ctx, h.DB.SqlDB, t.id, c.Param("id")); err == nil && m.Author != me {
+		if role < RoleOwner {
+			return echo.NewHTTPError(http.StatusForbidden, MsgOnlyOwner)
+		}
+		sender = m.Author
+	}
+	err = h.Runner.Withdraw(ctx, t.number, c.Param("id"), sender)
 	switch {
 	case errors.Is(err, errNoMessage), errors.Is(err, errNoTask):
 		return echo.NewHTTPError(http.StatusNotFound, err.Error())

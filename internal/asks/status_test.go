@@ -12,6 +12,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/tasks"
 )
 
 // tb is what the helpers need of a test, met by *testing.T and *rapid.T.
@@ -54,11 +55,17 @@ func (f *fixture) insert(t tb, rows ...row) {
 // setState stores task n's state as it is; archived also sets archived_at.
 func (f *fixture) setState(t tb, n int64, state string) {
 	t.Helper()
+	f.setHeld(t, n, state, "")
+}
+
+// setHeld sets task n's state, held by the member heldBy ("" for none).
+func (f *fixture) setHeld(t tb, n int64, state, heldBy string) {
+	t.Helper()
 	var archived any
 	if state == "archived" {
 		archived = f.clock.Now().UTC().Format(audit.TimeLayout)
 	}
-	if _, err := f.DB().SqlDB.Exec(`UPDATE outpost_tasks SET state = ?, archived_at = ? WHERE number = ?`, state, archived, n); err != nil {
+	if _, err := f.DB().SqlDB.Exec(`UPDATE outpost_tasks SET state = ?, archived_at = ?, held_by = ? WHERE number = ?`, state, archived, heldBy, n); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -92,12 +99,17 @@ func (f *fixture) statusOf(t testing.TB, key string, n int64) (view, list string
 }
 
 // refStatus is the status the rule gives, the reference of the tests.
-func refStatus(state string, all []asks.Ask, viewer string) string {
+func refStatus(state string, heldBy tasks.UserRef, all []asks.Ask, viewer string) string {
 	switch state {
 	case "archived":
 		return "Finished"
 	case "failed":
 		return "Failed"
+	case "held":
+		if heldBy.ID == viewer {
+			return "Needs you"
+		}
+		return "Waiting on " + heldBy.Username
 	}
 	var open []asks.Ask
 	for _, a := range all {
@@ -143,6 +155,7 @@ func TestStatus_Table(t *testing.T) {
 		{"working", "working", nil, "Working"},
 		{"asleep", "asleep", nil, "Idle"},
 		{"idle", "idle", nil, "Idle"},
+		{"held by B, with a request to A", "held", []row{{id: "r4", typ: "request", task: 1, kind: "question", text: "Q", to: f.A.ID, state: "open", at: t0}}, "Waiting on bob"},
 		{"idle, waiting on the oldest", "idle", []row{
 			{id: "r3", typ: "request", task: 1, kind: "question", text: "Later", to: cID, state: "open", at: t0.Add(time.Minute)},
 			{id: "r2", typ: "request", task: 1, kind: "question", text: "First", to: f.B.ID, state: "open", at: t0},
@@ -151,7 +164,11 @@ func TestStatus_Table(t *testing.T) {
 		if _, err := f.DB().SqlDB.Exec(`DELETE FROM outpost_asks`); err != nil {
 			t.Fatal(err)
 		}
-		f.setState(t, 1, tc.state)
+		heldBy := ""
+		if tc.state == "held" {
+			heldBy = f.B.ID
+		}
+		f.setHeld(t, 1, tc.state, heldBy)
 		f.insert(t, tc.asks...)
 		view, list := f.statusOf(t, f.A.Key, 1)
 		if view != tc.want || (list != "-" && list != tc.want) {
@@ -171,7 +188,12 @@ func TestStatus_Rule(t *testing.T) {
 	members := []string{f.A.ID, f.B.ID, cID}
 	t0 := f.clock.Now()
 	rapid.Check(t, func(rt *rapid.T) {
-		state := rapid.SampledFrom([]string{"queued", "starting", "working", "idle", "asleep", "failed", "archived"}).Draw(rt, "state")
+		state := rapid.SampledFrom([]string{"queued", "starting", "working", "idle", "asleep", "failed", "archived", "held"}).Draw(rt, "state")
+		var heldBy tasks.UserRef
+		if state == "held" {
+			heldBy.ID = rapid.SampledFrom(members).Draw(rt, "holder")
+			heldBy.Username = names[heldBy.ID]
+		}
 		n := rapid.IntRange(0, 4).Draw(rt, "asks")
 		var all []asks.Ask
 		var rows []row
@@ -185,16 +207,16 @@ func TestStatus_Rule(t *testing.T) {
 			rows = append(rows, row{id: id, typ: "request", task: 1, kind: "question", text: "Q", to: to, state: st, at: at})
 		}
 		for _, viewer := range []string{f.A.ID, f.B.ID} {
-			if got, want := asks.Status(state, all, viewer), refStatus(state, all, viewer); got != want {
+			if got, want := asks.Status(state, heldBy, all, viewer), refStatus(state, heldBy, all, viewer); got != want {
 				rt.Fatalf("Status(%s, %+v, %s) = %q, want %q", state, all, names[viewer], got, want)
 			}
 		}
 		if _, err := f.DB().SqlDB.Exec(`DELETE FROM outpost_asks`); err != nil {
 			rt.Fatal(err)
 		}
-		f.setState(rt, 1, state)
+		f.setHeld(rt, 1, state, heldBy.ID)
 		f.insert(rt, rows...)
-		want := refStatus(state, all, f.A.ID)
+		want := refStatus(state, heldBy, all, f.A.ID)
 		view, list := f.statusOf(t, f.A.Key, 1)
 		if view != want || (list != "-" && list != want) || (state != "archived" && list != want) {
 			rt.Fatalf("state %s, asks %+v: the view's status %q, the list's %q, want %q", state, all, view, list, want)

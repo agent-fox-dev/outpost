@@ -137,7 +137,7 @@ func (r *codexRun) Turn(text string) error {
 	last := r.turnDone
 	turnDone := make(chan struct{})
 	r.turnDone = turnDone
-	sessionID := r.sessionID
+	sessionID, execEnv := r.sessionID, r.env
 	r.mu.Unlock()
 
 	fail := func(err error) error {
@@ -161,7 +161,7 @@ func (r *codexRun) Turn(text string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
 	defer cancel()
 	start := time.Now()
-	proc, err := r.eng.Exec(ctx, r.container, engine.ExecSpec{Cmd: cmd, Env: r.env, Workdir: Workdir, User: User})
+	proc, err := r.eng.Exec(ctx, r.container, engine.ExecSpec{Cmd: cmd, Env: execEnv, Workdir: Workdir, User: User})
 	if err != nil {
 		return fail(fmt.Errorf("starting codex: %w", err))
 	}
@@ -398,6 +398,32 @@ func (r *codexRun) Send(text string) error {
 		return ErrCannotSteer
 	}
 	return r.Turn(text)
+}
+
+// SetCredential gives the next exec the credential: an API key in its
+// environment, a subscription written to $HOME/.codex/auth.json now.
+func (r *codexRun) SetCredential(kind, credential string) error {
+	var cred map[string]string
+	switch kind {
+	case accounts.KindAPIKey:
+		cred = map[string]string{"OPENAI_API_KEY": credential, "CODEX_API_KEY": credential}
+	case accounts.KindSubscription:
+		ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+		defer cancel()
+		if err := runToEnd(ctx, r.eng, r.container, engine.ExecSpec{
+			Cmd: []string{"sh", "-c", writeAuth}, Env: env(Session{}, nil), User: User, MergeStderr: true,
+		}, credential); err != nil {
+			return fmt.Errorf("writing the codex credential: %w", err)
+		}
+	default:
+		return fmt.Errorf("unknown credential kind %q", kind)
+	}
+	s := r.session
+	s.Credential, s.CredentialKind = credential, kind
+	r.mu.Lock()
+	r.session, r.env = s, env(s, cred)
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *codexRun) Events() <-chan Event { return r.events }

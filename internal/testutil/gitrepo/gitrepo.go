@@ -317,3 +317,15 @@ func run(dir, stdin string, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(string(out)), nil
 }
+
+// RefusePushes makes the bare repository at dir refuse every push, with a
+// pre-receive hook, or accept them again.
+func RefusePushes(dir string, refuse bool) {
+	hook := filepath.Join(dir, "hooks", "pre-receive")
+	if !refuse {
+		_ = os.Remove(hook)
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(hook), 0o755)
+	_ = os.WriteFile(hook, []byte("#!/bin/sh\necho 'pushes to this repository are refused' >&2\nexit 1\n"), 0o755)
+}

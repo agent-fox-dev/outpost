@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "sharing_driving_and_take_over",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-20T21:44:14Z",
   "activation": {
     "profile": "full",
     "intent_hash": "454124597ed597822140fbfeb196e056a878df4e7c534b0bb600bcc082599ac7",
@@ -15,31 +15,887 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestAccess_Set",
+              "failed": {
+                "at": "2026-12-20T20:38:17Z",
+                "tree": "5c505d7a70be8c40464600db0156278426a55b80",
+                "commit": "ca60fc76f2ac1b805761108868f786093b2cdda9",
+                "patch": "c6dc123343f4db020ac9e401fd480f88d505945b46c265fd23edad2b87f842e7"
+              },
+              "passed": {
+                "at": "2026-12-20T20:43:51Z",
+                "tree": "1a985a739c15e9508672b97c9343155f60e3817f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/access_test.go",
+              "red": "9e506e16a8c51abb0a9bda9ca07740e5aa892cedb095e41d07ef9e3a6e664999"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestRole_Rule",
+              "failed": {
+                "at": "2026-12-20T20:38:17Z",
+                "tree": "5c505d7a70be8c40464600db0156278426a55b80",
+                "commit": "ca60fc76f2ac1b805761108868f786093b2cdda9",
+                "patch": "c6dc123343f4db020ac9e401fd480f88d505945b46c265fd23edad2b87f842e7"
+              },
+              "passed": {
+                "at": "2026-12-20T20:43:51Z",
+                "tree": "1a985a739c15e9508672b97c9343155f60e3817f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/access_test.go",
+              "red": "9e506e16a8c51abb0a9bda9ca07740e5aa892cedb095e41d07ef9e3a6e664999"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestRoutes_ByRole",
+              "failed": {
+                "at": "2026-12-20T20:38:17Z",
+                "tree": "5c505d7a70be8c40464600db0156278426a55b80",
+                "commit": "ca60fc76f2ac1b805761108868f786093b2cdda9",
+                "patch": "c6dc123343f4db020ac9e401fd480f88d505945b46c265fd23edad2b87f842e7"
+              },
+              "passed": {
+                "at": "2026-12-20T20:43:51Z",
+                "tree": "1a985a739c15e9508672b97c9343155f60e3817f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/access_test.go",
+              "red": "9e506e16a8c51abb0a9bda9ca07740e5aa892cedb095e41d07ef9e3a6e664999"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTasks_Shared",
+              "failed": {
+                "at": "2026-12-20T20:38:17Z",
+                "tree": "5c505d7a70be8c40464600db0156278426a55b80",
+                "commit": "ca60fc76f2ac1b805761108868f786093b2cdda9",
+                "patch": "c6dc123343f4db020ac9e401fd480f88d505945b46c265fd23edad2b87f842e7"
+              },
+              "passed": {
+                "at": "2026-12-20T20:43:51Z",
+                "tree": "1a985a739c15e9508672b97c9343155f60e3817f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/access_test.go",
+              "red": "9e506e16a8c51abb0a9bda9ca07740e5aa892cedb095e41d07ef9e3a6e664999"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestEvents_Watchers",
+              "failed": {
+                "at": "2026-12-20T20:38:17Z",
+                "tree": "5c505d7a70be8c40464600db0156278426a55b80",
+                "commit": "ca60fc76f2ac1b805761108868f786093b2cdda9",
+                "patch": "c6dc123343f4db020ac9e401fd480f88d505945b46c265fd23edad2b87f842e7"
+              },
+              "passed": {
+                "at": "2026-12-20T20:43:51Z",
+                "tree": "1a985a739c15e9508672b97c9343155f60e3817f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/access_test.go",
+              "red": "9e506e16a8c51abb0a9bda9ca07740e5aa892cedb095e41d07ef9e3a6e664999"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "ff942a02bab06f1976070496bf790f5ea90b1be9070430aacea0a83dd1af17c0"
+        },
+        {
+          "path": "internal/events/stream.go",
+          "sha256": "de182b4fe95f3276e4e20036a8f5ef0d0b873e80011c79b9d0dc94dc22d4e7e0"
+        },
+        {
+          "path": "internal/events/visibility.go",
+          "sha256": "7b731591c0d04f35123f0f4dc703e25a9b48c255e2b63b9456e13a1cd76b9790"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "3a88873ca938020e857134c5621da1a78766d74248053e166c772c3108b05e88"
+        },
+        {
+          "path": "internal/tasks/access.go",
+          "sha256": "a2eecb5a8e42352fe1d8c40ee9f1e4f415045f48d00234e1887d44e16f3fca3f"
+        },
+        {
+          "path": "internal/tasks/access_test.go",
+          "sha256": "9e506e16a8c51abb0a9bda9ca07740e5aa892cedb095e41d07ef9e3a6e664999"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "275175f4a6c8a4d12d31ad1385414d55727517157e4f7645f72da4b05c3f0afa"
+        },
+        {
+          "path": "internal/tasks/checkins.go",
+          "sha256": "90c1fe535bd5ff1ad60523494dd14b30abaec91183e06c5873c9e442435b35b9"
+        },
+        {
+          "path": "internal/tasks/ciwait.go",
+          "sha256": "aa396b8f7d5f05ede349411e387caa535a601e02966b0720527ddc7f3e8c60ab"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "fa75a461d7718d43bdaec3d1d48780628da12747ea6e3fa39fae22df8eaf4801"
+        },
+        {
+          "path": "internal/tasks/preview.go",
+          "sha256": "a3b96a381ef7bff54f7e176a0d042b9c54a11a22086ab6c887bc850b961fdc51"
+        },
+        {
+          "path": "internal/tasks/scripts.go",
+          "sha256": "18c47e2d8036d9ecf6f8ae7f564852f161d4541da98c0feda8ccc58810448b2f"
+        },
+        {
+          "path": "internal/tasks/services.go",
+          "sha256": "c9beb00498b8f8bf5753537aebe9252ef75d962db851acb4b9fa7586ba9631b9"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "921caa6bad61d59b55871e2ee4e0a9bd0ddff7d062f89a2bfe334ee02e0df367"
+        },
+        {
+          "path": "internal/tasks/terminal.go",
+          "sha256": "02cb6a6a9c0cd149416886984daed4abd06a88f9e55f4b416528d7924b0d4d1f"
+        },
+        {
+          "path": "internal/tasks/transcript.go",
+          "sha256": "e307e4ddc5f62835e20348c0f2f100f9f0577ff038701946c1a93f261d6d3e83"
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_TurnOnDriversAccount",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_NoAccount",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_RevokeCancelsQueue",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_Stop",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "changed_after_red": "drive_test.go changed after the red run: TestDrive_Answers created its plan decision with an addressee, which decisions.Create refuses for a plan; it now leaves it to the task's owner",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDrive_Answers",
+              "failed": {
+                "at": "2026-12-20T20:48:18Z",
+                "tree": "071126ee8a4d464bccfbd9f3dd52f08c8d684893",
+                "commit": "bfb67d9dbf543f98bb10615b1c584c666cddc81c",
+                "patch": "3c75a58fe67a8e959d55688a29c2ccebe71915c2f541c2c275e2bb0ae018d6d3"
+              },
+              "passed": {
+                "at": "2026-12-20T20:56:17Z",
+                "tree": "04d29c2857179562f7e9ae3629d3a5dd8065df8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/drive_test.go",
+              "red": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86",
+              "green": "15f6e38a55021eb22172367ce5b46e354d85b3a2849c15e4105383d78437cf33"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "6e625d3046bce4bc9a74884ca423de4756a822124eae9266d56b3c0fd1597e3d"
+        },
+        {
+          "path": "internal/agent/agent.go",
+          "sha256": "43f0344cafeb7046a313c5d5061e6698b2b22fc93e62dad6b9753c45037b3db3"
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "7ccf45cd43a9a5c4842a424183e339de0c32718ff90c7ff5881a7082035e2540"
+        },
+        {
+          "path": "internal/agent/codex.go",
+          "sha256": "ee40616ca8f1b6717e183455d89420316ff0a907c950bd3996886d671f8c515f"
+        },
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "af7d836a6cccde8c920bef04cef0853c50f7e41cb8075a876a4d3b18cb8512cc"
+        },
+        {
+          "path": "internal/decisions/decisions.go",
+          "sha256": "46c97c13d9858a9b3be46196ea4cf9d151e60405e2906b0d414fca1be8d1f2b4"
+        },
+        {
+          "path": "internal/tasks/drive.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/drive_test.go",
+          "sha256": "4b137255023456444848646e83d7a9d952c0391862b5dab61b35c88f05cb5e86"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "da76f93f13948b1979e319cb4a389ce6a2e21e78dd2a7145839d8a124c1a5fc3"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "0af7559912fcc4d9c92ed9867c3ee5eca80b7dcef253a507446a292f9fb59bc5"
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestNotes_NextSession",
+              "failed": {
+                "at": "2026-12-20T21:04:55Z",
+                "tree": "7b84c00053fe798a6ac8eb92fa93f9cd7bdc4101",
+                "commit": "85d8a8a434c6be0a16907efb87fd25d2bcb208ce",
+                "patch": "04524f62a17ebe2aa44897397064f39358da7e85a74d27701182a22593db1d9c"
+              },
+              "passed": {
+                "at": "2026-12-20T21:11:22Z",
+                "tree": "264cfef91d34c451eb69d9e933086b39f32c3932"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/notes_test.go",
+              "red": "2718053cf05a4b15aa2b96d72774cfb10820beabeac5d9c818b64c388f6eda62"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestNotes_Rejects",
+              "failed": {
+                "at": "2026-12-20T21:04:55Z",
+                "tree": "7b84c00053fe798a6ac8eb92fa93f9cd7bdc4101",
+                "commit": "85d8a8a434c6be0a16907efb87fd25d2bcb208ce",
+                "patch": "04524f62a17ebe2aa44897397064f39358da7e85a74d27701182a22593db1d9c"
+              },
+              "passed": {
+                "at": "2026-12-20T21:11:22Z",
+                "tree": "264cfef91d34c451eb69d9e933086b39f32c3932"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/notes_test.go",
+              "red": "2718053cf05a4b15aa2b96d72774cfb10820beabeac5d9c818b64c388f6eda62"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestDiff",
+              "failed": {
+                "at": "2026-12-20T21:04:55Z",
+                "tree": "7b84c00053fe798a6ac8eb92fa93f9cd7bdc4101",
+                "commit": "85d8a8a434c6be0a16907efb87fd25d2bcb208ce",
+                "patch": "04524f62a17ebe2aa44897397064f39358da7e85a74d27701182a22593db1d9c"
+              },
+              "passed": {
+                "at": "2026-12-20T21:11:22Z",
+                "tree": "264cfef91d34c451eb69d9e933086b39f32c3932"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/diff_test.go",
+              "red": "9530bb2c6a1438e08f1315207669b28be224ec27937f1b707890da4fb38b6566"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestComments",
+              "failed": {
+                "at": "2026-12-20T21:04:55Z",
+                "tree": "7b84c00053fe798a6ac8eb92fa93f9cd7bdc4101",
+                "commit": "85d8a8a434c6be0a16907efb87fd25d2bcb208ce",
+                "patch": "04524f62a17ebe2aa44897397064f39358da7e85a74d27701182a22593db1d9c"
+              },
+              "passed": {
+                "at": "2026-12-20T21:11:22Z",
+                "tree": "264cfef91d34c451eb69d9e933086b39f32c3932"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/comments_test.go",
+              "red": "5989db40f78a01e813498fe48e0c74c8e43de09dacac34dd8e258d0f51b7887a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestThread",
+              "failed": {
+                "at": "2026-12-20T21:04:55Z",
+                "tree": "7b84c00053fe798a6ac8eb92fa93f9cd7bdc4101",
+                "commit": "85d8a8a434c6be0a16907efb87fd25d2bcb208ce",
+                "patch": "04524f62a17ebe2aa44897397064f39358da7e85a74d27701182a22593db1d9c"
+              },
+              "passed": {
+                "at": "2026-12-20T21:11:22Z",
+                "tree": "264cfef91d34c451eb69d9e933086b39f32c3932"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/notes_test.go",
+              "red": "2718053cf05a4b15aa2b96d72774cfb10820beabeac5d9c818b64c388f6eda62"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "b0c06b0bfd6f67af90a1b3c13baabd23673604a76aeb9a5435e4750ba4dab599"
+        },
+        {
+          "path": "internal/notes/notes.go",
+          "absent": true
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "3d67e59002bfb20ce3e734a33a5376ece9f73f125b1350a71eb759c2a1247f49"
+        },
+        {
+          "path": "internal/tasks/archive.go",
+          "sha256": "40e21710fdc57333b8cd52c37c1354628e73d8c287ee02f5a5236727192f777e"
+        },
+        {
+          "path": "internal/tasks/comments.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/comments_test.go",
+          "sha256": "5989db40f78a01e813498fe48e0c74c8e43de09dacac34dd8e258d0f51b7887a"
+        },
+        {
+          "path": "internal/tasks/diff.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/diff_test.go",
+          "sha256": "9530bb2c6a1438e08f1315207669b28be224ec27937f1b707890da4fb38b6566"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "06ff7d9a74012cd7b2b34dd51b861021f28b215e132894f92e54845ba5d6b7c5"
+        },
+        {
+          "path": "internal/tasks/notes.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/notes_test.go",
+          "sha256": "2718053cf05a4b15aa2b96d72774cfb10820beabeac5d9c818b64c388f6eda62"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "f524feb6e883fc38bcb8acd90c082661298f9c7494bdd2624d3778c75a7da769"
+        },
+        {
+          "path": "internal/tasks/sleep.go",
+          "sha256": "bdcfb2125cf43d627653f654757e82b406ee96b36562dab02944fd05bcc083b4"
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "takeover_test.go changed after the red run: the preview of the held task needs a declared service (port 3000), the preview wait is shortened to 1 s and the sub-tests run before the service is declared, so the test does not wait on a port nothing serves; and the task view with status and held_by became a type of its own, as the shared view is compared whole by TestCreateTask_AnswersTheTask",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTakeover",
+              "failed": {
+                "at": "2026-12-20T21:15:59Z",
+                "tree": "cf6d0d687f4e86bb0af53157c039509463d8e308",
+                "commit": "285224b5bc0a7f408baae917b8deb02736993ba3",
+                "patch": "829cc62cff2dec524d31d175d59b43cbaccffd9d9666b694db94eff63ed630d9"
+              },
+              "passed": {
+                "at": "2026-12-20T21:25:35Z",
+                "tree": "20a15eaf241f552869c58720dffd18d84df6c91c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/takeover_test.go",
+              "red": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320",
+              "green": "4887da40970640981784a01861a89c83bd16308ef4c797df8b437859f6507443"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "takeover_test.go changed after the red run: the preview of the held task needs a declared service (port 3000), the preview wait is shortened to 1 s and the sub-tests run before the service is declared, so the test does not wait on a port nothing serves; and the task view with status and held_by became a type of its own, as the shared view is compared whole by TestCreateTask_AnswersTheTask",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestResume",
+              "failed": {
+                "at": "2026-12-20T21:15:59Z",
+                "tree": "cf6d0d687f4e86bb0af53157c039509463d8e308",
+                "commit": "285224b5bc0a7f408baae917b8deb02736993ba3",
+                "patch": "829cc62cff2dec524d31d175d59b43cbaccffd9d9666b694db94eff63ed630d9"
+              },
+              "passed": {
+                "at": "2026-12-20T21:25:35Z",
+                "tree": "20a15eaf241f552869c58720dffd18d84df6c91c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/takeover_test.go",
+              "red": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320",
+              "green": "4887da40970640981784a01861a89c83bd16308ef4c797df8b437859f6507443"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "takeover_test.go changed after the red run: the preview of the held task needs a declared service (port 3000), the preview wait is shortened to 1 s and the sub-tests run before the service is declared, so the test does not wait on a port nothing serves; and the task view with status and held_by became a type of its own, as the shared view is compared whole by TestCreateTask_AnswersTheTask",
+          "tests": [
+            {
+              "test": "./internal/tasks:TestTakeover_Rejects",
+              "failed": {
+                "at": "2026-12-20T21:15:59Z",
+                "tree": "cf6d0d687f4e86bb0af53157c039509463d8e308",
+                "commit": "285224b5bc0a7f408baae917b8deb02736993ba3",
+                "patch": "829cc62cff2dec524d31d175d59b43cbaccffd9d9666b694db94eff63ed630d9"
+              },
+              "passed": {
+                "at": "2026-12-20T21:25:35Z",
+                "tree": "20a15eaf241f552869c58720dffd18d84df6c91c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/tasks/takeover_test.go",
+              "red": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320",
+              "green": "4887da40970640981784a01861a89c83bd16308ef4c797df8b437859f6507443"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "15f29f21a109868f6934232155c863eaf1226d535a75fb25a0c2b1361cc8c92c"
+        },
+        {
+          "path": "internal/asks/status.go",
+          "sha256": "f2819d15dcb3d4b62964018d6bb7bbd00e18cd6b8016b49fe2a5ae283709eebf"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "2e42933d4c462c1cdcd922a54d88f3299bb13c25af6878f0a3c0eb649da235f8"
+        },
+        {
+          "path": "internal/tasks/drive.go",
+          "sha256": "85b2d8f116e56df617bb898f230303e8253ec5a8ab88d4b19f77ca1ebc9414f8"
+        },
+        {
+          "path": "internal/tasks/limits.go",
+          "sha256": "9940d81158221859dedae993c62f9d69c886669e484f425007c5a990f686c4e5"
+        },
+        {
+          "path": "internal/tasks/messages.go",
+          "sha256": "9db54d0898ede9c015e3d9b8481500aac12a5f30db6fb72a1fa5b50499bb5e67"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "abfc900f01d2107278a67f1336f3dcd32c08b659eb3c08e1a882bbda79598b97"
+        },
+        {
+          "path": "internal/tasks/takeover.go",
+          "absent": true
+        },
+        {
+          "path": "internal/tasks/takeover_test.go",
+          "sha256": "0cf0115a22c8201c20282375ac678fde546b107bbdc550f6ba2653a1324f4320"
+        },
+        {
+          "path": "internal/tasks/wake.go",
+          "absent": true
+        },
+        {
+          "path": "internal/testutil/gitrepo/gitrepo.go",
+          "sha256": "2f7d79f0e58fb8d85408a1ef6289ee273c905746edfa5114cf12ef1e3e1ebdcc"
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/mentions:TestMentions",
+              "failed": {
+                "at": "2026-12-20T21:28:41Z",
+                "tree": "09f2119c862a87ee654d9341461d83bbed8af3fe",
+                "commit": "a4c45e65eea017ca8745a730564fc59563e13a70",
+                "patch": "ecdcf791d1dd7ff1dac9322121804b43d862b5f31307e3eec3cc0d98004d52e2"
+              },
+              "passed": {
+                "at": "2026-12-20T21:34:34Z",
+                "tree": "daaee407278b35d42291013b812659faf2dc994a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mentions/mentions_test.go",
+              "red": "ef444ea7715e00bea4fa1a49a83c279baa3460ed79cae0eecd4d4777afe83b59"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/mentions:TestMentions_NeedsAccess",
+              "failed": {
+                "at": "2026-12-20T21:28:41Z",
+                "tree": "09f2119c862a87ee654d9341461d83bbed8af3fe",
+                "commit": "a4c45e65eea017ca8745a730564fc59563e13a70",
+                "patch": "ecdcf791d1dd7ff1dac9322121804b43d862b5f31307e3eec3cc0d98004d52e2"
+              },
+              "passed": {
+                "at": "2026-12-20T21:34:34Z",
+                "tree": "daaee407278b35d42291013b812659faf2dc994a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mentions/mentions_test.go",
+              "red": "ef444ea7715e00bea4fa1a49a83c279baa3460ed79cae0eecd4d4777afe83b59"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "52ea2a337df03409c4877e7ed51d43faa5d535a48c47eddc5038f207dd14f24a"
+        },
+        {
+          "path": "internal/mentions/mentions.go",
+          "sha256": "060dd48cc87419f6785efe095218518ab267edd15381c36a2e005dedfb5bd56d"
+        },
+        {
+          "path": "internal/mentions/mentions_test.go",
+          "sha256": "ef444ea7715e00bea4fa1a49a83c279baa3460ed79cae0eecd4d4777afe83b59"
+        },
+        {
+          "path": "internal/notify/notify.go",
+          "sha256": "406f5778efa31402f1070e3ce054c84c33795b1ad6152cd42983b5ae0521aa73"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "ba614a263de0ec1f8729a00c6e3410c5da1d87022b8ad85a256ace3eb0f4e51a"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "e913c2b25c363b20e5b50bfd8e69ae270cf140392a027a0fb411f61f57e259ac"
+        },
+        {
+          "path": "internal/tasks/hooks.go",
+          "sha256": "55a358dda753151c9d2261ce976a57d832ba4f7212a9884ea30a3c65bc669e1e"
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "changed_after_red": "a stop answers 200 with the task view, not 204: the stop row and the takeover --stop expectation were corrected",
+          "tests": [
+            {
+              "test": "./internal/cli:TestShareCommands",
+              "failed": {
+                "at": "2026-12-20T21:37:23Z",
+                "tree": "9f185150d76a897d60fa2115cf771d11ecf51acd",
+                "commit": "447a23248a086e2602a34dbcda97a8d263055203",
+                "patch": "e7e511ae69c280ac4eac7d3a8887f27d1095413ad12a480cbe56be8521262b3e"
+              },
+              "passed": {
+                "at": "2026-12-20T21:40:20Z",
+                "tree": "851051a8bbdb1b0418ef0d659ffc8f4326772917"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/share_test.go",
+              "red": "1181820fda9b0f76ff7348a64778262344ab5c92a8225f2635b6e58c82c25029",
+              "green": "a7400937eb768d5a0e62c0c5190de00bf4b63e06f452ef1faae69f1075e58d5e"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "changed_after_red": "the file's stop row and takeover --stop expectation of REQ-6.1 were corrected; this test is unchanged",
+          "tests": [
+            {
+              "test": "./internal/cli:TestShareCommands_Errors",
+              "failed": {
+                "at": "2026-12-20T21:37:23Z",
+                "tree": "9f185150d76a897d60fa2115cf771d11ecf51acd",
+                "commit": "447a23248a086e2602a34dbcda97a8d263055203",
+                "patch": "e7e511ae69c280ac4eac7d3a8887f27d1095413ad12a480cbe56be8521262b3e"
+              },
+              "passed": {
+                "at": "2026-12-20T21:40:20Z",
+                "tree": "851051a8bbdb1b0418ef0d659ffc8f4326772917"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/share_test.go",
+              "red": "1181820fda9b0f76ff7348a64778262344ab5c92a8225f2635b6e58c82c25029",
+              "green": "a7400937eb768d5a0e62c0c5190de00bf4b63e06f452ef1faae69f1075e58d5e"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "ed8702ff9bd17230d36e3e6fc1575893a9866a3a4a854a9356c9dcd0d6e54309"
+        },
+        {
+          "path": "internal/cli/share.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/share_test.go",
+          "sha256": "1181820fda9b0f76ff7348a64778262344ab5c92a8225f2635b6e58c82c25029"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "8da08c071c6907bd28094080724e29e7e88c4a6488d7fa7d64a4404041f01881"
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke check runs the finished tasks 1-6 end to end through the built binary; every step it exercises landed, test first, in those tasks",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_DriveAndNote",
+              "passed": {
+                "at": "2026-12-20T21:44:01Z",
+                "tree": "8fe9b8536fe0a52b5a4a6d2c136c717b415471a2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "c9990d60aef77283b5ce99ecd2f4864dc92ad3403a76df5ebc9570a9ea6e6135"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke check runs the finished tasks 1-6 end to end through the built binary; every step it exercises landed, test first, in those tasks",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_TakeoverAndResume",
+              "passed": {
+                "at": "2026-12-20T21:44:01Z",
+                "tree": "8fe9b8536fe0a52b5a4a6d2c136c717b415471a2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "c9990d60aef77283b5ce99ecd2f4864dc92ad3403a76df5ebc9570a9ea6e6135"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

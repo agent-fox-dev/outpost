@@ -806,8 +806,8 @@ paths:
         Last-Event-ID header, else by `after`, else the newest id issued,
         in order, then each new one as it is committed. Each event is
         `id: <id>`, `event: <type>` and `data: <one-line JSON>` lines and a
-        blank line, the data an Event. A task's events are its owner's, a
-        workspace's every member's. An idle stream sends the comment line
+        blank line, the data an Event. A task's events go to every member
+        with a role on the task, a workspace's to every member. An idle stream sends the comment line
         `: keepalive` every 15 s; a stream more than 1000 events behind is
         closed, and the client reconnects with its last id. An id below the
         highest pruned (events are kept 7 days) answers 410 "event <id> is
@@ -961,7 +961,13 @@ paths:
       description: |
         A member's own credential; a personal access token needs
         `tasks:read`. Only the caller's own tasks, ordered by number,
-        newest first.
+        newest first. With `shared=true`, instead the tasks the caller has
+        a role on but does not own, newest first, each with `role`.
+      parameters:
+        - name: shared
+          in: query
+          required: false
+          schema: { type: string, enum: ["true"] }
       responses:
         "200":
           description: The caller's tasks
@@ -984,7 +990,7 @@ paths:
       operationId: getTask
       summary: A task
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`.
       responses:
         "200":
@@ -1000,9 +1006,10 @@ paths:
       operationId: updateTask
       summary: Set the task's idle timeout and mode
       description: |
-        The task's owner only; anyone else is answered 404 "task not
-        found", and the task's own session 403 "a session cannot change
-        its task's settings". A personal access token needs `tasks:drive`.
+        The owner only for mode and idle_timeout_m (a watcher or driver
+        gets 403 "only the owner can change this"); a member with no role
+        is answered 404 "task not found", and the task's own session 403
+        "a session cannot change its task's settings". A personal access token needs `tasks:drive`.
         An idle task sleeps once its last turn ended idle_timeout_m
         minutes ago and no client acted on it for 15 minutes. A value
         other than 5, 10, 15 and 30 answers 400 "idle_timeout_m must be 5,
@@ -1038,7 +1045,7 @@ paths:
       operationId: readTranscript
       summary: A page of the task's transcript
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`. The events
         after the sequence number `after`, in order, at most `limit` of
         them; next_after is the sequence number to continue after, null
@@ -1074,7 +1081,8 @@ paths:
       operationId: rerunSetup
       summary: Run the repository's .agents/setup again in the task's container
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. For a task
         idle or working, .agents/setup runs again in its running container,
         beside a turn that runs, and its outcome is appended to the
@@ -1095,7 +1103,8 @@ paths:
       operationId: retryTask
       summary: Start a failed task's session again
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        The owner only (a watcher or driver gets 403 "only the owner can
+        change this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The failure is
         cleared and the task queued for the awake limit; once a place is
         free its session starts again on its volume, any container of the
@@ -1117,7 +1126,8 @@ paths:
       operationId: archiveTask
       summary: Archive a task
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        The owner only (a watcher or driver gets 403 "only the owner can
+        change this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The start
         running for the task is cancelled, its agent stopped and its
         container removed; its queued messages are cancelled. The task's
@@ -1145,7 +1155,8 @@ paths:
       operationId: scheduleCheckin
       summary: Schedule a check-in
       description: |
-        The task's owner only, or its agent with the session token;
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this") or its agent with the session token;
         anyone else is answered 404 "task not found". A personal access
         token needs `tasks:drive`. When the check-in falls due, the message
         "Check-in: <note>", authored by outpost, is delivered to the task
@@ -1195,7 +1206,7 @@ paths:
       operationId: listCheckins
       summary: The task's check-ins
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`. The scheduled
         check-ins, or with all=true every one, by next_at, then id.
       parameters:
@@ -1232,7 +1243,8 @@ paths:
       operationId: cancelCheckin
       summary: Cancel a check-in
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. A scheduled
         check-in is cancelled and never delivered. An id that names no
         check-in of the task answers 404 "check-in not found".
@@ -1249,7 +1261,8 @@ paths:
       operationId: waitForCI
       summary: Wait for the CI of a branch's head
       description: |
-        The task's owner only, or its agent with the session token;
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this") or its agent with the session token;
         anyone else is answered 404 "task not found". A personal access
         token needs `tasks:drive`. The ref's head commit is read on the
         workspace's hub (on Parley in the task's fork) and Outpost asks the
@@ -1299,7 +1312,8 @@ paths:
       operationId: requestHuman
       summary: Ask a person (request_human)
       description: |
-        The task's owner only, or its agent with the session token;
+        The owner only (a watcher or driver gets 403 "only the owner can
+        change this") or its agent with the session token;
         anyone else is answered 404 "task not found". A personal access
         token needs `tasks:drive`. The request is stored open and answered
         at once; the agent's turn goes on. `kind` is `question` (a free
@@ -1415,7 +1429,8 @@ paths:
       operationId: answerRequest
       summary: Answer a request
       description: |
-        The request's addressee only, with a person's credential (a
+        The request's addressee, or a driver of its task when it is
+        addressed to the task's owner, with a person's credential (a
         personal access token needs `tasks:drive`). The request is marked
         answered, recorded as `request.answer` in the audit log, and
         "Answer to \"<question>\": <answer>" is sent to the task as a queued
@@ -1455,7 +1470,8 @@ paths:
       operationId: getDecision
       summary: Show a decision
       description: |
-        The decision's addressee and its task's owner only; anyone else is
+        The decision's addressee, its task's owner, and a driver of the
+        task when the decision is addressed to the owner; anyone else is
         answered 404 "decision not found". A personal access token needs
         `tasks:read`.
       responses:
@@ -1476,8 +1492,10 @@ paths:
       operationId: answerDecision
       summary: Answer a decision
       description: |
-        The decision's addressee only, with a person's credential (a
-        personal access token needs `decisions:answer`). The decision is
+        The decision's addressee, or a driver of its task when it is
+        addressed to the task's owner (an approval only by its addressee:
+        403 "only the addressee can answer an approval"), with a person's
+        credential (a personal access token needs `decisions:answer`). The decision is
         marked answered once, with `decision.answer` in the audit log, and
         after the commit the handler of its kind runs; a handler's error is
         logged and the answer stands. No timer ever answers a decision.
@@ -1583,8 +1601,12 @@ paths:
         personal access token needs `tasks:read`. `needs_you` is the open
         requests and decisions addressed to the caller and `waiting_on` the
         open ones of the caller's tasks addressed to others, both oldest
-        first (then by id). Packages may add sections of their own, each
-        under its name; a section that fails answers 500.
+        first (then by id). `mentions` is the caller's mentions, oldest
+        first: a message, note or comment of a task that named
+        @<username> of the caller while the caller had a role on it, or
+        after its owner granted the caller watch access. Packages may add
+        sections of their own, each under its name; a section that fails
+        answers 500.
       responses:
         "200":
           description: The inbox
@@ -1596,10 +1618,375 @@ paths:
                 properties:
                   needs_you: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
                   waiting_on: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
+                  mentions: { type: array, items: { $ref: "#/components/schemas/Mention" } }
                 additionalProperties: true
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
+
+  /me/mentions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: removeMention
+      summary: Remove a mention from the caller's inbox
+      description: |
+        Members with a person's credential; a personal access token needs
+        `tasks:read`. Only the inbox entry goes: the task's thread keeps
+        the mention. Another member's entry answers 404 "mention not
+        found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/access:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTaskAccess
+      summary: Who may watch or drive the task
+      description: |
+        Every member with a role on the task. A member's role is owner for
+        the task's owner, else the higher of their grant and the general
+        access (`team_watch` makes every member a watcher, `team_drive` a
+        driver), else none; with none every route of the task answers 404
+        "task not found". A watcher reads the task, its transcript,
+        messages, diff, thread, services, check-ins, previews and its
+        events; a driver also sends and withdraws their own messages,
+        sends notes and comments, stops, opens the terminal, reruns setup,
+        schedules check-ins and CI waits, and takes over; only the owner
+        changes access, grants, mode and idle timeout, archives, retries,
+        withdraws another member's message and asks requests. A watcher on
+        a driver's route gets 403 "only a driver can do this", a watcher
+        or driver on the owner's 403 "only the owner can change this".
+      responses:
+        "200":
+          description: The access
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskAccess" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setTaskAccess
+      summary: Set the task's general access
+      description: |
+        The owner only; a session token gets 403 "a session cannot do
+        this". `general` is `private` (the default), `team_watch` or
+        `team_drive`, else 400 "general must be private, team_watch or
+        team_drive".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [general]
+              properties:
+                general: { type: string, enum: [private, team_watch, team_drive] }
+      responses:
+        "200":
+          description: The access
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/grants/{user}:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+      - name: user
+        in: path
+        required: true
+        description: The member's id or username.
+        schema: { type: string }
+    put:
+      operationId: grantTaskRole
+      summary: Grant a member watch or drive access
+      description: |
+        The owner only; a session token gets 403 "a session cannot do
+        this". `role` is `watcher` or `driver`, else 400 "role must be
+        watcher or driver"; a user who is not a member gets 404 "member
+        not found".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [watcher, driver] }
+      responses:
+        "200":
+          description: The access
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: ungrantTaskRole
+      summary: Remove a member's grant
+      description: The owner only; a session token gets 403 "a session cannot do this".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/stop:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: stopTask
+      summary: End the running turn
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this". The running turn ends as a stop Outpost expects, with
+        the notice "stopped by <username>", and the answer comes once it
+        has ended, within 10 s; the task is idle and its queued messages
+        stay queued until the next message is sent. With no turn running,
+        409 "no turn is running".
+      responses:
+        "200":
+          description: The task, idle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/takeover:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: takeOverTask
+      summary: Take the task's branch over by hand
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this", a Watcher 403 "only a driver can do this". With no turn
+        running, a dirty working tree is committed off to the side as
+        "wip: taken over by <username>" with the caller as author and
+        committer; the head, that commit or the branch's own, is pushed
+        to the task's remote (its fork on Parley), plain and without
+        hooks, and the branch moves to it only once pushed. The diff's
+        snapshot is taken, the session stops as sleep stops it (the
+        container removed, the session's token revoked) and the task is
+        held by the caller. An asleep or failed task is taken over through
+        a short-lived container of its image on its volume.
+      responses:
+        "200":
+          description: Where to push
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [branch, remote, head]
+                properties:
+                  branch: { type: string }
+                  remote: { type: string, description: The URL the branch was pushed to. }
+                  head: { type: string, description: The commit the branch is at. }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: |
+            "a turn is running; stop it first", "task is archived", "task
+            is held by <username>" or "task has no repository yet"; nothing
+            changes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: '"push failed: <git''s message>"; nothing changes'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/resume:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: resumeTask
+      summary: Give a held task back to an agent
+      description: |
+        The holder, the owner or a Driver; a session token gets 403 "a
+        session cannot do this". The task is queued for its next session,
+        whose start fetches the branch, resets the repository to its head
+        (git reset --hard, git clean -fd), appends the notice "resumed by
+        <username> at <sha7>", then delivers the pending notes and the
+        queued messages.
+      responses:
+        "202":
+          description: The task, queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"task is not held" or "task is archived"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/notes:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: addTaskNote
+      summary: Leave a note for the task's next session
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this", a Watcher 403 "only a driver can do this". The note is
+        stored pending and delivered at the start of the task's next
+        session (a start, wake, retry, resume, or the agent's relaunch
+        after a server restart), never during a running one: its first
+        turn is one message by outpost, "Notes for this session; follow
+        them:" and a line "- <username>: <text>" for each pending note,
+        oldest first, ahead of the prompt and every queued message, split
+        between notes into several messages, each with the header, when
+        one would pass 100000 bytes. A note to an asleep task wakes it
+        with the reason "a note". The notes run on the owner's account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, description: 1 to 10000 characters (Unicode code points). }
+      responses:
+        "201":
+          description: The note, pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "400":
+          description: '"note must be 1 to 10000 characters"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"task is archived"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/comments:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: addTaskComment
+      summary: Comment on a line of the task's diff
+      description: |
+        The owner or a Driver; a session token gets 403 "a session cannot
+        do this", a Watcher 403 "only a driver can do this". The comment
+        is sent at once to the agent as the message "Review comment on
+        <path>:<line>: <text>" by its author, queued behind a running
+        turn (an asleep task is woken with the reason "a comment"), then
+        stored. A Driver's comment runs on the Driver's own account, else
+        a team key; with neither it answers 409 "connect an account for
+        <agent>" and nothing is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, line, text]
+              properties:
+                path: { type: string, minLength: 1 }
+                line: { type: integer, minimum: 1 }
+                text: { type: string, description: 1 to 10000 characters (Unicode code points). }
+      responses:
+        "201":
+          description: The comment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiffComment" }
+        "400":
+          description: '"path is required", "line must be at least 1" or "comment must be 1 to 10000 characters"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"task is archived" or "connect an account for <agent>"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/diff:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTaskDiff
+      summary: Read the branch's changes
+      description: |
+        Every role. The branch's changes against its merge base with the
+        base branch (origin's, fetched first), committed and not,
+        untracked files included, renames found. Live while the task is
+        awake (snapshot_at null); otherwise the snapshot taken when its
+        last session stopped (sleep, take-over, archive or a failed
+        start), with snapshot_at, read without starting a container. A
+        task with neither answers 409 "no diff yet".
+      responses:
+        "200":
+          description: The diff
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskDiff" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"no diff yet"'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{n}/thread:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    get:
+      operationId: getTaskThread
+      summary: List the task's notes, comments and mentions
+      description: Every role. Oldest first.
+      responses:
+        "200":
+          description: The thread
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/ThreadEntry" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /tasks/{n}/services:
     parameters:
@@ -1608,7 +1995,7 @@ paths:
       operationId: listTaskServices
       summary: List the task's services
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". The services `.agents/services.yaml` declared at the
         task's last start, in the file's order: each started after
         `.agents/resume` on every start and wake, in the background as uid
@@ -1648,12 +2035,14 @@ paths:
       operationId: openPreview
       summary: Open a preview of a service's port
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. Answers a URL
         `/p/<ticket>/`, valid 8 hours and bound to the caller, the task and
         the port, under which every request is proxied to that port in the
         task's container without a credential, waking the task when asleep
-        and holding it awake while in flight. The port must be one a
+        and holding it awake while in flight; a watcher's requests neither
+        wake nor hold it, and answer 502 "preview unreachable: task is not
+        awake" while it sleeps or is held. The port must be one a
         service of the task's last start declares: else 400 "port <p> is
         not a service of this task". An asleep task is not woken by the
         call. A ticket is valid up to and including `expires_at`. A ticket
@@ -1695,7 +2084,8 @@ paths:
       operationId: openTerminal
       summary: Open a terminal in the task's container
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. Answers a URL
         `/t/<ticket>`, usable once within 5 minutes (up to and including
         `expires_at`), bound to the caller and the task; an asleep task is
@@ -1734,7 +2124,8 @@ paths:
       operationId: sendTaskMessage
       summary: Send a message to the task's agent
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver or the owner (a watcher gets 403 "only a driver can do
+        this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The text is 1
         to 100000 bytes (400 "text must be 1 to 100000 bytes"); the mode
         is queue, the default, or steer (400 "mode must be queue or
@@ -1776,7 +2167,7 @@ paths:
       operationId: listQueuedMessages
       summary: The task's queued messages, oldest first
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        Every member with a role on the task (watcher and up); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:read`. The messages
         waiting for a turn, in the order they will be delivered.
       responses:
@@ -1807,7 +2198,9 @@ paths:
       operationId: withdrawTaskMessage
       summary: Withdraw a queued message
       description: |
-        The task's owner only; anyone else is answered 404 "task not
+        A driver withdraws their own message, the owner anyone's (a
+        watcher gets 403 "only a driver can do this", a driver on
+        another member's 403 "only the owner can change this"); a member with no role is answered 404 "task not
         found". A personal access token needs `tasks:drive`. The sender's
         queued message is withdrawn and never delivered. A delivered
         message answers 409 "message already delivered"; a message of
@@ -3040,13 +3433,16 @@ components:
         owner: { type: string, description: "The owner's user id." }
         state:
           type: string
-          enum: [queued, starting, working, idle, asleep, failed, archived]
+          enum: [queued, starting, working, idle, asleep, failed, archived, held]
           description: |
             queued while as many tasks are awake (starting, working or
             idle) as the awake limit allows; asleep when its container was
             removed for idleness, its volume kept, until a message, a
             preview, the terminal, a check-in or a CI result wakes it;
-            failed when a start failed.
+            failed when a start failed; held when a person took it over:
+            no session runs, nothing wakes it and its messages wait until
+            it is resumed. A held task does not count against the awake
+            limit.
         failure:
           type: [string, "null"]
           description: Why the last start failed; null unless failed.
@@ -3072,10 +3468,131 @@ components:
           type: string
           description: |
             The task's status for the caller: Finished when archived, Failed
-            when failed, Needs you when an open request or decision of the
-            task is addressed to the caller, Waiting on <username> when the
+            when failed, for a held task Needs you for its holder and
+            Waiting on <holder> for anyone else, Needs you when an open
+            request or decision of the task is addressed to the caller, Waiting on <username> when the
             oldest open one is addressed to someone else, Queued when queued,
             Working when starting or working, else Idle.
+        role:
+          type: string
+          enum: [watcher, driver]
+          description: The caller's role on the task, in the list of the tasks shared with them only.
+        held_by:
+          type: [string, "null"]
+          description: The user id of the member who took the held task over; null unless held.
+
+    Mention:
+      type: object
+      required: [id, task_number, by, kind, excerpt, created_at]
+      description: |
+        Found by the pattern (^|[^A-Za-z0-9_.@])@([a-z0-9][a-z0-9_-]*)
+        naming a member, once for each member and text; a member with no
+        role on the task gets it only once its owner answers yes to
+        "Grant <username> watch access to task <n>?". The member is
+        notified with type mention, "<username> mentioned you on task
+        <n>", the excerpt and the link /tasks/<n>.
+      properties:
+        id: { type: string, description: The inbox entry's id. }
+        task_number: { type: integer }
+        by: { $ref: "#/components/schemas/UserRef" }
+        kind: { type: string, enum: [message, note, comment] }
+        excerpt:
+          type: string
+          description: The text from 100 characters before the '@' to 100 after the mention, with '…' where it was cut.
+        created_at: { type: string, format: date-time }
+
+    UserRef:
+      type: object
+      required: [id, username]
+      properties:
+        id: { type: string }
+        username: { type: string }
+
+    Note:
+      type: object
+      required: [id, subject, author, text, state, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        subject:
+          type: object
+          required: [kind, ref]
+          properties:
+            kind: { type: string, enum: [task, item] }
+            ref:
+              description: A task's number, or an item's ref.
+              type: [integer, string]
+        author: { $ref: "#/components/schemas/UserRef" }
+        text: { type: string }
+        state: { type: string, enum: [pending, delivered] }
+        created_at: { type: string, format: date-time }
+
+    DiffComment:
+      type: object
+      required: [id, path, line, text, author, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        path: { type: string }
+        line: { type: integer, minimum: 1 }
+        text: { type: string }
+        author: { $ref: "#/components/schemas/UserRef" }
+        created_at: { type: string, format: date-time }
+
+    TaskDiff:
+      type: object
+      required: [base, merge_base, files, patch, truncated, snapshot_at]
+      properties:
+        base: { type: string, description: The base branch. }
+        merge_base: { type: string, description: The commit the branch and origin's base branch last shared. }
+        files:
+          type: array
+          description: By path; a renamed file by its new path.
+          items:
+            type: object
+            required: [path, status, additions, deletions]
+            properties:
+              path: { type: string }
+              status: { type: string, enum: [added, modified, deleted, renamed] }
+              additions: { type: integer }
+              deletions: { type: integer }
+        patch: { type: string, description: The unified diff, cut at 1 MiB. }
+        truncated: { type: boolean, description: Set when the patch was longer than 1 MiB. }
+        snapshot_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the snapshot was taken; null for a live diff.
+
+    ThreadEntry:
+      type: object
+      required: [type, id, author, text, created_at]
+      properties:
+        type: { type: string, enum: [note, comment, mention] }
+        id: { type: string }
+        author: { $ref: "#/components/schemas/UserRef" }
+        text: { type: string }
+        created_at: { type: string, format: date-time }
+        path: { type: string, description: A comment's. }
+        line: { type: integer, description: A comment's. }
+        state: { type: string, enum: [pending, delivered], description: A note's. }
+        mentioned: { $ref: "#/components/schemas/UserRef" }
+
+    TaskAccess:
+      type: object
+      required: [general, grants]
+      properties:
+        general: { type: string, enum: [private, team_watch, team_drive] }
+        grants:
+          type: array
+          items:
+            type: object
+            required: [user, role]
+            properties:
+              user:
+                type: object
+                required: [id, username]
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+              role: { type: string, enum: [watcher, driver] }
 
     Checkin:
       type: object
@@ -3156,7 +3673,7 @@ components:
 
     NotificationType:
       type: string
-      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed]
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention]
 
     NotificationSettings:
       type: object
@@ -3209,7 +3726,7 @@ components:
         at: { type: string, format: date-time }
         kind:
           type: string
-          enum: [user, agent, tool, result, script, notice, guard]
+          enum: [user, agent, tool, result, script, notice, guard, turn]
         author:
           type: [string, "null"]
           description: The sender's user id for a user event; null for the others.
@@ -3223,7 +3740,13 @@ components:
             output_tail}; notice {text}; guard {id, kind, summary, state:
             held} when the guard holds a risky action, then {id, state:
             asked, request_id, reason} when its owner is asked, and {id,
-            state: allowed or refused, by, reason} when it is decided.
+            state: allowed or refused, by, reason} when it is decided; turn
+            {by: {id, username} or null, account: {id, kind, team}} before
+            each turn, by the member whose message, comment or answer
+            started it (null for the prompt and Outpost's own messages),
+            on the account it runs on: a Driver's message or comment runs
+            on the Driver's own account for the task's agent, else a team
+            key; every other turn on the owner's.
 
     SendMessageRequest:
       type: object

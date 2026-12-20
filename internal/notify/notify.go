@@ -27,10 +27,11 @@ const (
 	TypeWorkspaceRed  = "workspace_red"
 	TypeWorkspaceHeld = "workspace_held"
 	TypeCheckinFailed = "checkin_failed"
+	TypeMention       = "mention"
 )
 
 // Types are the types of notification, in the order settings list them.
-var Types = []string{TypeRequest, TypeDecision, TypeAnswer, TypeWorkspaceRed, TypeWorkspaceHeld, TypeCheckinFailed}
+var Types = []string{TypeRequest, TypeDecision, TypeAnswer, TypeWorkspaceRed, TypeWorkspaceHeld, TypeCheckinFailed, TypeMention}
 
 // commandTypes are the types the notify command runs for.
 var commandTypes = []string{TypeWorkspaceRed, TypeWorkspaceHeld, TypeDecision}

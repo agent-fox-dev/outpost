@@ -294,6 +294,9 @@ func (r *claudeRun) Turn(text string) error {
 	return r.write(text)
 }
 
+// SetCredential does nothing: Claude Code switches accounts by a restart.
+func (r *claudeRun) SetCredential(string, string) error { return nil }
+
 func (r *claudeRun) Send(text string) error {
 	if err := r.begin(true); err != nil {
 		return err

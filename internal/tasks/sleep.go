@@ -147,6 +147,7 @@ func (r *Runner) sleep(ctx context.Context, n int64, now time.Time) (bool, error
 	}
 	r.ended(ctx, n, EndSession)
 	r.stopAgent(n)
+	r.snapshotDiff(ctx, t)
 	if t.containerID != "" {
 		rctx, cancel := context.WithTimeout(ctx, stopTimeout)
 		err := r.engine().Remove(rctx, t.containerID)
@@ -249,10 +250,14 @@ func (h *Handlers) clientAction(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if raw := c.Param("n"); raw != "" {
 			if _, session := sessions.TaskOf(c); !session {
+				// Only the owner's and the Drivers' requests are client
+				// actions: a Watcher's reads do not keep the task awake.
 				n, err := strconv.ParseInt(raw, 10, 64)
 				me, merr := team.CallerID(c)
 				if err == nil && merr == nil {
-					h.Runner.touchBy(n, me)
+					if role, rerr := Role(c.Request().Context(), h.DB.SqlDB, n, me); rerr == nil && role >= RoleDriver {
+						h.Runner.touchBy(n, "")
+					}
 				}
 			}
 		}
@@ -264,7 +269,7 @@ func (h *Handlers) clientAction(next echo.HandlerFunc) echo.HandlerFunc {
 // idle_timeout_m, to 5, 10, 15 or 30 minutes, and its mode, which applies
 // from the next turn. A session cannot change its own task's settings.
 func (h *Handlers) patch(c echo.Context) error {
-	t, err := h.owned(c)
+	t, err := h.at(c, RoleOwner)
 	if err != nil {
 		return err
 	}
@@ -500,11 +505,17 @@ func Hold(ctx context.Context, n int64) (release func()) {
 }
 
 func init() {
-	// A person's open stream of a task holds it awake; the agent's, with
-	// its session token, does not.
-	events.OnTaskStream(func(ctx context.Context, _ string, n int64, session bool) func() {
+	// The owner's or a Driver's open stream of a task holds it awake; the
+	// agent's, with its session token, does not.
+	events.OnTaskStream(func(ctx context.Context, userID string, n int64, session bool) func() {
 		if session {
 			return nil
+		}
+		// A Watcher's stream does not: a forgotten tab must not hold it.
+		if r := runnerOf(ctx); r != nil {
+			if role, err := Role(ctx, r.db, n, userID); err != nil || role < RoleDriver {
+				return nil
+			}
 		}
 		return Hold(ctx, n)
 	})

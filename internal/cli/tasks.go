@@ -20,14 +20,7 @@ func newTasksCmd() *cobra.Command {
 	tasks := &cobra.Command{Use: "tasks", Short: "Create and drive your agent tasks"}
 	tasks.AddCommand(
 		newCreateTaskCmd(),
-		&cobra.Command{
-			Use:   "list",
-			Short: "List your tasks, newest first",
-			Args:  cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				return call(cmd, http.MethodGet, "/tasks", nil, printList("tasks", "No tasks", printTaskLine))
-			},
-		},
+		newListTasksCmd(),
 		&cobra.Command{
 			Use:   "show <n>",
 			Short: "Show task n: its state, branch, agent and the scripts its last start ran",
@@ -77,7 +70,35 @@ func newTasksCmd() *cobra.Command {
 		newTranscriptCmd(),
 	)
 	tasks.AddCommand(newWaitCmds()...)
+	tasks.AddCommand(newShareCmds()...)
 	return tasks
+}
+
+// newListTasksCmd returns `outpost tasks list`; with --shared it lists the
+// tasks others shared with the caller, each with the caller's role.
+func newListTasksCmd() *cobra.Command {
+	var shared bool
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List your tasks, newest first",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if shared {
+				return call(cmd, http.MethodGet, "/tasks?shared=true", nil, printList("tasks", "No tasks shared with you", printSharedLine))
+			}
+			return call(cmd, http.MethodGet, "/tasks", nil, printList("tasks", "No tasks", printTaskLine))
+		},
+	}
+	list.Flags().BoolVar(&shared, "shared", false, "list the tasks shared with you, with your role")
+	return list
+}
+
+// printSharedLine prints a shared task as printTaskLine does, then the
+// caller's role.
+func printSharedLine(w io.Writer, v any) {
+	var line strings.Builder
+	printTaskLine(&line, v)
+	fmt.Fprintf(w, "%s  %s\n", strings.TrimSuffix(line.String(), "\n"), field(v, "role"))
 }
 
 // taskPath is the API path of task n, followed by rest.
