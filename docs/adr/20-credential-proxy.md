@@ -20,6 +20,11 @@ lives.
 - The CA is valid for ten calendar years (`AddDate(10, 0, 0)`). A host's
   leaf certificate is valid for 30 days, is cached, and is made again a
   day before it ends. (`internal/intercept/ca.go`)
+- A task's git push through the interception is checked ref by ref
+  before it is forwarded (`Interceptor.Pushes`, the egress proxy's
+  `CheckPush`), as `09-permission-modes.md` records under "Classifying
+  calls". An item session's connections, which run in full, check none.
+  (`internal/intercept/push.go`; issue #16)
 - The step the spec names `Options.Log` is the server's existing
   `Options.Logger`. (`internal/server/server.go`, `startGuard`)
 

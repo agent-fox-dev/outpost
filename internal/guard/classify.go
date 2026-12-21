@@ -43,10 +43,14 @@ type Context struct {
 
 // Action is a classified call: its kind, a summary for people, and the
 // host of a network action or the path of a write. GitPush is set when a
-// push action comes from a `git push`.
+// push action comes from a `git push`. Dests are where the call's risky
+// git pushes go, each "<remote> <ref>"; AnyDest is set when one of them
+// names no destination that can be read from its arguments.
 type Action struct {
 	Kind, Summary, Host, Path string
 	GitPush                   bool
+	Dests                     []string
+	AnyDest                   bool
 }
 
 // rank orders the kinds: a call matching several rules takes the highest.
@@ -62,16 +66,23 @@ func rank(kind string) int {
 	return 0
 }
 
-// finding is what one rule found in a call.
+// finding is what one rule found in a call; a git push's carries its
+// destinations.
 type finding struct {
 	kind, host, path string
 	gitPush          bool
+	dests            []string
+	anyDest          bool
 }
 
-// take makes a's kind the finding's when it ranks higher.
+// take makes a's kind the finding's when it ranks higher, and adds a git
+// push's destinations to a's.
 func (a *Action) take(f finding) {
 	if rank(f.kind) > rank(a.Kind) {
 		a.Kind, a.Host, a.Path, a.GitPush = f.kind, f.host, f.path, f.gitPush
+	}
+	if f.gitPush {
+		a.Dests, a.AnyDest = append(a.Dests, f.dests...), a.AnyDest || f.anyDest
 	}
 }
 
@@ -501,7 +512,8 @@ func (c classifier) git(args []word) []finding {
 	switch sub {
 	case "push":
 		if pushRisky(texts(rest), c.ctx.Branch) {
-			out = append(out, finding{kind: KindPush, gitPush: true})
+			dests, anyDest := pushDests(texts(rest))
+			out = append(out, finding{kind: KindPush, gitPush: true, dests: dests, anyDest: anyDest})
 		}
 	case "config":
 		if configWrites(texts(rest)) {
@@ -599,6 +611,65 @@ func pushRisky(args []string, branch string) bool {
 		}
 	}
 	return false
+}
+
+// pushDests are the destinations of a git push's arguments, each
+// "<remote> <ref>", the remote origin when none is given. anyDest is set
+// when one cannot be read from them: --all, --mirror, --tags,
+// --follow-tags or --prune, no refspec, or a refspec of HEAD alone.
+func pushDests(args []string) (dests []string, anyDest bool) {
+	var pos []string
+	repo, deletes := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--all" || a == "--mirror" || a == "--tags" || a == "--follow-tags" || a == "--prune":
+			anyDest = true
+		case a == "--delete" || a == "-d":
+			deletes = true
+		case a == "--repo":
+			if i+1 < len(args) {
+				repo = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--repo="):
+			repo = strings.TrimPrefix(a, "--repo=")
+		case a == "-o" || a == "--push-option" || a == "--receive-pack" || a == "--exec":
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			pos = append(pos, a)
+		}
+	}
+	remote := repo
+	if len(pos) > 0 {
+		remote, pos = pos[0], pos[1:]
+	}
+	if remote == "" {
+		remote = "origin"
+	}
+	if len(pos) == 0 {
+		anyDest = true
+	}
+	for _, r := range pos {
+		src, dst, found := strings.Cut(strings.TrimPrefix(r, "+"), ":")
+		if !found {
+			dst = src
+			if !deletes && (src == "HEAD" || src == "@") {
+				anyDest = true
+				continue
+			}
+		}
+		if dst == "" {
+			anyDest = true
+			continue
+		}
+		if !strings.HasPrefix(dst, "refs/") {
+			dst = "refs/heads/" + dst
+		}
+		dests = append(dests, remote+" "+dst)
+	}
+	return dests, anyDest
 }
 
 // configWrites reports whether a git config command sets or unsets a
@@ -733,12 +804,22 @@ func prePushRisky(raw json.RawMessage, branch string) []string {
 		return []string{"push to an unreadable destination"}
 	}
 	var out []string
+	for _, r := range riskyRefs(in, branch) {
+		out = append(out, "push "+r.LocalRef+" to "+r.RemoteRef+" on "+in.Remote)
+	}
+	return out
+}
+
+// riskyRefs are the refs of a pre-push call that are not the session's
+// branch pushed to origin.
+func riskyRefs(in PrePushInput, branch string) []PrePushRef {
+	var out []PrePushRef
 	for _, r := range in.Refs {
 		deleted := strings.Trim(r.LocalSHA, "0") == ""
 		if in.Remote == "origin" && r.RemoteRef == "refs/heads/"+branch && !deleted {
 			continue
 		}
-		out = append(out, "push "+r.LocalRef+" to "+r.RemoteRef+" on "+in.Remote)
+		out = append(out, r)
 	}
 	return out
 }

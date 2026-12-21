@@ -17,10 +17,34 @@ the specification said something else or nothing, with where it lives.
 
 ## Classifying calls
 
-- `sh <file>` is not read: a script's push is left to the pre-push hook.
-  A script that passes `--no-verify` itself skips that hook too; this is
-  the limit of classifying the call and not the program it runs.
-  (`internal/guard/classify.go`)
+- `sh <file>` is not read: a script's push is left to the pre-push hook
+  and to the egress proxy. A script that passes `--no-verify` skips the
+  hook, so a push that reaches a host the proxy intercepts (a bound host
+  of `20_credential_proxy`, the only place the container's provider
+  credentials work) is checked again there, ref by ref, from the command
+  list of its `git-receive-pack` request. The session's branch passes.
+  Any other ref passes only on an allowed pre-push check, or a push the
+  proxy held, of that ref and object to that host, which it uses up;
+  otherwise the push is held as a push action (tool `git-receive-pack`,
+  summary `push to <refs> on <host>`), as the pre-push call is, and
+  answered 403 with `outpost: push to <refs> is not allowed for task
+  <n>…` unless it is allowed in time. A command list that cannot be read
+  (a signed push, an encoding other than gzip) is held as `push to an
+  unreadable destination`. A refused push ends the connection before its
+  pack is read. The proxy reads refs, not which repository a push goes
+  to, and sees no push over a tunnelled host (SSH, a host no credential
+  is bound to) and no write through a hub's API; the hub's own branch
+  protection is the check for those. (`internal/intercept/push.go`,
+  `Proxy.CheckPush` in `internal/guard/proxy.go`; issue #16)
+- The pre-push check consumes an allowed `git push` of the turn only when
+  that push named each ref the check pushes, other than the session's
+  branch, on the same remote. A push whose destinations cannot be read
+  from its arguments (`--all`, `--mirror`, `--tags`, `--follow-tags`,
+  `--prune`, no refspec, `HEAD` alone) names any. The check is then
+  stored allowed, by whoever allowed the push, so that the proxy lets
+  through the push it checked. (`Handlers.consume` in
+  `internal/guard/guard.go`, `Action.Dests` in
+  `internal/guard/classify.go`; issue #16)
 - A Bash call's relative paths are read from the directory its `cd`s
   lead to, from the repository on. A `cd` to a directory that is not a
   literal (or `cd -`) makes every later relative write a write outside,

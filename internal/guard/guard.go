@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
+	"github.com/agent-fox-dev/outpost/internal/intercept"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
@@ -166,7 +168,7 @@ func (h *Handlers) ask(c echo.Context) error {
 	case action.Kind == KindNone:
 		return c.JSON(http.StatusCreated, Verdict{ID: uuid.NewString(), Kind: KindNone, State: StateAllowed, By: ByRules})
 	}
-	v, fresh, err := h.hold(ctx, n, turn, call, action)
+	v, fresh, err := h.hold(ctx, n, turn, cctx, call, action)
 	if err != nil {
 		return err
 	}
@@ -192,30 +194,21 @@ func (h *Handlers) modeOf(ctx context.Context, n int64) (int64, string, error) {
 }
 
 // hold stores the risky action, or answers the one it is covered by;
-// fresh is set for an action it stored.
-func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Action) (v Verdict, fresh bool, err error) {
+// fresh is set for an action it stored. cctx is what the action's call
+// was classified against.
+func (h *Handlers) hold(ctx context.Context, n, turn int64, cctx Context, call Call, action Action) (v Verdict, fresh bool, err error) {
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Verdict{}, false, err
 	}
 	defer tx.Rollback()
 	if call.ToolName == PrePushTool && action.Kind == KindPush {
-		// The pre-push check of a git push the turn allowed consumes it.
-		var id, by string
-		err := tx.QueryRowContext(ctx, `SELECT id, by FROM outpost_guard_actions
-			WHERE task_number = ? AND turn = ? AND kind = 'push' AND git_push = 1 AND consumed = 0 AND state = 'allowed'
-			ORDER BY created_at, rowid LIMIT 1`, n, turn).Scan(&id, &by)
-		switch {
-		case err == nil:
-			if _, err := tx.ExecContext(ctx, `UPDATE outpost_guard_actions SET consumed = 1 WHERE id = ?`, id); err != nil {
-				return Verdict{}, false, err
-			}
-			if err := tx.Commit(); err != nil {
-				return Verdict{}, false, err
-			}
-			return Verdict{ID: id, Kind: KindPush, State: StateAllowed, By: by}, false, nil
-		case !errors.Is(err, sql.ErrNoRows):
+		v, ok, err := h.consume(ctx, tx, n, turn, cctx, call, action)
+		if err != nil {
 			return Verdict{}, false, err
+		}
+		if ok {
+			return v, false, tx.Commit()
 		}
 	}
 	if action.Kind == KindNetwork {
@@ -242,6 +235,127 @@ func (h *Handlers) hold(ctx context.Context, n, turn int64, call Call, action Ac
 		return Verdict{}, false, err
 	}
 	return v, true, tx.Commit()
+}
+
+// consume lets the pre-push check of call through on an allowed git push
+// of the turn that named each ref the check pushes but the session's
+// branch, which it consumes; ok is false when no such push was allowed.
+// The check is stored as allowed by whoever allowed that push, so the
+// egress proxy lets through the push it checked.
+func (h *Handlers) consume(ctx context.Context, tx *sql.Tx, n, turn int64, cctx Context, call Call, action Action) (v Verdict, ok bool, err error) {
+	var in PrePushInput
+	if json.Unmarshal(call.ToolInput, &in) != nil {
+		return Verdict{}, false, nil
+	}
+	risky := riskyRefs(in, cctx.Branch)
+	rows, err := tx.QueryContext(ctx, `SELECT id, by, call FROM outpost_guard_actions
+		WHERE task_number = ? AND turn = ? AND kind = 'push' AND git_push = 1 AND consumed = 0 AND state = 'allowed'
+		ORDER BY created_at, rowid`, n, turn)
+	if err != nil {
+		return Verdict{}, false, err
+	}
+	var allowed [][3]string
+	for rows.Next() {
+		var a [3]string
+		if err := rows.Scan(&a[0], &a[1], &a[2]); err != nil {
+			rows.Close()
+			return Verdict{}, false, err
+		}
+		allowed = append(allowed, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Verdict{}, false, err
+	}
+	for _, a := range allowed {
+		id, by := a[0], a[1]
+		var push Call
+		if json.Unmarshal([]byte(a[2]), &push) != nil || !names(Classify(push, cctx), in.Remote, risky) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_guard_actions SET consumed = 1 WHERE id = ?`, id); err != nil {
+			return Verdict{}, false, err
+		}
+		raw, err := json.Marshal(call)
+		if err != nil {
+			return Verdict{}, false, err
+		}
+		now := h.now().UTC().Format(timeLayout)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO outpost_guard_actions
+			(id, task_number, turn, kind, summary, call, state, by, created_at, decided_at) VALUES (?, ?, ?, 'push', ?, ?, ?, ?, ?, ?)`,
+			uuid.NewString(), n, turn, action.Summary, string(raw), StateAllowed, by, now, now); err != nil {
+			return Verdict{}, false, err
+		}
+		return Verdict{ID: id, Kind: KindPush, State: StateAllowed, By: by}, true, nil
+	}
+	return Verdict{}, false, nil
+}
+
+// names reports whether the git push a named each ref, pushed to remote.
+func names(a Action, remote string, refs []PrePushRef) bool {
+	if a.AnyDest {
+		return true
+	}
+	for _, r := range refs {
+		if !slices.Contains(a.Dests, remote+" "+r.RemoteRef) {
+			return false
+		}
+	}
+	return true
+}
+
+// grant consumes an allowed push that covers each update of task n's
+// push through the egress proxy to host: a pre-push check, or a push the
+// proxy held, that pushed each update's new object to its ref on that
+// host and let no push through yet. ok is false when there is none.
+func (h *Handlers) grant(ctx context.Context, n int64, host string, updates []intercept.RefUpdate) (ok bool, err error) {
+	rows, err := h.DB.QueryContext(ctx, `SELECT id, call FROM outpost_guard_actions
+		WHERE task_number = ? AND kind = 'push' AND git_push = 0 AND consumed = 0 AND state = 'allowed'
+		ORDER BY created_at, rowid`, n)
+	if err != nil {
+		return false, err
+	}
+	var allowed [][2]string
+	for rows.Next() {
+		var a [2]string
+		if err := rows.Scan(&a[0], &a[1]); err != nil {
+			rows.Close()
+			return false, err
+		}
+		allowed = append(allowed, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, a := range allowed {
+		var call Call
+		var in PrePushInput
+		if json.Unmarshal([]byte(a[1]), &call) != nil || (call.ToolName != PrePushTool && call.ToolName != ReceivePackTool) ||
+			json.Unmarshal(call.ToolInput, &in) != nil || cloneHost(in.URL) != host || !pushed(in.Refs, updates) {
+			continue
+		}
+		res, err := h.DB.ExecContext(ctx, `UPDATE outpost_guard_actions SET consumed = 1 WHERE id = ? AND consumed = 0`, a[0])
+		if err != nil {
+			return false, err
+		}
+		if k, err := res.RowsAffected(); err != nil {
+			return false, err
+		} else if k == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// pushed reports whether refs pushed each update's new object to its ref.
+func pushed(refs []PrePushRef, updates []intercept.RefUpdate) bool {
+	for _, u := range updates {
+		if !slices.ContainsFunc(refs, func(r PrePushRef) bool { return r.RemoteRef == u.Ref && r.LocalSHA == u.New }) {
+			return false
+		}
+	}
+	return len(updates) > 0
 }
 
 // waitParam is a decimal number of seconds.

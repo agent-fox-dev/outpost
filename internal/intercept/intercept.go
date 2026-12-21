@@ -40,6 +40,9 @@ type Interceptor struct {
 	// given hosts and task numbers, never a credential, a placeholder or a
 	// header's value.
 	Log *slog.Logger
+	// Pushes checks the git pushes of a task's connections before they are
+	// forwarded; nil checks none.
+	Pushes PushCheck
 }
 
 func (i *Interceptor) log() *slog.Logger {
@@ -53,14 +56,25 @@ func (i *Interceptor) log() *slog.Logger {
 // hijacked connection the CONNECT came on, and closes it. It first dials
 // and verifies the host, answering 502 "upstream <host>: <reason>" when it
 // cannot; then it answers 200 and serves each request of the connection
-// until either side closes it.
+// until either side closes it. Each git push is checked by Pushes first.
 func (i *Interceptor) ServeConnect(ctx context.Context, task int64, hostport string, client net.Conn) {
-	i.ServeConnectFrom(ctx, i.Source, task, hostport, client)
+	var check func(Push) (string, error)
+	if i.Pushes != nil {
+		check = func(p Push) (string, error) { return i.Pushes.CheckPush(ctx, task, p) }
+	}
+	i.connect(ctx, i.Source, task, hostport, client, check)
 }
 
 // ServeConnectFrom serves a CONNECT as ServeConnect does, with the
-// credentials of n in src: a task's of the runner, or an item session's.
+// credentials of n in src, and checks no push: an item session's, which
+// runs in full.
 func (i *Interceptor) ServeConnectFrom(ctx context.Context, src Source, n int64, hostport string, client net.Conn) {
+	i.connect(ctx, src, n, hostport, client, nil)
+}
+
+// connect serves a CONNECT with the credentials of n in src, each git
+// push decided by check first; nil checks none.
+func (i *Interceptor) connect(ctx context.Context, src Source, n int64, hostport string, client net.Conn, check func(Push) (string, error)) {
 	defer client.Close()
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -86,7 +100,7 @@ func (i *Interceptor) ServeConnectFrom(ctx context.Context, src Source, n int64,
 		return
 	}
 	defer conn.Close()
-	i.serve(ctx, func(name string) (string, bool) { return src.Credential(ctx, n, name) }, host, conn, upstream)
+	i.serve(ctx, func(name string) (string, bool) { return src.Credential(ctx, n, name) }, check, host, conn, upstream)
 }
 
 // dialHost opens TLS to the bound host, verified with the roots.
@@ -111,8 +125,10 @@ func (i *Interceptor) dialHost(ctx context.Context, hostport, host string) (*tls
 }
 
 // serve forwards the requests of the client's connection to the host, one
-// at a time, the placeholders answered by lookup.
-func (i *Interceptor) serve(ctx context.Context, lookup func(name string) (string, bool), host string, client, upstream net.Conn) {
+// at a time, the placeholders answered by lookup and each git push
+// decided by check, when there is one. A push it refuses, or cannot
+// decide, ends the connection: its pack is never read.
+func (i *Interceptor) serve(ctx context.Context, lookup func(name string) (string, bool), check func(Push) (string, error), host string, client, upstream net.Conn) {
 	in, back := bufio.NewReader(client), bufio.NewReader(upstream)
 	for {
 		req, err := http.ReadRequest(in)
@@ -130,6 +146,18 @@ func (i *Interceptor) serve(ctx context.Context, lookup func(name string) (strin
 			continue
 		} else if err != nil {
 			return
+		}
+		if check != nil && isPush(req) {
+			refusal, err := check(readPush(req, host))
+			if err != nil {
+				i.log().Warn("egress proxy: checking a push", "host", host, "error", err)
+				writeAnswer(client, http.StatusBadGateway, "outpost: the push could not be checked", true)
+				return
+			}
+			if refusal != "" {
+				writeAnswer(client, http.StatusForbidden, refusal, true)
+				return
+			}
 		}
 		if err := req.Write(upstream); err != nil {
 			writeAnswer(client, http.StatusBadGateway, "upstream "+host+": "+err.Error(), true)

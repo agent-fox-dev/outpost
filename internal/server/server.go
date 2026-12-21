@@ -448,13 +448,16 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept
 	if dial == nil {
 		dial = guard.DialUpstream
 	}
-	egress := guard.ServeEgress(addr, &guard.Proxy{
+	proxy := &guard.Proxy{
 		Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger(), Items: itemSessions,
 		Intercept: &intercept.Interceptor{
 			CA: ca, Bindings: intercept.NewBindings(opts.ProxyGitLabHosts), Source: runner,
 			Dial: dial, Roots: opts.UpstreamRoots, Log: opts.logger(),
 		},
-	}, opts.logger())
+	}
+	// A task's git push through the interception is checked ref by ref.
+	proxy.Intercept.Pushes = proxy
+	egress := guard.ServeEgress(addr, proxy, opts.logger())
 	in := &guard.Installer{
 		Binary:      binary,
 		RetryWindow: cmp.Or(opts.GuardRetryWindow, 60*time.Second),
