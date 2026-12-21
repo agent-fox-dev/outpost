@@ -88,29 +88,50 @@ type itemsPolicy struct {
 // runChecks runs the four checks in order and stops at the first that
 // fails, with a *CheckError, or with the error of a hub or engine that
 // does not answer, which wraps hub.ErrUnreachable or
-// engine.ErrUnreachable.
-func runChecks(ctx context.Context, eng engine.Engine, t target) (itemsPolicy, error) {
+// engine.ErrUnreachable. It answers the head its health check passed on.
+func runChecks(ctx context.Context, eng engine.Engine, t target) (itemsPolicy, string, error) {
 	if err := t.hub.Reachable(ctx); err != nil {
-		return itemsPolicy{}, failed(CheckReachable, err)
+		return itemsPolicy{}, "", failed(CheckReachable, err)
 	}
 	if err := t.hub.FollowsOrigin(ctx, t.defaultBranch); err != nil {
-		return itemsPolicy{}, failed(CheckDefaultBranch, err)
+		return itemsPolicy{}, "", failed(CheckDefaultBranch, err)
 	}
-	if err := health(ctx, eng, t); err != nil {
-		return itemsPolicy{}, err
+	head, err := health(ctx, eng, t)
+	if err != nil {
+		return itemsPolicy{}, "", err
 	}
-	return policy(ctx, t)
+	p, err := policy(ctx, t)
+	return p, head, err
 }
 
-// health clones the default branch's head into a new volume in a first
-// container, which alone gets the hub's credential, then runs the health
-// command with sh -c on the clone in a second container, without the
-// credential, under the health timeout. The volume is removed whatever
-// happens.
-func health(ctx context.Context, eng engine.Engine, t target) error {
+// health runs the health command on the default branch's head and
+// answers that head, or the *CheckError of a failing clone or command.
+func health(ctx context.Context, eng engine.Engine, t target) (string, error) {
+	head, reason, err := runHealth(ctx, eng, t, "")
+	switch {
+	case err != nil:
+		return "", failed(CheckHealth, err)
+	case reason != "":
+		return "", &CheckError{Check: CheckHealth, Reason: reason}
+	}
+	return head, nil
+}
+
+// cloneScript clones the branch $0 of $1 into $2, checks out the commit
+// $3 unless it is empty, and prints the head it checked out.
+const cloneScript = `git clone --quiet --branch "$0" -- "$1" "$2" && { [ -z "$3" ] || git -C "$2" checkout --quiet --detach "$3"; } && git -C "$2" rev-parse HEAD`
+
+// runHealth clones the default branch into a new volume in a first
+// container, which alone gets the hub's credential, checks out sha there
+// (the branch's head when empty), then runs the health command with sh -c
+// on the clone in a second container, without the credential, under the
+// health timeout. The volume is removed whatever happens. It answers the
+// head it ran on, and why it failed ("clone: <outcome>" or the command's
+// outcome), "" when it passed; err is an engine that did not answer.
+func runHealth(ctx context.Context, eng engine.Engine, t target, sha string) (head, reason string, err error) {
 	volume := "outpost-health-" + uuid.NewString()
 	if err := eng.CreateVolume(ctx, volume); err != nil {
-		return failed(CheckHealth, err)
+		return "", "", err
 	}
 	defer func() {
 		// The volume goes even when the request that made it has ended.
@@ -124,17 +145,18 @@ func health(ctx context.Context, eng engine.Engine, t target) error {
 
 	res, err := eng.Run(ctx, engine.RunSpec{
 		Image:   t.image,
-		Cmd:     []string{"git", "clone", "--depth", "1", "--branch", t.defaultBranch, t.hub.CloneURL(), Mount},
+		Cmd:     []string{"sh", "-c", cloneScript, t.defaultBranch, t.hub.CloneURL(), Mount, sha},
 		Env:     t.hub.CloneEnv(),
 		Volumes: volumes,
 		Timeout: CloneTimeout,
 	})
 	if err != nil {
-		return failed(CheckHealth, err)
+		return "", "", err
 	}
 	if reason := outcome(res, CloneTimeout); reason != "" {
-		return &CheckError{Check: CheckHealth, Reason: "clone: " + reason}
+		return "", "clone: " + reason, nil
 	}
+	head = lastLine(res.Output)
 
 	res, err = eng.Run(ctx, engine.RunSpec{
 		Image:   t.image,
@@ -144,12 +166,38 @@ func health(ctx context.Context, eng engine.Engine, t target) error {
 		Timeout: t.healthTimeout,
 	})
 	if err != nil {
-		return failed(CheckHealth, err)
+		return "", "", err
 	}
-	if reason := outcome(res, t.healthTimeout); reason != "" {
-		return &CheckError{Check: CheckHealth, Reason: reason}
+	return head, outcome(res, t.healthTimeout), nil
+}
+
+// lastLine is the last line of out that is not empty.
+func lastLine(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// RunHealth runs the workspace's health command on the commit sha of its
+// default branch, as registration does on the branch's head, with the hub
+// hb's credential for the clone alone. ok is whether it passed; reason
+// is why not ("clone: <outcome>", "exit code <n>\n<last lines>" or
+// "timed out after <n> s"); err is an engine or hub that did not answer,
+// and nothing is known then.
+func RunHealth(ctx context.Context, eng engine.Engine, hb hub.Hub, ws Session, sha string) (ok bool, reason string, err error) {
+	if hb.CloneURL() == "" {
+		if err := hb.Reachable(ctx); err != nil {
+			return false, "", err
+		}
 	}
-	return nil
+	t := target{
+		hub: hb, kind: ws.Hub, defaultBranch: ws.DefaultBranch, image: ws.Image,
+		healthCommand: ws.HealthCommand, healthTimeout: time.Duration(ws.HealthTimeoutS) * time.Second,
+	}
+	_, reason, err = runHealth(ctx, eng, t, sha)
+	if err != nil {
+		return false, "", err
+	}
+	return reason == "", reason, nil
 }
 
 // outcome is why a run failed: "timed out after <n> s", or "exit code

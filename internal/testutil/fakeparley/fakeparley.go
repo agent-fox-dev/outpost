@@ -9,7 +9,9 @@ package fakeparley
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -50,7 +52,34 @@ const (
 	RoutePutCheck = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
 	// RouteGit is every request of git over HTTP, under /git/.
 	RouteGit = "git"
+	// RouteLand lands a change's version; RouteLandStatus reads a landing.
+	RouteLand       = "POST /api/v1/workspaces/{slug}/changes/{number}/land"
+	RouteLandStatus = "GET /api/v1/workspaces/{slug}/lands/{id}"
 )
+
+// The answers QueueLand scripts for a land request.
+const (
+	// LandLanded merges the change's head into main and answers 200
+	// landed with the merge commit.
+	LandLanded = "landed"
+	// LandRunning answers 202 running; the landing merges as LandLanded
+	// at its first read.
+	LandRunning = "running"
+	// LandConflict answers 409 land_conflict.
+	LandConflict = "conflict"
+	// LandBlocked answers 409 policy_blocked.
+	LandBlocked = "blocked"
+	// LandFailed answers 503 land_failed.
+	LandFailed = "failed"
+)
+
+// LandAnswer is a scripted answer to one land request: its kind, one of
+// the Land constants, and the message of an error answer ("" for a
+// default one).
+type LandAnswer struct {
+	Kind    string
+	Message string
+}
 
 // DefaultToken is the credential a new hub accepts.
 const DefaultToken = "parley_pat_t1_secret"
@@ -141,6 +170,8 @@ type workspace struct {
 	changes   []Change
 	checks    map[string][]CheckResult // "<number>/<version>" → its check results
 	reports   []CheckReport            // the checks reported through the API, in order
+	lands     []LandAnswer             // the next land requests' answers, first first
+	running   map[string]int           // the running landings' ids → their changes
 }
 
 // Change is a change of a workspace: its number, state, source (the
@@ -445,6 +476,8 @@ func (h *Hub) serve(ln net.Listener) {
 	})
 	mux.HandleFunc(RouteUpdateChange, h.route(RouteUpdateChange, h.updateChange))
 	mux.HandleFunc(RoutePutCheck, h.route(RoutePutCheck, h.putCheck))
+	mux.HandleFunc(RouteLand, h.route(RouteLand, h.land))
+	mux.HandleFunc(RouteLandStatus, h.route(RouteLandStatus, h.landStatus))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -1291,4 +1324,140 @@ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
 		"url": found.URL, "author": map[string]any{"login": "someone"}, "labels": []string{},
 		"created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z", "is_pr": found.IsPR,
 	})
+}
+
+// QueueLand scripts the answers of the workspace slug's next land
+// requests, one each, after those queued before; a land request with
+// none queued lands.
+func (h *Hub) QueueLand(slug string, answers ...LandAnswer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ws := h.workspace(slug)
+	ws.lands = append(ws.lands, answers...)
+}
+
+// land lands the version {expected_version} of the change, which must be
+// the change's current one (409 version_mismatch otherwise), as the next
+// queued answer says: by default it merges the change's head into main
+// and answers {id, state: landed, landed_sha}.
+func (h *Hub) land(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		ExpectedVersion *int `json:"expected_version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ExpectedVersion == nil {
+		fail(w, http.StatusBadRequest, "invalid_request", "expected_version is required")
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	h.versions(ws)
+	c := ws.change(number)
+	switch {
+	case c == nil:
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	case c.State == "landed":
+		h.mu.Unlock()
+		fail(w, http.StatusConflict, "already_landed", "the change has landed")
+		return
+	case c.Version != *body.ExpectedVersion:
+		h.mu.Unlock()
+		fail(w, http.StatusConflict, "version_mismatch", fmt.Sprintf("the change is at version %d", c.Version))
+		return
+	}
+	next := LandAnswer{Kind: LandLanded}
+	if len(ws.lands) > 0 {
+		next, ws.lands = ws.lands[0], ws.lands[1:]
+	}
+	if next.Kind == LandRunning {
+		id := fmt.Sprintf("land_%d_%d", number, len(h.requests))
+		if ws.running == nil {
+			ws.running = map[string]int{}
+		}
+		ws.running[id] = number
+		h.mu.Unlock()
+		answer(w, http.StatusAccepted, map[string]any{"id": id, "state": "running"})
+		return
+	}
+	h.mu.Unlock()
+	switch next.Kind {
+	case LandConflict:
+		fail(w, http.StatusConflict, "land_conflict", cmp.Or(next.Message, "the change conflicts with main"))
+		return
+	case LandBlocked:
+		fail(w, http.StatusConflict, "policy_blocked", cmp.Or(next.Message, "the policy does not allow the landing"))
+		return
+	case LandFailed:
+		fail(w, http.StatusServiceUnavailable, "land_failed", cmp.Or(next.Message, "the landing failed"))
+		return
+	}
+	h.merge(w, ws, number, fmt.Sprintf("land_%d_%d", number, *body.ExpectedVersion))
+}
+
+// landStatus reads a landing: a running one merges now.
+func (h *Hub) landStatus(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	h.mu.Lock()
+	number, running := ws.running[id]
+	delete(ws.running, id)
+	h.mu.Unlock()
+	if !running {
+		fail(w, http.StatusNotFound, "land_not_found", "landing not found")
+		return
+	}
+	h.merge(w, ws, number, id)
+}
+
+// merge merges the change's head, fetched from its source workspace, into
+// the workspace's main, marks the change landed and answers the landing
+// id as landed; a head that does not merge answers 409 land_conflict.
+func (h *Hub) merge(w http.ResponseWriter, ws *workspace, number int, id string) {
+	h.mu.Lock()
+	c := ws.change(number)
+	if c == nil {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	}
+	head := c.HeadSHA
+	var from *gitrepo.Repo
+	if src := h.workspaces[c.SourceWorkspace]; src != nil {
+		from = src.repo
+	}
+	h.mu.Unlock()
+	landed, err := ws.repo.Merge(from, gitrepo.DefaultBranch, head, fmt.Sprintf("Land change %d", number))
+	if errors.Is(err, gitrepo.ErrConflict) {
+		fail(w, http.StatusConflict, "land_conflict", "the change conflicts with main")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h.mu.Lock()
+	if c := ws.change(number); c != nil {
+		c.State = "landed"
+	}
+	h.mu.Unlock()
+	answer(w, http.StatusOK, map[string]any{"id": id, "state": "landed", "landed_sha": landed})
+}
+
+// change is the workspace's change of the number, nil for none. The
+// hub's lock is held.
+func (ws *workspace) change(number int) *Change {
+	for i := range ws.changes {
+		if ws.changes[i].Number == number {
+			return &ws.changes[i]
+		}
+	}
+	return nil
 }

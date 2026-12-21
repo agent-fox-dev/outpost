@@ -687,6 +687,26 @@ var columns = []struct{ table, column, decl string }{
 	// which the next review is given (NULL for none).
 	{"outpost_items", "review_objections", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_items", "review_replies", `TEXT`},
+	// outpost_workspaces.landing_item is the item whose landing the
+	// workspace holds, from its land attempt until it is done or goes
+	// back (NULL for none); healthy_sha the last head of the default
+	// branch the health command passed on ('' for none); sync_failures
+	// the failed syncs in a row since the last that worked.
+	{"outpost_workspaces", "landing_item", `INTEGER`},
+	{"outpost_workspaces", "healthy_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_workspaces", "sync_failures", `INTEGER NOT NULL DEFAULT 0`},
+	// outpost_items.landing_at is when the item last moved into landing
+	// (NULL before), which orders the landings; landed_sha the commit its
+	// landing made ('' before). repair_of is the item a repair item
+	// repairs (NULL for any other item), reverted_at when the item's
+	// landing was reverted (NULL for none). land_failures and conflicts
+	// count the failed and the conflicting land attempts in a row.
+	{"outpost_items", "landing_at", `TEXT`},
+	{"outpost_items", "landed_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "repair_of", `INTEGER`},
+	{"outpost_items", "reverted_at", `TEXT`},
+	{"outpost_items", "land_failures", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "conflicts", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

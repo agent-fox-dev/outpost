@@ -53,6 +53,9 @@ type New struct {
 	Title      string
 	Body       string
 	To         string
+	// Options narrows the kind's options to these, in this order; nil
+	// keeps the kind's.
+	Options []string
 }
 
 // Answer is a person's answer to a decision.
@@ -101,7 +104,8 @@ func handlerOf(kind string) Handler {
 // Create stores the open decision n in tx, notifies its addressee, and
 // answers it. It returns the
 // error of the first rule n breaks, and stores nothing: a known kind;
-// exactly one of a task and an item; a task that exists; To only for an
+// options, when given, among the kind's; exactly one of a task and an
+// item; a task that exists; To only for an
 // approval or an item's decision; an approval's and an item decision's To
 // present and a member; a title of 1 to 200 characters. An approval of an
 // item is held to the approval's messages.
@@ -109,6 +113,17 @@ func Create(ctx context.Context, tx *sql.Tx, n New) (Decision, error) {
 	options := OptionsOf(n.Kind)
 	if options == nil {
 		return Decision{}, fmt.Errorf("unknown decision kind %s", n.Kind)
+	}
+	if n.Options != nil {
+		for _, o := range n.Options {
+			if !slices.Contains(options, o) {
+				return Decision{}, fmt.Errorf("%s is not an option of a %s decision", o, n.Kind)
+			}
+		}
+		if len(n.Options) == 0 {
+			return Decision{}, errors.New("a decision needs an option")
+		}
+		options = slices.Clone(n.Options)
 	}
 	switch {
 	case n.TaskNumber == 0 && n.ItemRef == "":

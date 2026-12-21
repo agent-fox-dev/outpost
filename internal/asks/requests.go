@@ -530,10 +530,15 @@ func init() {
 	})
 }
 
+// workspaceKinds are the kinds of decision an item raises about its
+// workspace, which outlive the item.
+var workspaceKinds = []any{"policy", "main_red", "origin"}
+
 // CancelForItem cancels in tx every open request and decision of the item
-// itemRef, as an abandon does. No answer handler runs.
+// itemRef, as an abandon does, but its decisions about the workspace
+// (policy, main_red and origin). No answer handler runs.
 func CancelForItem(ctx context.Context, tx *sql.Tx, itemRef string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?`,
-		StateCancelled, itemRef, StateOpen)
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?
+		AND kind NOT IN (?, ?, ?)`, append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...)...)
 	return err
 }

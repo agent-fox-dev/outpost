@@ -56,6 +56,11 @@ const (
 	EventRereview  = "rereview"  // a rework that changed nothing is reviewed again
 	EventPassed    = "passed"    // both checks of the version passed
 	EventAccepted  = "accepted"  // a person accepted the version over the reviewer
+	// The events of landing, verifying and publishing.
+	EventLanded    = "landed"    // the version landed on the default branch
+	EventHealthy   = "healthy"   // the health command passed on the landed commit
+	EventPublished = "published" // the default branch reached origin
+	EventReverted  = "reverted"  // the landing was reverted
 )
 
 // StateError refuses a move the item's state or hold does not allow. Its
@@ -153,10 +158,31 @@ func Next(state, hold, event string) (string, string, error) {
 		}
 		return StateReviewing, hold, nil
 	case EventRework:
-		if state != StateReviewing {
+		if state != StateReviewing && state != StateLanding && state != StatePlanning {
 			return "", "", refuse(state, "")
 		}
 		return StateImplementing, hold, nil
+	case EventLanded:
+		if state != StateLanding {
+			return "", "", refuse(state, "")
+		}
+		return StateVerifying, hold, nil
+	case EventHealthy:
+		if state != StateVerifying {
+			return "", "", refuse(state, "")
+		}
+		return StatePublishing, hold, nil
+	case EventReverted:
+		if state != StateVerifying {
+			return "", "", refuse(state, "")
+		}
+		return StatePlanning, hold, nil
+	case EventPublished:
+		// A done item can no longer be released, so it keeps no hold.
+		if state != StatePublishing {
+			return "", "", refuse(state, "")
+		}
+		return StateDone, "", nil
 	case EventRereview:
 		if state != StateImplementing {
 			return "", "", refuse(state, "")
@@ -220,6 +246,9 @@ func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
 	if _, err := tx.ExecContext(ctx, query, to, toHold, now, ended, n); err != nil {
 		return err
 	}
+	if err := landingMoved(ctx, tx, n, state, to, now); err != nil {
+		return err
+	}
 	var held any
 	if toHold != "" {
 		held = toHold
@@ -234,6 +263,24 @@ func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
 	subscribers.mu.Unlock()
 	for _, fn := range fns {
 		fn(ctx, n, state, to, event)
+	}
+	return nil
+}
+
+// landingMoved keeps the landing's columns in step with a move of item n
+// from one state to another: a move into landing stamps landing_at, which
+// orders the landings, and a move to done, implementing, planning or
+// abandoned releases the workspace's landing the item held.
+func landingMoved(ctx context.Context, tx *sql.Tx, n int64, from, to, now string) error {
+	if to == StateLanding && from != StateLanding {
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET landing_at = ? WHERE number = ?`, now, n); err != nil {
+			return err
+		}
+	}
+	switch to {
+	case StateDone, StateImplementing, StatePlanning, StateAbandoned:
+		_, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET landing_item = NULL WHERE landing_item = ?`, n)
+		return err
 	}
 	return nil
 }

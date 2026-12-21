@@ -72,6 +72,9 @@ const (
 var (
 	callTimeout = Timeout
 	syncTimeout = SyncTimeout
+	landTimeout = LandTimeout
+	// landPoll is how often a running landing on Parley is read.
+	landPoll = time.Second
 )
 
 // ErrUnreachable is wrapped by the error of every call to a hub that could
@@ -214,6 +217,26 @@ func (p Policy) Missing() []string {
 	return names
 }
 
+// MissingCheck names the first of Outpost's checks the policy no longer
+// requires: of the default first, then of each rule that does not block,
+// in order; "" when it requires the three.
+func (p Policy) MissingCheck() string {
+	reqs := []Requirement{p.Default}
+	for _, r := range p.Rules {
+		if !r.Require.Block {
+			reqs = append(reqs, r.Require)
+		}
+	}
+	for _, req := range reqs {
+		for _, c := range Checks {
+			if !slices.Contains(req.Checks, c) {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
 func lacksChecks(req Requirement) bool {
 	for _, c := range Checks {
 		if !slices.Contains(req.Checks, c) {
@@ -324,7 +347,56 @@ type Hub interface {
 	// description is the summary's last MaxStatusDescription characters.
 	// Git has no checks and records nothing.
 	ReportCheck(ctx context.Context, c Check) error
+	// Sync brings the repository's branch up to date with origin where
+	// the hub keeps a copy of it, and answers the result and the
+	// branch's head after it: on Parley the sync's result of the branch,
+	// on GitHub and Git, which follow nothing, SyncUpToDate.
+	Sync(ctx context.Context, branch string) (SyncResult, error)
+	// Land merges the change's version into the default branch, as the
+	// hub's policy allows: on Parley the change's land, waiting for it
+	// under LandTimeout, on GitHub the pull request's merge of exactly
+	// l.SHA. Git has no hub to land through and answers ErrLandHere.
+	Land(ctx context.Context, l Land) (Landed, error)
 }
+
+// The results of a sync of a branch.
+const (
+	SyncCreated     = "created"
+	SyncUpToDate    = "up_to_date"
+	SyncFastForward = "fast_forward"
+	SyncAhead       = "ahead"
+	SyncDiverged    = "diverged"
+)
+
+// SyncResult is what a sync did to the default branch, one of the Sync
+// results or what else the hub answered, and the branch's head after it.
+type SyncResult struct {
+	Default string
+	Tip     string
+}
+
+// Land is a version to land: the change and its version on Parley, the
+// pull request's number and its head SHA on GitHub, the branch and its
+// commit SHA on Git.
+type Land struct {
+	Change     int
+	HubVersion int
+	SHA        string
+	Branch     string
+}
+
+// Landed is a landing: the commit the default branch points at after it.
+type Landed struct {
+	SHA string
+}
+
+// LandTimeout is how long a landing on Parley is waited for, its polls
+// included.
+const LandTimeout = 75 * time.Second
+
+// ErrLandHere is Land's error on a hub that lands nothing: Outpost merges
+// and pushes the version itself.
+var ErrLandHere = errors.New("the hub does not land; merge and push here")
 
 // The states of a check Outpost reports.
 const (

@@ -144,9 +144,13 @@ func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
 				t.Fatalf("the engine ran %d containers of the image, want the clone and the health command: %+v", len(runs), runs)
 			}
 			clone, health := runs[0], runs[1]
-			wantClone := []string{"git", "clone", "--depth", "1", "--branch", "main", reg.cloneURL, "/workspace"}
-			if !slices.Equal(clone.Cmd, wantClone) {
-				t.Errorf("clone command %q, want %q", clone.Cmd, wantClone)
+			// The clone is a full one, of the branch's head, which it
+			// prints.
+			wantClone := []string{"main", reg.cloneURL, "/workspace", ""}
+			if len(clone.Cmd) != 7 || clone.Cmd[0] != "sh" || clone.Cmd[1] != "-c" ||
+				!strings.Contains(clone.Cmd[2], `git clone --quiet --branch "$0" -- "$1" "$2"`) ||
+				!strings.Contains(clone.Cmd[2], "rev-parse HEAD") || !slices.Equal(clone.Cmd[3:], wantClone) {
+				t.Errorf("clone command %q, want a script cloning %q", clone.Cmd, wantClone)
 			}
 			if reg.header == "" {
 				for k := range clone.Env {

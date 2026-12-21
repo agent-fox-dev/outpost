@@ -9,3 +9,11 @@ func SetTimeouts(call, sync time.Duration) (restore func()) {
 	callTimeout, syncTimeout = call, sync
 	return func() { callTimeout, syncTimeout = oldCall, oldSync }
 }
+
+// SetLandTimeouts shortens the wait for a landing on Parley and its polls
+// for a test and returns the function that restores them.
+func SetLandTimeouts(land, poll time.Duration) (restore func()) {
+	oldLand, oldPoll := landTimeout, landPoll
+	landTimeout, landPoll = land, poll
+	return func() { landTimeout, landPoll = oldLand, oldPoll }
+}

@@ -107,10 +107,12 @@ type Handlers struct {
 	// probeFailed are the items whose dependency probe failed, with the
 	// head it read and when.
 	probeFailed map[int64]probeFailure
-	closed      bool
-	wg          sync.WaitGroup
-	wake        chan struct{}
-	stop        chan struct{}
+	// landing are the workspaces whose landing pass runs.
+	landing map[string]bool
+	closed  bool
+	wg      sync.WaitGroup
+	wake    chan struct{}
+	stop    chan struct{}
 }
 
 // running is a session that runs: cancel ends it, and its agent's turn
@@ -217,6 +219,7 @@ func (h *Handlers) Stop(ctx context.Context) error {
 // a goroutine of its own.
 func (h *Handlers) RunOnce(ctx context.Context) {
 	h.startReady(ctx)
+	h.landPass(ctx, false)
 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT number FROM outpost_items
 		WHERE step_due <> '' AND hold = '' AND state NOT IN ('done', 'abandoned') ORDER BY number`)
 	if err != nil {

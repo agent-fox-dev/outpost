@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // parley is a workspace on a Parley hub, called through Parley's REST API
@@ -74,18 +75,11 @@ var syncFollows = []string{"created", "up_to_date", "fast_forward", "ahead"}
 // FollowsOrigin syncs the workspace from origin and reads the branch's
 // result.
 func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
-	ctx, cancel := withDeadline(ctx, syncTimeout)
-	defer cancel()
-	var res struct {
-		Branches []struct {
-			Name   string `json:"name"`
-			Result string `json:"result"`
-		} `json:"branches"`
-	}
-	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
+	branches, err := p.sync(ctx)
+	if err != nil {
 		return err
 	}
-	for _, b := range res.Branches {
+	for _, b := range branches {
 		if b.Name != branch {
 			continue
 		}
@@ -100,6 +94,80 @@ func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
 		return fmt.Errorf("%s does not follow origin: the sync answered %s", branch, b.Result)
 	}
 	return fmt.Errorf("branch %s not found", branch)
+}
+
+// syncBranch is one branch of Parley's sync answer.
+type syncBranch struct {
+	Name     string `json:"name"`
+	Result   string `json:"result"`
+	LocalSHA string `json:"local_sha"`
+}
+
+// sync syncs the workspace from origin, under the sync deadline, and
+// answers its branches.
+func (p *parley) sync(ctx context.Context) ([]syncBranch, error) {
+	ctx, cancel := withDeadline(ctx, syncTimeout)
+	defer cancel()
+	var res struct {
+		Branches []syncBranch `json:"branches"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Branches, nil
+}
+
+// Sync syncs the workspace from origin and answers the branch's result
+// and its local head.
+func (p *parley) Sync(ctx context.Context, branch string) (SyncResult, error) {
+	branches, err := p.sync(ctx)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	for _, b := range branches {
+		if b.Name == branch {
+			return SyncResult{Default: b.Result, Tip: b.LocalSHA}, nil
+		}
+	}
+	return SyncResult{}, fmt.Errorf("branch %s not found", branch)
+}
+
+// landState is Parley's answer to a land and to a read of it.
+type landState struct {
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	LandedSHA string `json:"landed_sha"`
+	Reason    string `json:"reason"`
+}
+
+// Land lands the change's version, which Parley refuses when it is no
+// longer the change's current one, waiting up to 60 s in the request and
+// reading the landing until it ends, all under the land deadline.
+func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
+	ctx, cancel := withDeadline(ctx, landTimeout)
+	defer cancel()
+	var st landState
+	path := fmt.Sprintf("/changes/%d/land?wait=60", l.Change)
+	if _, err := p.call.json(ctx, http.MethodPost, p.url(path), map[string]any{"expected_version": l.HubVersion}, nil, &st); err != nil {
+		return Landed{}, err
+	}
+	for st.State == "running" {
+		select {
+		case <-ctx.Done():
+			return Landed{}, &UnreachableError{Name: p.Name(), Reason: noAnswer(ctx)}
+		case <-time.After(landPoll):
+		}
+		rctx, rcancel := withDeadline(ctx, callTimeout)
+		_, err := p.call.json(rctx, http.MethodGet, p.url("/lands/"+url.PathEscape(st.ID)), nil, nil, &st)
+		rcancel()
+		if err != nil {
+			return Landed{}, err
+		}
+	}
+	if st.State != "landed" {
+		return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
+	}
+	return Landed{SHA: st.LandedSHA}, nil
 }
 
 // CloneURL is <hub_url>/git/<org_slug>/<slug>.git, known once Reachable

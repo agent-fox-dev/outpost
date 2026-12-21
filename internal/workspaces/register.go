@@ -436,7 +436,7 @@ func (h *Handlers) register(c echo.Context) error {
 		healthCommand: r.healthCommand, healthTimeout: time.Duration(r.healthTimeoutS) * time.Second,
 		adoptPolicy: r.adoptPolicy, acceptWeak: r.acceptWeak,
 	}
-	items, err := runChecks(ctx, h.containers(), t)
+	items, head, err := runChecks(ctx, h.containers(), t)
 	if err != nil {
 		return answerCheck(err)
 	}
@@ -456,7 +456,7 @@ func (h *Handlers) register(c echo.Context) error {
 		return answerHub(err)
 	}
 
-	id, err := h.insert(c, r, items, spec, hubRules, ruleIDs)
+	id, err := h.insert(c, r, items, spec, hubRules, ruleIDs, head)
 	if err != nil {
 		removeRules(ctx, hb, written)
 		return err
@@ -475,9 +475,9 @@ func (h *Handlers) register(c echo.Context) error {
 // insert stores the registered workspace, with its credential sealed, its
 // protected rules under ids and the hub's own rules, in one transaction
 // that holds while the caller is still an Admin, with what the spec probe
-// found, and answers its id. A
+// found and the head its health check passed on, and answers its id. A
 // name taken meanwhile answers 409.
-func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, spec Spec, hubRules []byte, ruleIDs []string) (string, error) {
+func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, spec Spec, hubRules []byte, ruleIDs []string, head string) (string, error) {
 	ctx := c.Request().Context()
 	var sealed []byte
 	if len(r.credential) > 0 {
@@ -499,12 +499,12 @@ func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, sp
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch,
 			   health_command, health_timeout_s, image, credential, items_allowed, items_reason, weak_policy,
-			   state, state_reason, models, paused, hub_rules, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?, ?)
+			   state, state_reason, models, paused, hub_rules, created_at, created_by, healthy_sha)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?, ?, ?)
 			 ON CONFLICT (name) DO NOTHING`,
 			id, r.name, r.kind, r.repo, r.hubURL, r.credentialUser, r.defaultBranch,
 			r.healthCommand, r.healthTimeoutS, r.image, sealed, items.allowed, items.reason, items.weakPolicy,
-			StateGreen, string(models), string(hubRules), time.Now().UTC().Format(audit.TimeLayout), by,
+			StateGreen, string(models), string(hubRules), time.Now().UTC().Format(audit.TimeLayout), by, head,
 		)
 		if err != nil {
 			return err

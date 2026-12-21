@@ -211,13 +211,19 @@ type workspace struct {
 	HubRules []ProtectedPath
 	// Spec is what the last spec probe found.
 	Spec Spec
+	// HealthySHA is the last head of the default branch the health
+	// command passed on; LandingItem the item whose landing the
+	// workspace holds, 0 for none.
+	HealthySHA  string
+	LandingItem int64
 }
 
 // columns are the columns a workspace is read from, in the order scan
 // takes them.
 const columns = `id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
 	health_timeout_s, image, credential, items_allowed, items_reason, weak_policy, state,
-	state_reason, models, paused, hub_rules, allowed_hosts, spec_root, spec_version, spec_supported, spec_problem`
+	state_reason, models, paused, hub_rules, allowed_hosts, spec_root, spec_version, spec_supported, spec_problem,
+	healthy_sha, COALESCE(landing_item, 0)`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -228,7 +234,7 @@ func scan(row scanner) (*workspace, error) {
 	if err := row.Scan(&w.ID, &w.Name, &w.Hub, &w.Repo, &w.HubURL, &w.CredentialUser, &w.DefaultBranch,
 		&w.HealthCommand, &w.HealthTimeoutS, &w.Image, &w.Credential, &w.ItemsAllowed, &w.ItemsReason,
 		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules, &hosts,
-		&w.Spec.Root, &w.Spec.Version, &w.Spec.Supported, &w.Spec.Problem); err != nil {
+		&w.Spec.Root, &w.Spec.Version, &w.Spec.Supported, &w.Spec.Problem, &w.HealthySHA, &w.LandingItem); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(hosts), &w.AllowedHosts); err != nil || w.AllowedHosts == nil {

@@ -102,6 +102,33 @@ func (g *gitHub) HasBranch(ctx context.Context, branch string) (bool, error) {
 	return err == nil, err
 }
 
+// Sync reads the branch's head: GitHub follows no origin, so the branch
+// is always up to date.
+func (g *gitHub) Sync(ctx context.Context, branch string) (SyncResult, error) {
+	var b struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if _, err := g.call.json(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)), nil, nil, &b); err != nil {
+		return SyncResult{}, err
+	}
+	return SyncResult{Default: SyncUpToDate, Tip: b.Commit.SHA}, nil
+}
+
+// Land merges the pull request l.Change with a merge commit, only while
+// its head is l.SHA.
+func (g *gitHub) Land(ctx context.Context, l Land) (Landed, error) {
+	var res struct {
+		SHA string `json:"sha"`
+	}
+	path := fmt.Sprintf("/pulls/%d/merge", l.Change)
+	if _, err := g.call.json(ctx, http.MethodPut, g.url(path), map[string]any{"sha": l.SHA, "merge_method": "merge"}, nil, &res); err != nil {
+		return Landed{}, err
+	}
+	return Landed{SHA: res.SHA}, nil
+}
+
 // CreateFork fails with ErrNoForks: Outpost makes no forks on GitHub, and
 // a task works on a branch of the repository.
 func (g *gitHub) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }

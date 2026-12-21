@@ -128,6 +128,17 @@ type Item struct {
 	DepsWaiting   string
 	CreatedAt     string
 	UpdatedAt     string
+	// LandingAt is when the item last moved into landing, "" before;
+	// LandedSHA the commit its landing made, "" before. RepairOf is the
+	// item a repair item repairs, 0 for any other; RevertedAt when its
+	// landing was reverted, "" for none. LandFailures and Conflicts count
+	// the failed and the conflicting land attempts in a row.
+	LandingAt    string
+	LandedSHA    string
+	RepairOf     int64
+	RevertedAt   string
+	LandFailures int
+	Conflicts    int
 	// Running is true while a session of the item runs.
 	Running bool
 }
@@ -143,6 +154,7 @@ type Querier interface {
 const itemColumns = `number, workspace_id, kind, title, text, state, hold, owner_id, package, package_number, branch,
 	fork_url, plan_approval, issue, COALESCE(source_task, 0), COALESCE(parent, 0), mode, failed_step, step_due,
 	waits_noticed, review_round, findings_count, change, base_sha, deps_checked_at_sha, deps_waiting, created_at, updated_at,
+	COALESCE(landing_at, ''), landed_sha, COALESCE(repair_of, 0), COALESCE(reverted_at, ''), land_failures, conflicts,
 	EXISTS(SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -155,6 +167,7 @@ func scanItem(row scanner) (Item, error) {
 		&it.PackageNumber, &it.Branch, &it.ForkURL, &it.PlanApproval, &issue, &it.SourceTask, &it.Parent, &it.Mode,
 		&failed, &due, &it.WaitsNoticed, &it.ReviewRound, &it.FindingsCount, &change, &it.BaseSHA, &it.DepsCheckedAt, &it.DepsWaiting,
 		&it.CreatedAt, &it.UpdatedAt,
+		&it.LandingAt, &it.LandedSHA, &it.RepairOf, &it.RevertedAt, &it.LandFailures, &it.Conflicts,
 		&it.Running); err != nil {
 		return Item{}, err
 	}

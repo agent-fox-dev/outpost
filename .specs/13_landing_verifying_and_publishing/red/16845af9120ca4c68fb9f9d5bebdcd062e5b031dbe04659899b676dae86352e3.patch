@@ -1,0 +1,2047 @@
+diff --git a/internal/asks/requests.go b/internal/asks/requests.go
+index 5848ca4..98d578e 100644
+--- a/internal/asks/requests.go
++++ b/internal/asks/requests.go
+@@ -530,10 +530,15 @@ func init() {
+ 	})
+ }
+ 
++// workspaceKinds are the kinds of decision an item raises about its
++// workspace, which outlive the item.
++var workspaceKinds = []any{"policy", "main_red", "origin"}
++
+ // CancelForItem cancels in tx every open request and decision of the item
+-// itemRef, as an abandon does. No answer handler runs.
++// itemRef, as an abandon does, but its decisions about the workspace
++// (policy, main_red and origin). No answer handler runs.
+ func CancelForItem(ctx context.Context, tx *sql.Tx, itemRef string) error {
+-	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?`,
+-		StateCancelled, itemRef, StateOpen)
++	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?
++		AND kind NOT IN (?, ?, ?)`, append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...)...)
+ 	return err
+ }
+diff --git a/internal/decisions/decisions.go b/internal/decisions/decisions.go
+index f50871e..0846e92 100644
+--- a/internal/decisions/decisions.go
++++ b/internal/decisions/decisions.go
+@@ -53,6 +53,9 @@ type New struct {
+ 	Title      string
+ 	Body       string
+ 	To         string
++	// Options narrows the kind's options to these, in this order; nil
++	// keeps the kind's.
++	Options []string
+ }
+ 
+ // Answer is a person's answer to a decision.
+@@ -101,7 +104,8 @@ func handlerOf(kind string) Handler {
+ // Create stores the open decision n in tx, notifies its addressee, and
+ // answers it. It returns the
+ // error of the first rule n breaks, and stores nothing: a known kind;
+-// exactly one of a task and an item; a task that exists; To only for an
++// options, when given, among the kind's; exactly one of a task and an
++// item; a task that exists; To only for an
+ // approval or an item's decision; an approval's and an item decision's To
+ // present and a member; a title of 1 to 200 characters. An approval of an
+ // item is held to the approval's messages.
+@@ -110,6 +114,17 @@ func Create(ctx context.Context, tx *sql.Tx, n New) (Decision, error) {
+ 	if options == nil {
+ 		return Decision{}, fmt.Errorf("unknown decision kind %s", n.Kind)
+ 	}
++	if n.Options != nil {
++		for _, o := range n.Options {
++			if !slices.Contains(options, o) {
++				return Decision{}, fmt.Errorf("%s is not an option of a %s decision", o, n.Kind)
++			}
++		}
++		if len(n.Options) == 0 {
++			return Decision{}, errors.New("a decision needs an option")
++		}
++		options = slices.Clone(n.Options)
++	}
+ 	switch {
+ 	case n.TaskNumber == 0 && n.ItemRef == "":
+ 		return Decision{}, errors.New("a decision needs a task or an item")
+diff --git a/internal/hub/export_test.go b/internal/hub/export_test.go
+index 83f9b99..c13890b 100644
+--- a/internal/hub/export_test.go
++++ b/internal/hub/export_test.go
+@@ -9,3 +9,11 @@ func SetTimeouts(call, sync time.Duration) (restore func()) {
+ 	callTimeout, syncTimeout = call, sync
+ 	return func() { callTimeout, syncTimeout = oldCall, oldSync }
+ }
++
++// SetLandTimeouts shortens the wait for a landing on Parley and its polls
++// for a test and returns the function that restores them.
++func SetLandTimeouts(land, poll time.Duration) (restore func()) {
++	oldLand, oldPoll := landTimeout, landPoll
++	landTimeout, landPoll = land, poll
++	return func() { landTimeout, landPoll = oldLand, oldPoll }
++}
+diff --git a/internal/hub/github.go b/internal/hub/github.go
+index 98fb6c3..ddfff1f 100644
+--- a/internal/hub/github.go
++++ b/internal/hub/github.go
+@@ -102,6 +102,33 @@ func (g *gitHub) HasBranch(ctx context.Context, branch string) (bool, error) {
+ 	return err == nil, err
+ }
+ 
++// Sync reads the branch's head: GitHub follows no origin, so the branch
++// is always up to date.
++func (g *gitHub) Sync(ctx context.Context, branch string) (SyncResult, error) {
++	var b struct {
++		Commit struct {
++			SHA string `json:"sha"`
++		} `json:"commit"`
++	}
++	if _, err := g.call.json(ctx, http.MethodGet, g.url("/branches/"+url.PathEscape(branch)), nil, nil, &b); err != nil {
++		return SyncResult{}, err
++	}
++	return SyncResult{Default: SyncUpToDate, Tip: b.Commit.SHA}, nil
++}
++
++// Land merges the pull request l.Change with a merge commit, only while
++// its head is l.SHA.
++func (g *gitHub) Land(ctx context.Context, l Land) (Landed, error) {
++	var res struct {
++		SHA string `json:"sha"`
++	}
++	path := fmt.Sprintf("/pulls/%d/merge", l.Change)
++	if _, err := g.call.json(ctx, http.MethodPut, g.url(path), map[string]any{"sha": l.SHA, "merge_method": "merge"}, nil, &res); err != nil {
++		return Landed{}, err
++	}
++	return Landed{SHA: res.SHA}, nil
++}
++
+ // CreateFork fails with ErrNoForks: Outpost makes no forks on GitHub, and
+ // a task works on a branch of the repository.
+ func (g *gitHub) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
+diff --git a/internal/hub/gitrepo.go b/internal/hub/gitrepo.go
+index 963a298..6aedb6c 100644
+--- a/internal/hub/gitrepo.go
++++ b/internal/hub/gitrepo.go
+@@ -154,6 +154,24 @@ func (g *git) Policy(context.Context) (Policy, error) {
+ 	return Policy{Default: Requirement{Checks: slices.Clone(Checks), FreshChecks: true}}, nil
+ }
+ 
++// Sync reads the branch's head: a plain repository follows no origin, so
++// the branch is always up to date.
++func (g *git) Sync(ctx context.Context, branch string) (SyncResult, error) {
++	out, err := g.lsRemote(ctx, "refs/heads/"+branch)
++	if err != nil {
++		return SyncResult{}, err
++	}
++	for line := range strings.SplitSeq(out, "\n") {
++		if sha, ref, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && ref == "refs/heads/"+branch {
++			return SyncResult{Default: SyncUpToDate, Tip: sha}, nil
++		}
++	}
++	return SyncResult{}, fmt.Errorf("branch %s not found", branch)
++}
++
++// Land lands nothing: Outpost merges and pushes on a plain repository.
++func (g *git) Land(context.Context, Land) (Landed, error) { return Landed{}, ErrLandHere }
++
+ // AdoptPolicy writes nothing: the policy is Outpost's own.
+ func (g *git) AdoptPolicy(context.Context) error { return nil }
+ 
+diff --git a/internal/hub/hub.go b/internal/hub/hub.go
+index 33d9fac..e50f5a3 100644
+--- a/internal/hub/hub.go
++++ b/internal/hub/hub.go
+@@ -72,6 +72,9 @@ const (
+ var (
+ 	callTimeout = Timeout
+ 	syncTimeout = SyncTimeout
++	landTimeout = LandTimeout
++	// landPoll is how often a running landing on Parley is read.
++	landPoll = time.Second
+ )
+ 
+ // ErrUnreachable is wrapped by the error of every call to a hub that could
+@@ -214,6 +217,26 @@ func (p Policy) Missing() []string {
+ 	return names
+ }
+ 
++// MissingCheck names the first of Outpost's checks the policy no longer
++// requires: of the default first, then of each rule that does not block,
++// in order; "" when it requires the three.
++func (p Policy) MissingCheck() string {
++	reqs := []Requirement{p.Default}
++	for _, r := range p.Rules {
++		if !r.Require.Block {
++			reqs = append(reqs, r.Require)
++		}
++	}
++	for _, req := range reqs {
++		for _, c := range Checks {
++			if !slices.Contains(req.Checks, c) {
++				return c
++			}
++		}
++	}
++	return ""
++}
++
+ func lacksChecks(req Requirement) bool {
+ 	for _, c := range Checks {
+ 		if !slices.Contains(req.Checks, c) {
+@@ -324,8 +347,57 @@ type Hub interface {
+ 	// description is the summary's last MaxStatusDescription characters.
+ 	// Git has no checks and records nothing.
+ 	ReportCheck(ctx context.Context, c Check) error
++	// Sync brings the repository's branch up to date with origin where
++	// the hub keeps a copy of it, and answers the result and the
++	// branch's head after it: on Parley the sync's result of the branch,
++	// on GitHub and Git, which follow nothing, SyncUpToDate.
++	Sync(ctx context.Context, branch string) (SyncResult, error)
++	// Land merges the change's version into the default branch, as the
++	// hub's policy allows: on Parley the change's land, waiting for it
++	// under LandTimeout, on GitHub the pull request's merge of exactly
++	// l.SHA. Git has no hub to land through and answers ErrLandHere.
++	Land(ctx context.Context, l Land) (Landed, error)
++}
++
++// The results of a sync of a branch.
++const (
++	SyncCreated     = "created"
++	SyncUpToDate    = "up_to_date"
++	SyncFastForward = "fast_forward"
++	SyncAhead       = "ahead"
++	SyncDiverged    = "diverged"
++)
++
++// SyncResult is what a sync did to the default branch, one of the Sync
++// results or what else the hub answered, and the branch's head after it.
++type SyncResult struct {
++	Default string
++	Tip     string
++}
++
++// Land is a version to land: the change and its version on Parley, the
++// pull request's number and its head SHA on GitHub, the branch and its
++// commit SHA on Git.
++type Land struct {
++	Change     int
++	HubVersion int
++	SHA        string
++	Branch     string
++}
++
++// Landed is a landing: the commit the default branch points at after it.
++type Landed struct {
++	SHA string
+ }
+ 
++// LandTimeout is how long a landing on Parley is waited for, its polls
++// included.
++const LandTimeout = 75 * time.Second
++
++// ErrLandHere is Land's error on a hub that lands nothing: Outpost merges
++// and pushes the version itself.
++var ErrLandHere = errors.New("the hub does not land; merge and push here")
++
+ // The states of a check Outpost reports.
+ const (
+ 	CheckPending = "pending"
+diff --git a/internal/hub/parley.go b/internal/hub/parley.go
+index 4dd7a36..f0b132c 100644
+--- a/internal/hub/parley.go
++++ b/internal/hub/parley.go
+@@ -12,6 +12,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"time"
+ )
+ 
+ // parley is a workspace on a Parley hub, called through Parley's REST API
+@@ -74,18 +75,11 @@ var syncFollows = []string{"created", "up_to_date", "fast_forward", "ahead"}
+ // FollowsOrigin syncs the workspace from origin and reads the branch's
+ // result.
+ func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
+-	ctx, cancel := withDeadline(ctx, syncTimeout)
+-	defer cancel()
+-	var res struct {
+-		Branches []struct {
+-			Name   string `json:"name"`
+-			Result string `json:"result"`
+-		} `json:"branches"`
+-	}
+-	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
++	branches, err := p.sync(ctx)
++	if err != nil {
+ 		return err
+ 	}
+-	for _, b := range res.Branches {
++	for _, b := range branches {
+ 		if b.Name != branch {
+ 			continue
+ 		}
+@@ -102,6 +96,80 @@ func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
+ 	return fmt.Errorf("branch %s not found", branch)
+ }
+ 
++// syncBranch is one branch of Parley's sync answer.
++type syncBranch struct {
++	Name     string `json:"name"`
++	Result   string `json:"result"`
++	LocalSHA string `json:"local_sha"`
++}
++
++// sync syncs the workspace from origin, under the sync deadline, and
++// answers its branches.
++func (p *parley) sync(ctx context.Context) ([]syncBranch, error) {
++	ctx, cancel := withDeadline(ctx, syncTimeout)
++	defer cancel()
++	var res struct {
++		Branches []syncBranch `json:"branches"`
++	}
++	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
++		return nil, err
++	}
++	return res.Branches, nil
++}
++
++// Sync syncs the workspace from origin and answers the branch's result
++// and its local head.
++func (p *parley) Sync(ctx context.Context, branch string) (SyncResult, error) {
++	branches, err := p.sync(ctx)
++	if err != nil {
++		return SyncResult{}, err
++	}
++	for _, b := range branches {
++		if b.Name == branch {
++			return SyncResult{Default: b.Result, Tip: b.LocalSHA}, nil
++		}
++	}
++	return SyncResult{}, fmt.Errorf("branch %s not found", branch)
++}
++
++// landState is Parley's answer to a land and to a read of it.
++type landState struct {
++	ID        string `json:"id"`
++	State     string `json:"state"`
++	LandedSHA string `json:"landed_sha"`
++	Reason    string `json:"reason"`
++}
++
++// Land lands the change's version, which Parley refuses when it is no
++// longer the change's current one, waiting up to 60 s in the request and
++// reading the landing until it ends, all under the land deadline.
++func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
++	ctx, cancel := withDeadline(ctx, landTimeout)
++	defer cancel()
++	var st landState
++	path := fmt.Sprintf("/changes/%d/land?wait=60", l.Change)
++	if _, err := p.call.json(ctx, http.MethodPost, p.url(path), map[string]any{"expected_version": l.HubVersion}, nil, &st); err != nil {
++		return Landed{}, err
++	}
++	for st.State == "running" {
++		select {
++		case <-ctx.Done():
++			return Landed{}, &UnreachableError{Name: p.Name(), Reason: noAnswer(ctx)}
++		case <-time.After(landPoll):
++		}
++		rctx, rcancel := withDeadline(ctx, callTimeout)
++		_, err := p.call.json(rctx, http.MethodGet, p.url("/lands/"+url.PathEscape(st.ID)), nil, nil, &st)
++		rcancel()
++		if err != nil {
++			return Landed{}, err
++		}
++	}
++	if st.State != "landed" {
++		return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
++	}
++	return Landed{SHA: st.LandedSHA}, nil
++}
++
+ // CloneURL is <hub_url>/git/<org_slug>/<slug>.git, known once Reachable
+ // succeeded.
+ func (p *parley) CloneURL() string {
+diff --git a/internal/items/export_test.go b/internal/items/export_test.go
+new file mode 100644
+index 0000000..34efd9c
+--- /dev/null
++++ b/internal/items/export_test.go
+@@ -0,0 +1,4 @@
++package items
++
++// LandOnce runs the loop's landing pass and waits for it.
++func (h *Handlers) LandOnce() { h.landPass(h.context(), true) }
+diff --git a/internal/items/items.go b/internal/items/items.go
+index dbe8964..2962e3a 100644
+--- a/internal/items/items.go
++++ b/internal/items/items.go
+@@ -128,6 +128,17 @@ type Item struct {
+ 	DepsWaiting   string
+ 	CreatedAt     string
+ 	UpdatedAt     string
++	// LandingAt is when the item last moved into landing, "" before;
++	// LandedSHA the commit its landing made, "" before. RepairOf is the
++	// item a repair item repairs, 0 for any other; RevertedAt when its
++	// landing was reverted, "" for none. LandFailures and Conflicts count
++	// the failed and the conflicting land attempts in a row.
++	LandingAt    string
++	LandedSHA    string
++	RepairOf     int64
++	RevertedAt   string
++	LandFailures int
++	Conflicts    int
+ 	// Running is true while a session of the item runs.
+ 	Running bool
+ }
+@@ -143,6 +154,7 @@ type Querier interface {
+ const itemColumns = `number, workspace_id, kind, title, text, state, hold, owner_id, package, package_number, branch,
+ 	fork_url, plan_approval, issue, COALESCE(source_task, 0), COALESCE(parent, 0), mode, failed_step, step_due,
+ 	waits_noticed, review_round, findings_count, change, base_sha, deps_checked_at_sha, deps_waiting, created_at, updated_at,
++	COALESCE(landing_at, ''), landed_sha, COALESCE(repair_of, 0), COALESCE(reverted_at, ''), land_failures, conflicts,
+ 	EXISTS(SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`
+ 
+ type scanner interface{ Scan(dest ...any) error }
+@@ -155,6 +167,7 @@ func scanItem(row scanner) (Item, error) {
+ 		&it.PackageNumber, &it.Branch, &it.ForkURL, &it.PlanApproval, &issue, &it.SourceTask, &it.Parent, &it.Mode,
+ 		&failed, &due, &it.WaitsNoticed, &it.ReviewRound, &it.FindingsCount, &change, &it.BaseSHA, &it.DepsCheckedAt, &it.DepsWaiting,
+ 		&it.CreatedAt, &it.UpdatedAt,
++		&it.LandingAt, &it.LandedSHA, &it.RepairOf, &it.RevertedAt, &it.LandFailures, &it.Conflicts,
+ 		&it.Running); err != nil {
+ 		return Item{}, err
+ 	}
+diff --git a/internal/items/land.go b/internal/items/land.go
+new file mode 100644
+index 0000000..2895788
+--- /dev/null
++++ b/internal/items/land.go
+@@ -0,0 +1,14 @@
++package items
++
++import (
++	"context"
++
++	"github.com/agent-fox-dev/outpost/internal/hub"
++)
++
++// WhyNotLand is not written yet.
++func WhyNotLand(ctx context.Context, q Querier, n int64, sync hub.SyncResult, policy hub.Policy) (string, bool) {
++	return "", false
++}
++
++func (h *Handlers) landPass(ctx context.Context, wait bool) {}
+diff --git a/internal/items/land_test.go b/internal/items/land_test.go
+new file mode 100644
+index 0000000..1bed7fa
+--- /dev/null
++++ b/internal/items/land_test.go
+@@ -0,0 +1,417 @@
++package items_test
++
++import (
++	"context"
++	"database/sql"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/clock"
++	"github.com/agent-fox-dev/outpost/internal/decisions"
++	"github.com/agent-fox-dev/outpost/internal/events"
++	"github.com/agent-fox-dev/outpost/internal/hub"
++	"github.com/agent-fox-dev/outpost/internal/items"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++)
++
++// noTick runs no loop: the test runs the landing pass itself.
++var noTick = servertest.WithOptions(func(o *server.Options) { o.ItemTick = -1 })
++
++// threeChecks are Outpost's checks, which the policies require.
++var threeChecks = []string{"outpost-gate", "outpost-review", "outpost-release"}
++
++// sha7 is a commit's short form, as the reasons name it.
++func sha7(sha string) string { return sha[:7] }
++
++func TestLand_Conditions(t *testing.T) {
++	t.Run("the rule", func(t *testing.T) {
++		fewChecks(t, 30)
++		f := newLandFixture(t, noTick)
++		ctx := context.Background()
++		change := 1000
++		rapid.Check(t, func(rt *rapid.T) {
++			repair := rapid.Bool().Draw(rt, "repair")
++			hold := rapid.SampledFrom([]string{"", "paused"}).Draw(rt, "hold")
++			paused := rapid.Bool().Draw(rt, "workspace paused")
++			state := rapid.SampledFrom([]string{"green", "red", "held"}).Draw(rt, "workspace state")
++			policyOK := rapid.Bool().Draw(rt, "policy requires the checks")
++			holder := rapid.SampledFrom([]string{"none", "repaired", "other"}).Draw(rt, "landing held by")
++			syncKind := rapid.SampledFrom([]string{"up_to_date", "ahead", "ff_healthy", "ff_pass", "ff_fail", "diverged"}).Draw(rt, "sync")
++
++			// Nothing of an earlier draw is left waiting.
++			f.exec(t, `UPDATE outpost_items SET state = 'abandoned' WHERE state <> 'abandoned'`)
++			f.exec(t, `UPDATE outpost_asks SET state = 'cancelled' WHERE state = 'open'`)
++			f.pHealth.clear(t)
++
++			head := f.pRepo.Head("main")
++			tip, healthy := head, head
++			if strings.HasPrefix(syncKind, "ff_") {
++				change++
++				tip = f.pRepo.Commit(t, "main", map[string]string{fmt.Sprintf("origin-%d.txt", change): "origin\n"}, "a commit of origin")
++				if syncKind == "ff_healthy" {
++					healthy = tip
++				}
++			}
++			result := map[string]string{"up_to_date": "up_to_date", "ahead": "ahead", "diverged": "diverged"}[syncKind]
++			if result == "" {
++				result = "fast_forward"
++			}
++			f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: result, LocalSHA: tip, OriginSHA: tip})
++			checks := threeChecks
++			if !policyOK {
++				checks = threeChecks[:2]
++			}
++			f.p.SetPolicy("p", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{Checks: checks, FreshChecks: true}})
++
++			var repaired, other int64
++			if repair {
++				change++
++				repaired = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: change, p: f.p})
++				f.exec(t, `UPDATE outpost_items SET state = 'verifying' WHERE number = ?`, repaired)
++			}
++			var landingItem any
++			switch {
++			case holder == "repaired" && repair:
++				landingItem = repaired
++			case holder != "none":
++				change++
++				other = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: change, p: f.p})
++				f.exec(t, `UPDATE outpost_items SET state = 'verifying' WHERE number = ?`, other)
++				landingItem = other
++			}
++			change++
++			n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: change, p: f.p, repairOf: repaired})
++			f.exec(t, `UPDATE outpost_items SET hold = ? WHERE number = ?`, hold, n)
++			f.exec(t, `UPDATE outpost_workspaces SET paused = ?, state = ?, landing_item = ?, healthy_sha = ? WHERE id = ?`,
++				paused, state, landingItem, healthy, f.pID)
++			if syncKind == "ff_fail" {
++				f.pHealth.push(t, 1, "broken\n")
++			}
++
++			// The reference rule, in its order.
++			want := ""
++			switch {
++			case hold != "":
++				want = "item is paused"
++			case paused:
++				want = "workspace p is paused"
++			case state != "green" && !repair:
++				want = "workspace p is " + state
++			case !policyOK:
++				want = "policy no longer requires outpost-release"
++			case other != 0:
++				want = fmt.Sprintf("item %d is landing", other)
++			case syncKind == "diverged":
++				want = "origin has diverged"
++			case syncKind == "ff_pass" || syncKind == "ff_fail":
++				want = "the health command has not passed on " + sha7(tip)
++			}
++			policy := hub.Policy{Default: hub.Requirement{Checks: checks, FreshChecks: true}}
++			reason, ok := items.WhyNotLand(ctx, f.DB().SqlDB, n, hub.SyncResult{Default: result, Tip: tip}, policy)
++			if reason != want || ok != (want == "") {
++				rt.Fatalf("WhyNotLand(%d) = %q, %v; want %q", n, reason, ok, want)
++			}
++
++			before := len(landRequests(f.p))
++			f.landOnce()
++			landed := len(landRequests(f.p)) > before
++			wantLanded := want == "" || syncKind == "ff_pass" && want == "the health command has not passed on "+sha7(tip)
++			if landed != wantLanded {
++				rt.Fatalf("item %d landed %v, want %v (WhyNotLand %q)", n, landed, wantLanded, want)
++			}
++			if landed && f.item(t, n).State != items.StateVerifying {
++				rt.Fatalf("item %d landed but is %s", n, f.item(t, n).State)
++			}
++			if want == "the health command has not passed on "+sha7(tip) {
++				w := f.workspaceRow(t, f.pID)
++				if syncKind == "ff_pass" && w.HealthySHA != tip {
++					rt.Fatalf("the health command passed on %s, but the healthy head is %s", sha7(tip), w.HealthySHA)
++				}
++				if syncKind == "ff_fail" && (w.State != "red" || w.HealthySHA == tip) {
++					rt.Fatalf("the health command failed on %s, but the workspace is %s with the healthy head %s", sha7(tip), w.State, w.HealthySHA)
++				}
++			}
++		})
++	})
++
++	t.Run("landing order", func(t *testing.T) {
++		t.Parallel()
++		f := newLandFixture(t, noTick)
++		earlier := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 2, p: f.p})
++		later := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 3, p: f.p})
++		f.exec(t, `UPDATE outpost_items SET state = 'reviewing', landing_at = NULL WHERE number IN (?, ?)`, earlier, later)
++		// The higher number moves into landing first, so it lands first.
++		f.move(t, later, items.EventPassed)
++		f.clock.Advance(time.Second)
++		f.move(t, earlier, items.EventPassed)
++		if a, b := f.item(t, later).LandingAt, f.item(t, earlier).LandingAt; a == "" || b <= a {
++			t.Fatalf("landing_at %q then %q, want the moves' times in order", a, b)
++		}
++		// A repair item lands first, whenever it moved into landing.
++		repair := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 4, p: f.p, repairOf: earlier,
++			landingAt: "2099-01-01T00:00:00.000Z"})
++
++		for range 3 {
++			f.landOnce()
++			// The landed item holds the landing until it is done.
++			if w := f.workspaceRow(t, f.pID); w.LandingItem != 0 {
++				f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, w.LandingItem)
++				f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE id = ?`, f.pID)
++			}
++		}
++		if got := landRequests(f.p); !slices.Equal(got, []int{4, 3, 2}) {
++			t.Fatalf("land requests for changes %v, want 4 (repair item %d), 3 (item %d), 2 (item %d)", got, repair, later, earlier)
++		}
++	})
++
++	t.Run("weak policy on github", func(t *testing.T) {
++		t.Parallel()
++		f := newLandFixture(t, noTick)
++		g, repo, gID, _ := f.githubG(t, threeChecks[:2], true)
++		n := f.landingItem(t, landing{workspace: gID, repo: repo, change: 7})
++		g.AddPull("acme/g", fakegithub.Pull{Number: 7, Head: items.Branch(n), Base: "main"})
++		f.landOnce()
++		merges := g.RequestsTo(fakegithub.RouteMergePull)
++		if len(merges) != 1 {
++			t.Fatalf("%d merges of pull request 7, want 1", len(merges))
++		}
++		var body map[string]any
++		_ = json.Unmarshal(merges[0].Body, &body)
++		if body["sha"] != repo.Head(items.Branch(n)) || body["merge_method"] != "merge" {
++			t.Fatalf("merge body %s, want the version's sha and merge_method merge", merges[0].Body)
++		}
++		if it := f.item(t, n); it.State != items.StateVerifying || it.LandedSHA != repo.Head("main") {
++			t.Fatalf("item %d is %s landed at %q, want verifying at main's head %s", n, it.State, it.LandedSHA, repo.Head("main"))
++		}
++	})
++
++	t.Run("an earlier item that does not wait", func(t *testing.T) {
++		t.Parallel()
++		f := newLandFixture(t, noTick)
++		paused := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 2, p: f.p, landingAt: "2026-11-01T00:00:00.000Z"})
++		f.exec(t, `UPDATE outpost_items SET hold = 'paused' WHERE number = ?`, paused)
++		approving := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 3, p: f.p, landingAt: "2026-11-02T00:00:00.000Z"})
++		f.openApproval(t, approving, f.c.ID)
++		later := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 4, p: f.p, landingAt: "2026-11-03T00:00:00.000Z"})
++		if reason, _ := items.WhyNotLand(context.Background(), f.DB().SqlDB, approving, hub.SyncResult{Default: "up_to_date",
++			Tip: f.pRepo.Head("main")}, hub.Policy{Default: hub.Requirement{Checks: threeChecks}}); reason != "waiting for approval by c" {
++			t.Fatalf("WhyNotLand(%d) = %q, want waiting for approval by c", approving, reason)
++		}
++		f.landOnce()
++		if got := landRequests(f.p); !slices.Equal(got, []int{4}) {
++			t.Fatalf("land requests for changes %v, want 4 (item %d) alone", got, later)
++		}
++	})
++
++	t.Run("a health run that cannot run", func(t *testing.T) {
++		t.Parallel()
++		f := newLandFixture(t, noTick)
++		healthy := f.workspaceRow(t, f.pID).HealthySHA
++		tip := f.pRepo.Commit(t, "main", map[string]string{"origin.txt": "origin\n"}, "a commit of origin")
++		f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: tip, OriginSHA: tip})
++		n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 2, p: f.p})
++		f.local.SetUnreachable(true)
++		f.landOnce()
++		f.local.SetUnreachable(false)
++		if w := f.workspaceRow(t, f.pID); w.HealthySHA != healthy || w.State != "green" || len(landRequests(f.p)) != 0 {
++			t.Fatalf("after a health run the engine refused: %+v and %d land requests, want nothing recorded", w, len(landRequests(f.p)))
++		}
++		f.landOnce()
++		if w := f.workspaceRow(t, f.pID); w.HealthySHA != tip || len(landRequests(f.p)) != 1 {
++			t.Fatalf("at the next tick: healthy head %s and %d land requests, want %s and item %d landing", w.HealthySHA,
++				len(landRequests(f.p)), tip, n)
++		}
++	})
++}
++
++// move moves item n by the event, on the server's clock.
++func (f *fixture) move(t *testing.T, n int64, event string) {
++	t.Helper()
++	ctx := clock.With(context.Background(), f.clock.Now)
++	if err := events.WithTx(ctx, f.DB().SqlDB, func(tx *sql.Tx) error { return items.Move(ctx, tx, n, event) }); err != nil {
++		t.Fatalf("moving item %d by %s: %v", n, event, err)
++	}
++}
++
++// openApproval raises an approval of item n to the member.
++func (f *fixture) openApproval(t *testing.T, n int64, to string) {
++	t.Helper()
++	ctx := clock.With(context.Background(), f.clock.Now)
++	if err := events.WithTx(ctx, f.DB().SqlDB, func(tx *sql.Tx) error {
++		_, err := decisions.Create(ctx, tx, decisions.New{Kind: "approval", ItemRef: items.Ref(n), Title: "Approve item",
++			Body: "It touches a protected path.", To: to})
++		return err
++	}); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestLand_FastForwardedTip(t *testing.T) {
++	t.Parallel()
++	f := newLandFixture(t)
++
++	// A fast-forward to a tip the health command has not passed on: it
++	// runs once there, and the landing follows.
++	t2 := f.pRepo.Commit(t, "main", map[string]string{"t2.txt": "t2\n"}, "t2")
++	f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: t2, OriginSHA: t2})
++	first := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 2, p: f.p})
++	eventually(t, 30*time.Second, "the first item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2}) })
++	if w := f.workspaceRow(t, f.pID); w.HealthySHA != t2 {
++		t.Fatalf("the healthy head is %s, want t2 %s", w.HealthySHA, t2)
++	}
++	if runs := occurrences(f.pHealth.runs(), t2); runs != 1 {
++		t.Fatalf("the health command ran %d times on t2, want once", runs)
++	}
++
++	// A second landing on the same tip runs no health command.
++	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, first)
++	f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE id = ?`, f.pID)
++	second := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 3, p: f.p})
++	eventually(t, 30*time.Second, "the second item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2, 3}) })
++	if runs := occurrences(f.pHealth.runs(), t2); runs != 1 {
++		t.Fatalf("the health command ran %d times on t2, want once", runs)
++	}
++
++	// A failing tip turns the workspace red and lands nothing.
++	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, second)
++	f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE id = ?`, f.pID)
++	t3 := f.pRepo.Commit(t, "main", map[string]string{"t3.txt": "t3\n"}, "t3")
++	f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: t3, OriginSHA: t3})
++	f.pHealth.push(t, 1, "3 tests failed\n")
++	third := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 4, p: f.p})
++	eventually(t, 30*time.Second, "the workspace is red", func() bool { return f.workspaceRow(t, f.pID).State == "red" })
++	if w := f.workspaceRow(t, f.pID); w.Reason != "health failed on "+sha7(t3)+": exit code 1\n3 tests failed" {
++		t.Fatalf("the workspace is red for %q", w.Reason)
++	}
++	open := f.openAdminDecisions(t, third, "main_red")
++	if len(open) != 2 || open[f.admin.ID] == nil || open[f.y.ID] == nil {
++		t.Fatalf("open main_red decisions %v, want one to each of X and Y", open)
++	}
++	var title, body string
++	if err := f.DB().SqlDB.QueryRow(`SELECT text, body FROM outpost_asks WHERE kind = 'main_red' AND to_id = ?`, f.y.ID).Scan(&title, &body); err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(title+body, t3) && !strings.Contains(title+body, sha7(t3)) {
++		t.Fatalf("the main_red decision %q %q does not name t3", title, body)
++	}
++	time.Sleep(200 * time.Millisecond)
++	if got := landRequests(f.p); !slices.Equal(got, []int{2, 3}) {
++		t.Fatalf("land requests %v on a red workspace", got)
++	}
++
++	// Resume runs the health command on the tip again: green when it
++	// passes, and the item lands.
++	if r := f.answerAs(t, f.admin, third, "main_red", "resume"); r.Status != http.StatusOK {
++		t.Fatalf("resuming: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 30*time.Second, "the workspace is green", func() bool { return f.workspaceRow(t, f.pID).State == "green" })
++	if w := f.workspaceRow(t, f.pID); w.HealthySHA != t3 {
++		t.Fatalf("the healthy head is %s after the resume, want t3", w.HealthySHA)
++	}
++	if open := f.openAdminDecisions(t, third, "main_red"); len(open) != 0 {
++		t.Fatalf("main_red decisions still open after X's answer: %v", open)
++	}
++	eventually(t, 30*time.Second, "the third item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2, 3, 4}) })
++}
++
++// occurrences counts s in list.
++func occurrences(list []string, s string) int {
++	n := 0
++	for _, e := range list {
++		if e == s {
++			n++
++		}
++	}
++	return n
++}
++
++func TestLand_PolicyChanged(t *testing.T) {
++	t.Parallel()
++	t.Run("parley", func(t *testing.T) {
++		t.Parallel()
++		testPolicyChangedOnParley(t)
++	})
++	t.Run("github", func(t *testing.T) {
++		t.Parallel()
++		testPolicyChangedOnGitHub(t)
++	})
++}
++
++func testPolicyChangedOnParley(t *testing.T) {
++	f := newLandFixture(t)
++	f.p.SetPolicy("p", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{Checks: threeChecks[:2], FreshChecks: true}})
++	n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 2, p: f.p})
++
++	eventually(t, 30*time.Second, "the workspace is held", func() bool { return f.workspaceRow(t, f.pID).State == "held" })
++	open := f.openAdminDecisions(t, n, "policy")
++	if len(open) != 2 || !slices.Equal(open[f.admin.ID], []string{"adopt", "recheck"}) || !slices.Equal(open[f.y.ID], []string{"adopt", "recheck"}) {
++		t.Fatalf("open policy decisions %v, want one to each of X and Y offering adopt and recheck", open)
++	}
++	if got := landRequests(f.p); len(got) != 0 {
++		t.Fatalf("land requests %v with the policy lacking outpost-release", got)
++	}
++
++	// A recheck with the policy unchanged: still held, and asked again.
++	if r := f.answerAs(t, f.admin, n, "policy", "recheck"); r.Status != http.StatusOK {
++		t.Fatalf("answering recheck: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 30*time.Second, "a new policy decision", func() bool {
++		return f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE kind = 'policy' AND item_ref = ?`, items.Ref(n)) == 4
++	})
++	if f.workspaceRow(t, f.pID).State != "held" {
++		t.Fatalf("the workspace is %s after a recheck of an unchanged policy, want held", f.workspaceRow(t, f.pID).State)
++	}
++	if c := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE kind = 'policy' AND item_ref = ? AND state = 'cancelled'
++		AND to_id = ?`, items.Ref(n), f.y.ID); c != 1 {
++		t.Fatalf("Y's first policy decision: %d cancelled, want 1", c)
++	}
++	if open := f.openAdminDecisions(t, n, "policy"); len(open) != 2 {
++		t.Fatalf("open policy decisions %v after the recheck, want one to each Admin", open)
++	}
++
++	// Adopt writes the checks into the policy: green, and the item lands.
++	if r := f.answerAs(t, f.y, n, "policy", "adopt"); r.Status != http.StatusOK {
++		t.Fatalf("answering adopt: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 30*time.Second, "the item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2}) })
++	if got := f.p.Policy("p").Default.Checks; !slices.Equal(got, threeChecks) {
++		t.Fatalf("the policy requires %v after adopt, want the three checks", got)
++	}
++	if w := f.workspaceRow(t, f.pID); w.State != "green" {
++		t.Fatalf("the workspace is %s after adopt, want green", w.State)
++	}
++	if c := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE kind = 'policy' AND item_ref = ? AND state = 'cancelled'
++		AND to_id = ?`, items.Ref(n), f.admin.ID); c != 1 {
++		t.Fatalf("X's second policy decision: %d cancelled after Y's answer, want 1", c)
++	}
++}
++
++func testPolicyChangedOnGitHub(t *testing.T) {
++	f := newLandFixture(t)
++	_, repo, gID, _ := f.githubG(t, threeChecks[:2], false)
++	n := f.landingItem(t, landing{workspace: gID, repo: repo, change: 7})
++	eventually(t, 30*time.Second, "the workspace is held", func() bool { return f.workspaceRow(t, gID).State == "held" })
++	open := f.openAdminDecisions(t, n, "policy")
++	if len(open) != 2 || !slices.Equal(open[f.admin.ID], []string{"recheck"}) || !slices.Equal(open[f.y.ID], []string{"recheck"}) {
++		t.Fatalf("open policy decisions %v on github, want one to each of X and Y offering recheck alone", open)
++	}
++	if r := f.answerAs(t, f.y, n, "policy", "recheck"); r.Status != http.StatusOK {
++		t.Fatalf("answering recheck: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 30*time.Second, "a new policy decision", func() bool {
++		return f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE kind = 'policy' AND item_ref = ?`, items.Ref(n)) == 4
++	})
++	if w := f.workspaceRow(t, gID); w.State != "held" {
++		t.Fatalf("the workspace is %s after a recheck of the protection lacking a check, want held", w.State)
++	}
++}
+diff --git a/internal/items/landtest_test.go b/internal/items/landtest_test.go
+new file mode 100644
+index 0000000..75deb9d
+--- /dev/null
++++ b/internal/items/landtest_test.go
+@@ -0,0 +1,303 @@
++package items_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// health is a health command a test scripts: each run logs the commit it
++// ran on and takes the next verdict pushed, passing when there is none.
++type health struct {
++	dir string
++	mu  sync.Mutex
++	seq int
++}
++
++// fakeHealth writes a health command at an absolute path under the
++// test's own directory, which the in-process engine runs on the host in
++// the clone, and answers it with what scripts it.
++func fakeHealth(t *testing.T) (string, *health) {
++	t.Helper()
++	h := &health{dir: t.TempDir()}
++	if err := os.MkdirAll(filepath.Join(h.dir, "queue"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	script := fmt.Sprintf(`#!/bin/sh
++d=%q
++git rev-parse HEAD >> "$d/log"
++for f in $(ls "$d/queue" | sort); do
++	if mv "$d/queue/$f" "$d/run.$$" 2>/dev/null; then
++		code=$(head -n 1 "$d/run.$$")
++		tail -n +2 "$d/run.$$"
++		rm -f "$d/run.$$"
++		exit "$code"
++	fi
++done
++exit 0
++`, h.dir)
++	path := filepath.Join(h.dir, "health.sh")
++	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	return path, h
++}
++
++// push makes the next run exit with the code, printing the output.
++func (h *health) push(t *testing.T, code int, output string) {
++	t.Helper()
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	h.seq++
++	name := filepath.Join(h.dir, "queue", fmt.Sprintf("%06d", h.seq))
++	if err := os.WriteFile(name, []byte(strconv.Itoa(code)+"\n"+output), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// clear drops the verdicts pushed and not yet taken.
++func (h *health) clear(t *testing.T) {
++	t.Helper()
++	entries, _ := os.ReadDir(filepath.Join(h.dir, "queue"))
++	for _, e := range entries {
++		_ = os.Remove(filepath.Join(h.dir, "queue", e.Name()))
++	}
++}
++
++// runs are the commits the command ran on, in order.
++func (h *health) runs() []string {
++	data, _ := os.ReadFile(filepath.Join(h.dir, "log"))
++	return strings.Fields(string(data))
++}
++
++// landFixture is the plan fixture with the second Admin Y, the member C,
++// and the Parley workspace p, each workspace's health command scripted.
++type landFixture struct {
++	*fixture
++	y, c member
++	// p is the Parley hub of the workspace p, whose repository is pRepo.
++	p       *fakeparley.Hub
++	pRepo   *gitrepo.Repo
++	pID     string
++	pHealth *health
++}
++
++func newLandFixture(t *testing.T, opts ...servertest.Option) *landFixture {
++	t.Helper()
++	f := &landFixture{fixture: newPlanFixture(t, opts...)}
++	f.y.ID, f.y.Key = f.MakeAdmin(t, "y")
++	f.y.Login = "y"
++	f.c.ID, f.c.Key = f.MakeMember(t, "c")
++	f.c.Login = "c"
++	f.p, f.pRepo, f.pID, f.pHealth = f.parleyP(t)
++	return f
++}
++
++// parleyP registers the Parley workspace p, its policy requiring the
++// three checks, with a scripted health command.
++func (f *fixture) parleyP(t *testing.T) (*fakeparley.Hub, *gitrepo.Repo, string, *health) {
++	t.Helper()
++	p := fakeparley.New(t)
++	repo := p.AddWorkspace(t, "p")
++	p.SetPolicy("p", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{
++		Checks: []string{"outpost-gate", "outpost-review", "outpost-release"}, FreshChecks: true,
++	}})
++	cmd, h := fakeHealth(t)
++	id := f.registerWith(t, map[string]any{
++		"name": "p", "hub": "parley", "repo": "p", "hub_url": p.URL(), "credential": p.Token(),
++		"default_branch": "main", "health_command": cmd, "image": "registry.test/outpost/p:1",
++	})
++	return p, repo, id, h
++}
++
++// githubG registers the GitHub workspace g whose protection requires the
++// checks given, accepting a weak policy when weak, with a scripted health
++// command.
++func (f *fixture) githubG(t *testing.T, checks []string, weak bool) (*fakegithub.Hub, *gitrepo.Repo, string, *health) {
++	t.Helper()
++	g := fakegithub.New(t)
++	repo := g.AddRepo(t, "acme/g")
++	g.SetProtection("acme/g", "main", &fakegithub.Protection{Contexts: checks})
++	cmd, h := fakeHealth(t)
++	body := map[string]any{
++		"name": "g", "hub": "github", "repo": "acme/g", "hub_url": g.URL(), "credential": g.Token(),
++		"default_branch": "main", "health_command": cmd, "image": "registry.test/outpost/g:1",
++	}
++	if weak {
++		body["accept_weak_policy"] = true
++	}
++	return g, repo, f.registerWith(t, body), h
++}
++
++// gitQ registers the Git workspace q served by gitrepo, with a scripted
++// health command.
++func (f *fixture) gitQ(t *testing.T) (*gitrepo.Repo, string, *health) {
++	t.Helper()
++	repo := gitrepo.New(t)
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
++	cmd, h := fakeHealth(t)
++	return repo, f.registerWith(t, map[string]any{
++		"name": "q", "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": cmd, "image": "registry.test/outpost/q:1",
++	}), h
++}
++
++// registerWith registers a workspace as the Admin and answers its id.
++func (f *fixture) registerWith(t *testing.T, body map[string]any) string {
++	t.Helper()
++	r := f.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, body)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering %s: %d %s", body["name"], r.Status, r.Body)
++	}
++	var v struct {
++		ID string `json:"id"`
++	}
++	r.JSON(t, &v)
++	return v.ID
++}
++
++// landing is an item to seed at landing.
++type landing struct {
++	// workspace is the workspace's id; repo its repository, where the
++	// item's branch is committed.
++	workspace string
++	repo      *gitrepo.Repo
++	// change is the item's change, 0 for none (Git); on Parley it is
++	// added to the hub p as the change of the item's branch.
++	change int
++	p      *fakeparley.Hub
++	// repairOf makes it a repair item of that item.
++	repairOf int64
++	// landingAt orders it; "" stamps the earliest time.
++	landingAt string
++	// files are committed on the item's branch; one file of its own when
++	// nil.
++	files map[string]string
++}
++
++// landingItem seeds the next item of A at landing on the workspace: its
++// branch committed, version 1 at the branch's head with the gate and the
++// review passed (hub version 1 on Parley), its change, and landing_at;
++// and answers its number.
++func (f *fixture) landingItem(t *testing.T, l landing) int64 {
++	t.Helper()
++	var n int64
++	if err := f.DB().SqlDB.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM outpost_items`).Scan(&n); err != nil {
++		t.Fatal(err)
++	}
++	files := l.files
++	if files == nil {
++		files = map[string]string{fmt.Sprintf("item-%d.txt", n): fmt.Sprintf("item %d\n", n)}
++	}
++	head := l.repo.Commit(t, fmt.Sprintf("item-%d", n), files, fmt.Sprintf("work of item %d", n))
++	now := "2026-12-01T00:00:00.000Z"
++	at := l.landingAt
++	if at == "" {
++		at = now
++	}
++	var change, hubVersion any
++	if l.change != 0 {
++		raw, _ := json.Marshal(map[string]any{"number": l.change, "url": fmt.Sprintf("https://hub.example/changes/%d", l.change), "draft": false})
++		change = string(raw)
++	}
++	if l.p != nil {
++		hubVersion = 1
++		l.p.AddChange("p", fakeparley.Change{Number: l.change, State: "open", SourceWorkspace: "p",
++			SourceBranch: fmt.Sprintf("item-%d", n), Version: 1, HeadSHA: head})
++	}
++	var repairOf any
++	if l.repairOf != 0 {
++		repairOf = l.repairOf
++	}
++	kind := "feature"
++	if l.repairOf != 0 {
++		kind = "defect"
++	}
++	f.exec(t, `INSERT INTO outpost_item_versions (item_number, version, sha, hub_version, gate, review, created_at)
++		VALUES (?, 1, ?, ?, 'passed', 'passed', ?)`, n, head, hubVersion, now)
++	f.exec(t, `INSERT INTO outpost_items (number, workspace_id, kind, title, text, state, owner_id, package_number,
++		branch, base_sha, change, landing_at, repair_of, created_at, updated_at)
++		VALUES (?, ?, ?, ?, 'Build it', 'landing', ?, '02', ?, ?, ?, ?, ?, ?, ?)`,
++		n, l.workspace, kind, "Item "+strconv.FormatInt(n, 10), f.a.ID, fmt.Sprintf("item-%d", n),
++		l.repo.Head("main"), change, at, repairOf, now, now)
++	return n
++}
++
++// landRequests are the changes of the land requests p received, in
++// order.
++func landRequests(p *fakeparley.Hub) []int {
++	var out []int
++	for _, r := range p.RequestsTo(fakeparley.RouteLand) {
++		parts := strings.Split(r.Path, "/")
++		n, _ := strconv.Atoi(parts[len(parts)-2])
++		out = append(out, n)
++	}
++	return out
++}
++
++// workspaceRow is what the landing reads of a workspace.
++type workspaceRow struct {
++	State, Reason, HealthySHA string
++	LandingItem               int64
++}
++
++func (f *fixture) workspaceRow(t *testing.T, id string) workspaceRow {
++	t.Helper()
++	var w workspaceRow
++	if err := f.DB().SqlDB.QueryRow(`SELECT state, state_reason, healthy_sha, COALESCE(landing_item, 0)
++		FROM outpost_workspaces WHERE id = ?`, id).Scan(&w.State, &w.Reason, &w.HealthySHA, &w.LandingItem); err != nil {
++		t.Fatal(err)
++	}
++	return w
++}
++
++// openAdminDecisions are the open decisions of the kind about item n, by
++// addressee, with their options.
++func (f *fixture) openAdminDecisions(t *testing.T, n int64, kind string) map[string][]string {
++	t.Helper()
++	rows, err := f.DB().SqlDB.Query(`SELECT to_id, options FROM outpost_asks WHERE type = 'decision' AND kind = ?
++		AND item_ref = ? AND state = 'open'`, kind, strconv.FormatInt(n, 10))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	out := map[string][]string{}
++	for rows.Next() {
++		var to, options string
++		if err := rows.Scan(&to, &options); err != nil {
++			t.Fatal(err)
++		}
++		var opts []string
++		_ = json.Unmarshal([]byte(options), &opts)
++		out[to] = opts
++	}
++	return out
++}
++
++// answerAs answers the open decision of the kind about item n addressed
++// to the member, with the option.
++func (f *fixture) answerAs(t *testing.T, m member, n int64, kind, option string) *servertest.Response {
++	t.Helper()
++	var id string
++	if err := f.DB().SqlDB.QueryRow(`SELECT id FROM outpost_asks WHERE type = 'decision' AND kind = ? AND item_ref = ?
++		AND state = 'open' AND to_id = ?`, kind, strconv.FormatInt(n, 10), m.ID).Scan(&id); err != nil {
++		t.Fatalf("no open %s decision of item %d to %s: %v", kind, n, m.Login, err)
++	}
++	return f.Do(t, http.MethodPost, "/api/v1/decisions/"+id+"/answer", m.Key, map[string]any{"option": option})
++}
++
++// landOnce runs the loop's landing pass once and waits for it.
++func (f *fixture) landOnce() {
++	f.Items().LandOnce()
++}
+diff --git a/internal/items/loop.go b/internal/items/loop.go
+index aee3c0d..ce62dd1 100644
+--- a/internal/items/loop.go
++++ b/internal/items/loop.go
+@@ -107,10 +107,12 @@ type Handlers struct {
+ 	// probeFailed are the items whose dependency probe failed, with the
+ 	// head it read and when.
+ 	probeFailed map[int64]probeFailure
+-	closed      bool
+-	wg          sync.WaitGroup
+-	wake        chan struct{}
+-	stop        chan struct{}
++	// landing are the workspaces whose landing pass runs.
++	landing map[string]bool
++	closed  bool
++	wg      sync.WaitGroup
++	wake    chan struct{}
++	stop    chan struct{}
+ }
+ 
+ // running is a session that runs: cancel ends it, and its agent's turn
+@@ -217,6 +219,7 @@ func (h *Handlers) Stop(ctx context.Context) error {
+ // a goroutine of its own.
+ func (h *Handlers) RunOnce(ctx context.Context) {
+ 	h.startReady(ctx)
++	h.landPass(ctx, false)
+ 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT number FROM outpost_items
+ 		WHERE step_due <> '' AND hold = '' AND state NOT IN ('done', 'abandoned') ORDER BY number`)
+ 	if err != nil {
+diff --git a/internal/items/state_test.go b/internal/items/state_test.go
+index 0947313..7eb8668 100644
+--- a/internal/items/state_test.go
++++ b/internal/items/state_test.go
+@@ -9,7 +9,7 @@ import (
+ )
+ 
+ var itemEvents = []string{"plan", "planned", "approved", "revised", "refused", "abandon", "pause", "resume", "take_over", "give_back",
+-	"implement", "counted", "rework", "rereview", "passed", "accepted"}
++	"implement", "counted", "rework", "rereview", "passed", "accepted", "landed", "healthy", "published", "reverted"}
+ 
+ // transition is the move the table allows from state and hold by the
+ // event, and whether it allows one.
+@@ -39,11 +39,19 @@ func transition(state, hold, event string) (string, string, bool) {
+ 	case "counted":
+ 		return "reviewing", hold, state == "ready" || state == "implementing" || state == "reviewing"
+ 	case "rework":
+-		return "implementing", hold, state == "reviewing"
++		return "implementing", hold, state == "reviewing" || state == "landing" || state == "planning"
+ 	case "rereview":
+ 		return "reviewing", hold, state == "implementing"
+ 	case "passed", "accepted":
+ 		return "landing", hold, state == "reviewing"
++	case "landed":
++		return "verifying", hold, state == "landing"
++	case "healthy":
++		return "publishing", hold, state == "verifying"
++	case "reverted":
++		return "planning", hold, state == "verifying"
++	case "published":
++		return "done", "", state == "publishing"
+ 	}
+ 	return "", "", false
+ }
+@@ -81,7 +89,8 @@ func TestNext_Transitions(t *testing.T) {
+ 	})
+ 	// Every state, done included, held or not, by every event.
+ 	rapid.Check(t, func(t *rapid.T) {
+-		state := rapid.SampledFrom([]string{"new", "planning", "ready", "implementing", "reviewing", "landing", "done", "abandoned"}).Draw(t, "state")
++		state := rapid.SampledFrom([]string{"new", "planning", "ready", "implementing", "reviewing", "landing",
++			"verifying", "publishing", "done", "abandoned"}).Draw(t, "state")
+ 		hold := ""
+ 		if state != "done" && state != "abandoned" {
+ 			hold = rapid.SampledFrom([]string{"", "paused", "taken_over"}).Draw(t, "hold")
+diff --git a/internal/store/schema.go b/internal/store/schema.go
+index 0092d9c..631fc6c 100644
+--- a/internal/store/schema.go
++++ b/internal/store/schema.go
+@@ -687,6 +687,26 @@ var columns = []struct{ table, column, decl string }{
+ 	// which the next review is given (NULL for none).
+ 	{"outpost_items", "review_objections", `INTEGER NOT NULL DEFAULT 0`},
+ 	{"outpost_items", "review_replies", `TEXT`},
++	// outpost_workspaces.landing_item is the item whose landing the
++	// workspace holds, from its land attempt until it is done or goes
++	// back (NULL for none); healthy_sha the last head of the default
++	// branch the health command passed on ('' for none); sync_failures
++	// the failed syncs in a row since the last that worked.
++	{"outpost_workspaces", "landing_item", `INTEGER`},
++	{"outpost_workspaces", "healthy_sha", `TEXT NOT NULL DEFAULT ''`},
++	{"outpost_workspaces", "sync_failures", `INTEGER NOT NULL DEFAULT 0`},
++	// outpost_items.landing_at is when the item last moved into landing
++	// (NULL before), which orders the landings; landed_sha the commit its
++	// landing made ('' before). repair_of is the item a repair item
++	// repairs (NULL for any other item), reverted_at when the item's
++	// landing was reverted (NULL for none). land_failures and conflicts
++	// count the failed and the conflicting land attempts in a row.
++	{"outpost_items", "landing_at", `TEXT`},
++	{"outpost_items", "landed_sha", `TEXT NOT NULL DEFAULT ''`},
++	{"outpost_items", "repair_of", `INTEGER`},
++	{"outpost_items", "reverted_at", `TEXT`},
++	{"outpost_items", "land_failures", `INTEGER NOT NULL DEFAULT 0`},
++	{"outpost_items", "conflicts", `INTEGER NOT NULL DEFAULT 0`},
+ }
+ 
+ // Migrate creates every Outpost table that does not exist yet, then adds
+diff --git a/internal/testutil/fakegithub/fakegithub.go b/internal/testutil/fakegithub/fakegithub.go
+index 273dc24..15fc9a8 100644
+--- a/internal/testutil/fakegithub/fakegithub.go
++++ b/internal/testutil/fakegithub/fakegithub.go
+@@ -45,6 +45,8 @@ const (
+ 	RouteCreateStatus = "POST /repos/{owner}/{repo}/statuses/{sha}"
+ 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
+ 	RouteGit = "git"
++	// RouteMergePull merges a pull request.
++	RouteMergePull = "PUT /repos/{owner}/{repo}/pulls/{number}/merge"
+ )
+ 
+ // DefaultToken is the credential a new API accepts.
+@@ -127,6 +129,8 @@ type Pull struct {
+ 	Draft  bool
+ 	NodeID string
+ 	URL    string
++	// Merged is whether the pull request was merged, into Base.
++	Merged bool
+ }
+ 
+ // CheckRun is a check run of a commit; Conclusion is "" while it has none.
+@@ -359,6 +363,7 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RouteCommit, h.route(RouteCommit, h.getCommit))
+ 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
+ 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
++	mux.HandleFunc(RouteMergePull, h.route(RouteMergePull, h.mergePull))
+ 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
+ 	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
+ 	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
+@@ -911,3 +916,94 @@ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	answer(w, http.StatusOK, item)
+ }
++
++// AddPull gives the repository fullName the pull request p, replacing one
++// of its number; its URL and node id are made when empty.
++func (h *Hub) AddPull(fullName string, p Pull) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	repo := h.repos[fullName]
++	if repo == nil {
++		return
++	}
++	if p.NodeID == "" {
++		p.NodeID = fmt.Sprintf("PR_kw%d", p.Number)
++	}
++	if p.URL == "" {
++		p.URL = fmt.Sprintf("https://github.example/%s/pull/%d", repo.full, p.Number)
++	}
++	for i := range repo.pulls {
++		if repo.pulls[i].Number == p.Number {
++			repo.pulls[i] = p
++			return
++		}
++	}
++	repo.pulls = append(repo.pulls, p)
++}
++
++// mergePull merges the pull request {sha, merge_method, commit_title,
++// commit_message} into its base with a merge commit: 422 for another
++// field or a merge_method other than merge, 404 for no such open pull
++// request, 405 for one already merged or that does not merge cleanly,
++// 409 when sha is not its head's head; it answers {sha, merged, message}.
++func (h *Hub) mergePull(w http.ResponseWriter, r *http.Request) {
++	repo, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	var fields map[string]json.RawMessage
++	if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
++		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
++		return
++	}
++	for k := range fields {
++		if !slices.Contains([]string{"sha", "merge_method", "commit_title", "commit_message"}, k) {
++			fail(w, http.StatusUnprocessableEntity, "Validation Failed")
++			return
++		}
++	}
++	var sha, method string
++	_ = json.Unmarshal(fields["sha"], &sha)
++	_ = json.Unmarshal(fields["merge_method"], &method)
++	if method != "" && method != "merge" {
++		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
++		return
++	}
++	number, _ := strconv.Atoi(r.PathValue("number"))
++	h.mu.Lock()
++	var pull *Pull
++	for i := range repo.pulls {
++		if repo.pulls[i].Number == number {
++			pull = &repo.pulls[i]
++		}
++	}
++	if pull == nil {
++		h.mu.Unlock()
++		fail(w, http.StatusNotFound, "Not Found")
++		return
++	}
++	p := *pull
++	h.mu.Unlock()
++	if p.Merged {
++		fail(w, http.StatusMethodNotAllowed, "Pull Request is not mergeable")
++		return
++	}
++	head := repo.git.Head(p.Head)
++	if sha != "" && sha != head {
++		fail(w, http.StatusConflict, "Head branch was modified. Review and try the merge again.")
++		return
++	}
++	merged, err := repo.git.Merge(nil, p.Base, head, fmt.Sprintf("Merge pull request #%d from %s", number, p.Head))
++	if err != nil {
++		fail(w, http.StatusMethodNotAllowed, "Pull Request is not mergeable")
++		return
++	}
++	h.mu.Lock()
++	for i := range repo.pulls {
++		if repo.pulls[i].Number == number {
++			repo.pulls[i].Merged = true
++		}
++	}
++	h.mu.Unlock()
++	answer(w, http.StatusOK, map[string]any{"sha": merged, "merged": true, "message": "Pull Request successfully merged"})
++}
+diff --git a/internal/testutil/fakeparley/fakeparley.go b/internal/testutil/fakeparley/fakeparley.go
+index 70de546..fc9fb13 100644
+--- a/internal/testutil/fakeparley/fakeparley.go
++++ b/internal/testutil/fakeparley/fakeparley.go
+@@ -9,7 +9,9 @@ package fakeparley
+ 
+ import (
+ 	"bytes"
++	"cmp"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"maps"
+@@ -50,8 +52,35 @@ const (
+ 	RoutePutCheck = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
+ 	// RouteGit is every request of git over HTTP, under /git/.
+ 	RouteGit = "git"
++	// RouteLand lands a change's version; RouteLandStatus reads a landing.
++	RouteLand       = "POST /api/v1/workspaces/{slug}/changes/{number}/land"
++	RouteLandStatus = "GET /api/v1/workspaces/{slug}/lands/{id}"
+ )
+ 
++// The answers QueueLand scripts for a land request.
++const (
++	// LandLanded merges the change's head into main and answers 200
++	// landed with the merge commit.
++	LandLanded = "landed"
++	// LandRunning answers 202 running; the landing merges as LandLanded
++	// at its first read.
++	LandRunning = "running"
++	// LandConflict answers 409 land_conflict.
++	LandConflict = "conflict"
++	// LandBlocked answers 409 policy_blocked.
++	LandBlocked = "blocked"
++	// LandFailed answers 503 land_failed.
++	LandFailed = "failed"
++)
++
++// LandAnswer is a scripted answer to one land request: its kind, one of
++// the Land constants, and the message of an error answer ("" for a
++// default one).
++type LandAnswer struct {
++	Kind    string
++	Message string
++}
++
+ // DefaultToken is the credential a new hub accepts.
+ const DefaultToken = "parley_pat_t1_secret"
+ 
+@@ -141,6 +170,8 @@ type workspace struct {
+ 	changes   []Change
+ 	checks    map[string][]CheckResult // "<number>/<version>" → its check results
+ 	reports   []CheckReport            // the checks reported through the API, in order
++	lands     []LandAnswer             // the next land requests' answers, first first
++	running   map[string]int           // the running landings' ids → their changes
+ }
+ 
+ // Change is a change of a workspace: its number, state, source (the
+@@ -445,6 +476,8 @@ func (h *Hub) serve(ln net.Listener) {
+ 	})
+ 	mux.HandleFunc(RouteUpdateChange, h.route(RouteUpdateChange, h.updateChange))
+ 	mux.HandleFunc(RoutePutCheck, h.route(RoutePutCheck, h.putCheck))
++	mux.HandleFunc(RouteLand, h.route(RouteLand, h.land))
++	mux.HandleFunc(RouteLandStatus, h.route(RouteLandStatus, h.landStatus))
+ 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		h.record(r, "", nil, http.StatusNotFound)
+@@ -1292,3 +1325,139 @@ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
+ 		"created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z", "is_pr": found.IsPR,
+ 	})
+ }
++
++// QueueLand scripts the answers of the workspace slug's next land
++// requests, one each, after those queued before; a land request with
++// none queued lands.
++func (h *Hub) QueueLand(slug string, answers ...LandAnswer) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	ws := h.workspace(slug)
++	ws.lands = append(ws.lands, answers...)
++}
++
++// land lands the version {expected_version} of the change, which must be
++// the change's current one (409 version_mismatch otherwise), as the next
++// queued answer says: by default it merges the change's head into main
++// and answers {id, state: landed, landed_sha}.
++func (h *Hub) land(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	var body struct {
++		ExpectedVersion *int `json:"expected_version"`
++	}
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ExpectedVersion == nil {
++		fail(w, http.StatusBadRequest, "invalid_request", "expected_version is required")
++		return
++	}
++	number, _ := strconv.Atoi(r.PathValue("number"))
++	h.mu.Lock()
++	h.versions(ws)
++	c := ws.change(number)
++	switch {
++	case c == nil:
++		h.mu.Unlock()
++		fail(w, http.StatusNotFound, "change_not_found", "change not found")
++		return
++	case c.State == "landed":
++		h.mu.Unlock()
++		fail(w, http.StatusConflict, "already_landed", "the change has landed")
++		return
++	case c.Version != *body.ExpectedVersion:
++		h.mu.Unlock()
++		fail(w, http.StatusConflict, "version_mismatch", fmt.Sprintf("the change is at version %d", c.Version))
++		return
++	}
++	next := LandAnswer{Kind: LandLanded}
++	if len(ws.lands) > 0 {
++		next, ws.lands = ws.lands[0], ws.lands[1:]
++	}
++	if next.Kind == LandRunning {
++		id := fmt.Sprintf("land_%d_%d", number, len(h.requests))
++		if ws.running == nil {
++			ws.running = map[string]int{}
++		}
++		ws.running[id] = number
++		h.mu.Unlock()
++		answer(w, http.StatusAccepted, map[string]any{"id": id, "state": "running"})
++		return
++	}
++	h.mu.Unlock()
++	switch next.Kind {
++	case LandConflict:
++		fail(w, http.StatusConflict, "land_conflict", cmp.Or(next.Message, "the change conflicts with main"))
++		return
++	case LandBlocked:
++		fail(w, http.StatusConflict, "policy_blocked", cmp.Or(next.Message, "the policy does not allow the landing"))
++		return
++	case LandFailed:
++		fail(w, http.StatusServiceUnavailable, "land_failed", cmp.Or(next.Message, "the landing failed"))
++		return
++	}
++	h.merge(w, ws, number, fmt.Sprintf("land_%d_%d", number, *body.ExpectedVersion))
++}
++
++// landStatus reads a landing: a running one merges now.
++func (h *Hub) landStatus(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	id := r.PathValue("id")
++	h.mu.Lock()
++	number, running := ws.running[id]
++	delete(ws.running, id)
++	h.mu.Unlock()
++	if !running {
++		fail(w, http.StatusNotFound, "land_not_found", "landing not found")
++		return
++	}
++	h.merge(w, ws, number, id)
++}
++
++// merge merges the change's head, fetched from its source workspace, into
++// the workspace's main, marks the change landed and answers the landing
++// id as landed; a head that does not merge answers 409 land_conflict.
++func (h *Hub) merge(w http.ResponseWriter, ws *workspace, number int, id string) {
++	h.mu.Lock()
++	c := ws.change(number)
++	if c == nil {
++		h.mu.Unlock()
++		fail(w, http.StatusNotFound, "change_not_found", "change not found")
++		return
++	}
++	head := c.HeadSHA
++	var from *gitrepo.Repo
++	if src := h.workspaces[c.SourceWorkspace]; src != nil {
++		from = src.repo
++	}
++	h.mu.Unlock()
++	landed, err := ws.repo.Merge(from, gitrepo.DefaultBranch, head, fmt.Sprintf("Land change %d", number))
++	if errors.Is(err, gitrepo.ErrConflict) {
++		fail(w, http.StatusConflict, "land_conflict", "the change conflicts with main")
++		return
++	}
++	if err != nil {
++		fail(w, http.StatusInternalServerError, "internal", err.Error())
++		return
++	}
++	h.mu.Lock()
++	if c := ws.change(number); c != nil {
++		c.State = "landed"
++	}
++	h.mu.Unlock()
++	answer(w, http.StatusOK, map[string]any{"id": id, "state": "landed", "landed_sha": landed})
++}
++
++// change is the workspace's change of the number, nil for none. The
++// hub's lock is held.
++func (ws *workspace) change(number int) *Change {
++	for i := range ws.changes {
++		if ws.changes[i].Number == number {
++			return &ws.changes[i]
++		}
++	}
++	return nil
++}
+diff --git a/internal/testutil/gitrepo/gitrepo.go b/internal/testutil/gitrepo/gitrepo.go
+index 93f21c8..4256946 100644
+--- a/internal/testutil/gitrepo/gitrepo.go
++++ b/internal/testutil/gitrepo/gitrepo.go
+@@ -125,6 +125,41 @@ func (r *Repo) head(ref string) string {
+ 	return out
+ }
+ 
++// ErrConflict is Merge's error for a commit that does not merge cleanly.
++var ErrConflict = errors.New("merge conflict")
++
++// Merge merges the commit sha into branch with a merge commit whose second
++// parent is sha and whose message is message, and returns it. A sha of
++// another repository is fetched from from first, with every branch of it;
++// nil means this repository. A commit that does not merge cleanly wraps
++// ErrConflict and changes nothing.
++func (r *Repo) Merge(from *Repo, branch, sha, message string) (string, error) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if from != nil && from.Dir != r.Dir {
++		if _, err := run(r.Dir, "", "fetch", "-q", from.Dir, "+refs/heads/*:refs/fetched/*"); err != nil {
++			return "", err
++		}
++	}
++	head := r.head("refs/heads/" + branch)
++	if head == "" {
++		return "", fmt.Errorf("no branch %s", branch)
++	}
++	tree, err := run(r.Dir, "", "merge-tree", "--write-tree", "--no-messages", head, sha)
++	if err != nil {
++		return "", fmt.Errorf("merging %s into %s: %w", sha, branch, ErrConflict)
++	}
++	tree, _, _ = strings.Cut(tree, "\n")
++	commit, err := run(r.Dir, "", "commit-tree", tree, "-p", head, "-p", sha, "-m", message)
++	if err != nil {
++		return "", err
++	}
++	if _, err := run(r.Dir, "", "update-ref", "refs/heads/"+branch, commit, head); err != nil {
++		return "", err
++	}
++	return commit, nil
++}
++
+ // Branches returns the names of the repository's branches, sorted.
+ func (r *Repo) Branches() []string {
+ 	out, err := run(r.Dir, "", "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/")
+diff --git a/internal/workspaces/checks.go b/internal/workspaces/checks.go
+index 434f0bb..43ca94c 100644
+--- a/internal/workspaces/checks.go
++++ b/internal/workspaces/checks.go
+@@ -88,29 +88,50 @@ type itemsPolicy struct {
+ // runChecks runs the four checks in order and stops at the first that
+ // fails, with a *CheckError, or with the error of a hub or engine that
+ // does not answer, which wraps hub.ErrUnreachable or
+-// engine.ErrUnreachable.
+-func runChecks(ctx context.Context, eng engine.Engine, t target) (itemsPolicy, error) {
++// engine.ErrUnreachable. It answers the head its health check passed on.
++func runChecks(ctx context.Context, eng engine.Engine, t target) (itemsPolicy, string, error) {
+ 	if err := t.hub.Reachable(ctx); err != nil {
+-		return itemsPolicy{}, failed(CheckReachable, err)
++		return itemsPolicy{}, "", failed(CheckReachable, err)
+ 	}
+ 	if err := t.hub.FollowsOrigin(ctx, t.defaultBranch); err != nil {
+-		return itemsPolicy{}, failed(CheckDefaultBranch, err)
++		return itemsPolicy{}, "", failed(CheckDefaultBranch, err)
+ 	}
+-	if err := health(ctx, eng, t); err != nil {
+-		return itemsPolicy{}, err
++	head, err := health(ctx, eng, t)
++	if err != nil {
++		return itemsPolicy{}, "", err
+ 	}
+-	return policy(ctx, t)
++	p, err := policy(ctx, t)
++	return p, head, err
+ }
+ 
+-// health clones the default branch's head into a new volume in a first
+-// container, which alone gets the hub's credential, then runs the health
+-// command with sh -c on the clone in a second container, without the
+-// credential, under the health timeout. The volume is removed whatever
+-// happens.
+-func health(ctx context.Context, eng engine.Engine, t target) error {
++// health runs the health command on the default branch's head and
++// answers that head, or the *CheckError of a failing clone or command.
++func health(ctx context.Context, eng engine.Engine, t target) (string, error) {
++	head, reason, err := runHealth(ctx, eng, t, "")
++	switch {
++	case err != nil:
++		return "", failed(CheckHealth, err)
++	case reason != "":
++		return "", &CheckError{Check: CheckHealth, Reason: reason}
++	}
++	return head, nil
++}
++
++// cloneScript clones the branch $0 of $1 into $2, checks out the commit
++// $3 unless it is empty, and prints the head it checked out.
++const cloneScript = `git clone --quiet --branch "$0" -- "$1" "$2" && { [ -z "$3" ] || git -C "$2" checkout --quiet --detach "$3"; } && git -C "$2" rev-parse HEAD`
++
++// runHealth clones the default branch into a new volume in a first
++// container, which alone gets the hub's credential, checks out sha there
++// (the branch's head when empty), then runs the health command with sh -c
++// on the clone in a second container, without the credential, under the
++// health timeout. The volume is removed whatever happens. It answers the
++// head it ran on, and why it failed ("clone: <outcome>" or the command's
++// outcome), "" when it passed; err is an engine that did not answer.
++func runHealth(ctx context.Context, eng engine.Engine, t target, sha string) (head, reason string, err error) {
+ 	volume := "outpost-health-" + uuid.NewString()
+ 	if err := eng.CreateVolume(ctx, volume); err != nil {
+-		return failed(CheckHealth, err)
++		return "", "", err
+ 	}
+ 	defer func() {
+ 		// The volume goes even when the request that made it has ended.
+@@ -124,17 +145,18 @@ func health(ctx context.Context, eng engine.Engine, t target) error {
+ 
+ 	res, err := eng.Run(ctx, engine.RunSpec{
+ 		Image:   t.image,
+-		Cmd:     []string{"git", "clone", "--depth", "1", "--branch", t.defaultBranch, t.hub.CloneURL(), Mount},
++		Cmd:     []string{"sh", "-c", cloneScript, t.defaultBranch, t.hub.CloneURL(), Mount, sha},
+ 		Env:     t.hub.CloneEnv(),
+ 		Volumes: volumes,
+ 		Timeout: CloneTimeout,
+ 	})
+ 	if err != nil {
+-		return failed(CheckHealth, err)
++		return "", "", err
+ 	}
+ 	if reason := outcome(res, CloneTimeout); reason != "" {
+-		return &CheckError{Check: CheckHealth, Reason: "clone: " + reason}
++		return "", "clone: " + reason, nil
+ 	}
++	head = lastLine(res.Output)
+ 
+ 	res, err = eng.Run(ctx, engine.RunSpec{
+ 		Image:   t.image,
+@@ -144,12 +166,38 @@ func health(ctx context.Context, eng engine.Engine, t target) error {
+ 		Timeout: t.healthTimeout,
+ 	})
+ 	if err != nil {
+-		return failed(CheckHealth, err)
++		return "", "", err
+ 	}
+-	if reason := outcome(res, t.healthTimeout); reason != "" {
+-		return &CheckError{Check: CheckHealth, Reason: reason}
++	return head, outcome(res, t.healthTimeout), nil
++}
++
++// lastLine is the last line of out that is not empty.
++func lastLine(out string) string {
++	lines := strings.Split(strings.TrimSpace(out), "\n")
++	return strings.TrimSpace(lines[len(lines)-1])
++}
++
++// RunHealth runs the workspace's health command on the commit sha of its
++// default branch, as registration does on the branch's head, with the hub
++// hb's credential for the clone alone. ok is whether it passed; reason
++// is why not ("clone: <outcome>", "exit code <n>\n<last lines>" or
++// "timed out after <n> s"); err is an engine or hub that did not answer,
++// and nothing is known then.
++func RunHealth(ctx context.Context, eng engine.Engine, hb hub.Hub, ws Session, sha string) (ok bool, reason string, err error) {
++	if hb.CloneURL() == "" {
++		if err := hb.Reachable(ctx); err != nil {
++			return false, "", err
++		}
++	}
++	t := target{
++		hub: hb, kind: ws.Hub, defaultBranch: ws.DefaultBranch, image: ws.Image,
++		healthCommand: ws.HealthCommand, healthTimeout: time.Duration(ws.HealthTimeoutS) * time.Second,
++	}
++	_, reason, err = runHealth(ctx, eng, t, sha)
++	if err != nil {
++		return false, "", err
+ 	}
+-	return nil
++	return reason == "", reason, nil
+ }
+ 
+ // outcome is why a run failed: "timed out after <n> s", or "exit code
+diff --git a/internal/workspaces/register.go b/internal/workspaces/register.go
+index 4a2b11c..54a44b5 100644
+--- a/internal/workspaces/register.go
++++ b/internal/workspaces/register.go
+@@ -436,7 +436,7 @@ func (h *Handlers) register(c echo.Context) error {
+ 		healthCommand: r.healthCommand, healthTimeout: time.Duration(r.healthTimeoutS) * time.Second,
+ 		adoptPolicy: r.adoptPolicy, acceptWeak: r.acceptWeak,
+ 	}
+-	items, err := runChecks(ctx, h.containers(), t)
++	items, head, err := runChecks(ctx, h.containers(), t)
+ 	if err != nil {
+ 		return answerCheck(err)
+ 	}
+@@ -456,7 +456,7 @@ func (h *Handlers) register(c echo.Context) error {
+ 		return answerHub(err)
+ 	}
+ 
+-	id, err := h.insert(c, r, items, spec, hubRules, ruleIDs)
++	id, err := h.insert(c, r, items, spec, hubRules, ruleIDs, head)
+ 	if err != nil {
+ 		removeRules(ctx, hb, written)
+ 		return err
+@@ -475,9 +475,9 @@ func (h *Handlers) register(c echo.Context) error {
+ // insert stores the registered workspace, with its credential sealed, its
+ // protected rules under ids and the hub's own rules, in one transaction
+ // that holds while the caller is still an Admin, with what the spec probe
+-// found, and answers its id. A
++// found and the head its health check passed on, and answers its id. A
+ // name taken meanwhile answers 409.
+-func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, spec Spec, hubRules []byte, ruleIDs []string) (string, error) {
++func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, spec Spec, hubRules []byte, ruleIDs []string, head string) (string, error) {
+ 	ctx := c.Request().Context()
+ 	var sealed []byte
+ 	if len(r.credential) > 0 {
+@@ -499,12 +499,12 @@ func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, sp
+ 		res, err := tx.ExecContext(ctx,
+ 			`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch,
+ 			   health_command, health_timeout_s, image, credential, items_allowed, items_reason, weak_policy,
+-			   state, state_reason, models, paused, hub_rules, created_at, created_by)
+-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?, ?)
++			   state, state_reason, models, paused, hub_rules, created_at, created_by, healthy_sha)
++			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?, ?, ?)
+ 			 ON CONFLICT (name) DO NOTHING`,
+ 			id, r.name, r.kind, r.repo, r.hubURL, r.credentialUser, r.defaultBranch,
+ 			r.healthCommand, r.healthTimeoutS, r.image, sealed, items.allowed, items.reason, items.weakPolicy,
+-			StateGreen, string(models), string(hubRules), time.Now().UTC().Format(audit.TimeLayout), by,
++			StateGreen, string(models), string(hubRules), time.Now().UTC().Format(audit.TimeLayout), by, head,
+ 		)
+ 		if err != nil {
+ 			return err
+diff --git a/internal/workspaces/register_test.go b/internal/workspaces/register_test.go
+index e94927e..d34361d 100644
+--- a/internal/workspaces/register_test.go
++++ b/internal/workspaces/register_test.go
+@@ -144,9 +144,13 @@ func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
+ 				t.Fatalf("the engine ran %d containers of the image, want the clone and the health command: %+v", len(runs), runs)
+ 			}
+ 			clone, health := runs[0], runs[1]
+-			wantClone := []string{"git", "clone", "--depth", "1", "--branch", "main", reg.cloneURL, "/workspace"}
+-			if !slices.Equal(clone.Cmd, wantClone) {
+-				t.Errorf("clone command %q, want %q", clone.Cmd, wantClone)
++			// The clone is a full one, of the branch's head, which it
++			// prints.
++			wantClone := []string{"main", reg.cloneURL, "/workspace", ""}
++			if len(clone.Cmd) != 7 || clone.Cmd[0] != "sh" || clone.Cmd[1] != "-c" ||
++				!strings.Contains(clone.Cmd[2], `git clone --quiet --branch "$0" -- "$1" "$2"`) ||
++				!strings.Contains(clone.Cmd[2], "rev-parse HEAD") || !slices.Equal(clone.Cmd[3:], wantClone) {
++				t.Errorf("clone command %q, want a script cloning %q", clone.Cmd, wantClone)
+ 			}
+ 			if reg.header == "" {
+ 				for k := range clone.Env {
+diff --git a/internal/workspaces/session.go b/internal/workspaces/session.go
+index b9d4d3d..d7a2585 100644
+--- a/internal/workspaces/session.go
++++ b/internal/workspaces/session.go
+@@ -22,6 +22,20 @@ type Session struct {
+ 	Spec          hub.Spec
+ 	// Models are the workspace's models by role.
+ 	Models map[string]Model
++	// HealthCommand runs under HealthTimeoutS seconds.
++	HealthCommand  string
++	HealthTimeoutS int
++	// State is green, red or held; Paused whether an Admin paused it;
++	// WeakPolicy whether a GitHub protection without Outpost's checks is
++	// accepted.
++	State      string
++	Paused     bool
++	WeakPolicy bool
++	// HealthySHA is the last head of the default branch the health
++	// command passed on; LandingItem the item whose landing the
++	// workspace holds, 0 for none.
++	HealthySHA  string
++	LandingItem int64
+ }
+ 
+ // ForSession reads the workspace ref names, by id, else by name, with its
+@@ -38,5 +52,7 @@ func ForSession(ctx context.Context, db *sql.DB, v *vault.Vault, ref string) (Se
+ 	return Session{
+ 		ID: w.ID, Name: w.Name, Hub: w.Hub, Repo: w.Repo, HubURL: w.HubURL,
+ 		DefaultBranch: w.DefaultBranch, Image: w.Image, Spec: spec, Models: w.Models,
++		HealthCommand: w.HealthCommand, HealthTimeoutS: w.HealthTimeoutS, State: w.State, Paused: w.Paused,
++		WeakPolicy: w.WeakPolicy, HealthySHA: w.HealthySHA, LandingItem: w.LandingItem,
+ 	}, nil
+ }
+diff --git a/internal/workspaces/state.go b/internal/workspaces/state.go
+index f1d1dc7..8bbeab1 100644
+--- a/internal/workspaces/state.go
++++ b/internal/workspaces/state.go
+@@ -66,32 +66,61 @@ func SetState(ctx context.Context, tx *sql.Tx, id, state, reason string) error {
+ 	}, members)
+ }
+ 
+-// recheck serves POST /workspaces/:ref/recheck: it runs the four checks on
+-// the stored workspace with its credential, never adopting a policy, and
+-// stores the state they give: red with the message of a failing
+-// reachable, default_branch or health check, held with the message of a
+-// failing Parley policy check, else green. When the checks pass, the work
+-// items are decided again from the policy, an accepted weak policy kept.
+-// The hub's own rules the policy check read are stored, and, when the
+-// checks pass, what the spec probe found. A hub or the
+-// engine that does not answer answers 503 and changes nothing.
++// recheck serves POST /workspaces/:ref/recheck: Recheck, while the caller
++// is still an Admin, answering the workspace's view.
+ func (h *Handlers) recheck(c echo.Context) error {
+ 	ctx := c.Request().Context()
+-	w, err := find(ctx, h.DB.SqlDB, c.Param("ref"))
++	_, w, err := h.recheckWith(ctx, c.Param("ref"), func(tx *sql.Tx) error { return team.StillAdmin(c, tx, h.TeamID) })
+ 	if err != nil {
+ 		return err
+ 	}
+-	opened, err := h.hubOf(w)
++	v, err := h.view(ctx, h.DB.SqlDB, w)
+ 	if err != nil {
+ 		return err
+ 	}
++	return c.JSON(http.StatusOK, v)
++}
++
++// Outcome is the state a recheck stored and its reason.
++type Outcome struct {
++	State  string
++	Reason string
++}
++
++// Recheck runs the four checks on the stored workspace ref names with its
++// credential, never adopting a policy, and stores the state they give:
++// red with the message of a failing reachable, default_branch or health
++// check, held with the message of a failing Parley policy check, else
++// green, with the head the health check passed on as the workspace's
++// healthy head. When the checks pass, the work items are decided again
++// from the policy, an accepted weak policy kept. The hub's own rules the
++// policy check read are stored, and, when the checks pass, what the spec
++// probe found. A hub or the engine that does not answer is a 503 error
++// and changes nothing; settings changed while the checks ran a 409
++// MsgRecheckRaced.
++func (h *Handlers) Recheck(ctx context.Context, ref string) (Outcome, error) {
++	o, _, err := h.recheckWith(ctx, ref, nil)
++	return o, err
++}
++
++// recheckWith is Recheck, storing only while guard, when given, passes in
++// the transaction that stores; it answers the workspace as stored.
++func (h *Handlers) recheckWith(ctx context.Context, ref string, guard func(*sql.Tx) error) (Outcome, *workspace, error) {
++	w, err := find(ctx, h.DB.SqlDB, ref)
++	if err != nil {
++		return Outcome{}, nil, err
++	}
++	opened, err := h.hubOf(w)
++	if err != nil {
++		return Outcome{}, nil, err
++	}
+ 	hb := watchPolicy(opened)
+ 	t := target{
+ 		hub: hb, kind: w.Hub, defaultBranch: w.DefaultBranch, image: w.Image,
+ 		healthCommand: w.HealthCommand, healthTimeout: time.Duration(w.HealthTimeoutS) * time.Second,
+ 		acceptWeak: w.WeakPolicy,
+ 	}
+-	items, err := runChecks(ctx, h.containers(), t)
++	items, head, err := runChecks(ctx, h.containers(), t)
+ 	var spec Spec
+ 	if err == nil {
+ 		spec, err = probeSpec(ctx, h.containers(), t)
+@@ -105,13 +134,15 @@ func (h *Handlers) recheck(c echo.Context) error {
+ 			state = StateHeld
+ 		}
+ 	case err != nil:
+-		return answerCheck(err)
++		return Outcome{}, nil, answerCheck(err)
+ 	}
+ 	pol, read := hb.last()
+ 
+ 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+-		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
+-			return err
++		if guard != nil {
++			if err := guard(tx); err != nil {
++				return err
++			}
+ 		}
+ 		now, err := find(ctx, tx, w.ID)
+ 		if err != nil {
+@@ -126,6 +157,11 @@ func (h *Handlers) recheck(c echo.Context) error {
+ 		if err := SetState(ctx, tx, w.ID, state, reason); err != nil {
+ 			return err
+ 		}
++		if head != "" {
++			if _, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET healthy_sha = ? WHERE id = ?`, head, w.ID); err != nil {
++				return err
++			}
++		}
+ 		if state == StateGreen {
+ 			// The weak policy an Admin accepted stays accepted.
+ 			if _, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET items_allowed = ?, items_reason = ? WHERE id = ?`,
+@@ -142,17 +178,13 @@ func (h *Handlers) recheck(c echo.Context) error {
+ 		return nil
+ 	})
+ 	if err != nil {
+-		return err
++		return Outcome{}, nil, err
+ 	}
+ 	w, err = find(ctx, h.DB.SqlDB, w.ID)
+ 	if err != nil {
+-		return err
++		return Outcome{}, nil, err
+ 	}
+-	v, err := h.view(ctx, h.DB.SqlDB, w)
+-	if err != nil {
+-		return err
+-	}
+-	return c.JSON(http.StatusOK, v)
++	return Outcome{State: state, Reason: reason}, w, nil
+ }
+ 
+ // issues serves GET /workspaces/:ref/issues: the open issues of the
+diff --git a/internal/workspaces/workspaces.go b/internal/workspaces/workspaces.go
+index 17fb49f..4b5e228 100644
+--- a/internal/workspaces/workspaces.go
++++ b/internal/workspaces/workspaces.go
+@@ -211,13 +211,19 @@ type workspace struct {
+ 	HubRules []ProtectedPath
+ 	// Spec is what the last spec probe found.
+ 	Spec Spec
++	// HealthySHA is the last head of the default branch the health
++	// command passed on; LandingItem the item whose landing the
++	// workspace holds, 0 for none.
++	HealthySHA  string
++	LandingItem int64
+ }
+ 
+ // columns are the columns a workspace is read from, in the order scan
+ // takes them.
+ const columns = `id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
+ 	health_timeout_s, image, credential, items_allowed, items_reason, weak_policy, state,
+-	state_reason, models, paused, hub_rules, allowed_hosts, spec_root, spec_version, spec_supported, spec_problem`
++	state_reason, models, paused, hub_rules, allowed_hosts, spec_root, spec_version, spec_supported, spec_problem,
++	healthy_sha, COALESCE(landing_item, 0)`
+ 
+ type scanner interface{ Scan(dest ...any) error }
+ 
+@@ -228,7 +234,7 @@ func scan(row scanner) (*workspace, error) {
+ 	if err := row.Scan(&w.ID, &w.Name, &w.Hub, &w.Repo, &w.HubURL, &w.CredentialUser, &w.DefaultBranch,
+ 		&w.HealthCommand, &w.HealthTimeoutS, &w.Image, &w.Credential, &w.ItemsAllowed, &w.ItemsReason,
+ 		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules, &hosts,
+-		&w.Spec.Root, &w.Spec.Version, &w.Spec.Supported, &w.Spec.Problem); err != nil {
++		&w.Spec.Root, &w.Spec.Version, &w.Spec.Supported, &w.Spec.Problem, &w.HealthySHA, &w.LandingItem); err != nil {
+ 		return nil, err
+ 	}
+ 	if err := json.Unmarshal([]byte(hosts), &w.AllowedHosts); err != nil || w.AllowedHosts == nil {

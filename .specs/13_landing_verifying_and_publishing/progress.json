@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-21T22:12:48Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -15,7 +15,176 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_Conditions",
+              "failed": {
+                "at": "2026-12-21T22:08:11Z",
+                "tree": "7bc0ff10bb102d649104ca2b4ebb21d81ac726ac",
+                "commit": "c2855781a0cc3374290d50b11bb5b68482036a69",
+                "patch": "16845af9120ca4c68fb9f9d5bebdcd062e5b031dbe04659899b676dae86352e3"
+              },
+              "passed": {
+                "at": "2026-12-21T22:12:40Z",
+                "tree": "279789424b44bfde58e9d923ce0fb67bdac5e21a"
+              }
+            },
+            {
+              "test": "./internal/items:TestNext_Transitions",
+              "failed": {
+                "at": "2026-12-21T22:08:11Z",
+                "tree": "7bc0ff10bb102d649104ca2b4ebb21d81ac726ac",
+                "commit": "c2855781a0cc3374290d50b11bb5b68482036a69",
+                "patch": "16845af9120ca4c68fb9f9d5bebdcd062e5b031dbe04659899b676dae86352e3"
+              },
+              "passed": {
+                "at": "2026-12-21T22:12:40Z",
+                "tree": "279789424b44bfde58e9d923ce0fb67bdac5e21a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "bb872408be956321ed04790beef9f2a228f07599728c97622e6e8008e2f0b162"
+            },
+            {
+              "path": "internal/items/landtest_test.go",
+              "red": "52f8d4dd64edce8e36053cf460cb7b12933fe9bc765df16080d1fd7afaa6efa5"
+            },
+            {
+              "path": "internal/items/state_test.go",
+              "red": "ec3d83ddbee9801f8c2ed5e2bf53218b256c49cb2ed7e674ac11b07a33daa266"
+            },
+            {
+              "path": "internal/items/export_test.go",
+              "red": "80ba8a81f2636273ce8c0f672f4924fd86f9f369d6cbad6f04f48f77c8dd24ad"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_FastForwardedTip",
+              "failed": {
+                "at": "2026-12-21T22:08:11Z",
+                "tree": "7bc0ff10bb102d649104ca2b4ebb21d81ac726ac",
+                "commit": "c2855781a0cc3374290d50b11bb5b68482036a69",
+                "patch": "16845af9120ca4c68fb9f9d5bebdcd062e5b031dbe04659899b676dae86352e3"
+              },
+              "passed": {
+                "at": "2026-12-21T22:12:40Z",
+                "tree": "279789424b44bfde58e9d923ce0fb67bdac5e21a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "bb872408be956321ed04790beef9f2a228f07599728c97622e6e8008e2f0b162"
+            },
+            {
+              "path": "internal/items/landtest_test.go",
+              "red": "52f8d4dd64edce8e36053cf460cb7b12933fe9bc765df16080d1fd7afaa6efa5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_PolicyChanged",
+              "failed": {
+                "at": "2026-12-21T22:08:11Z",
+                "tree": "7bc0ff10bb102d649104ca2b4ebb21d81ac726ac",
+                "commit": "c2855781a0cc3374290d50b11bb5b68482036a69",
+                "patch": "16845af9120ca4c68fb9f9d5bebdcd062e5b031dbe04659899b676dae86352e3"
+              },
+              "passed": {
+                "at": "2026-12-21T22:12:40Z",
+                "tree": "279789424b44bfde58e9d923ce0fb67bdac5e21a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "bb872408be956321ed04790beef9f2a228f07599728c97622e6e8008e2f0b162"
+            },
+            {
+              "path": "internal/items/landtest_test.go",
+              "red": "52f8d4dd64edce8e36053cf460cb7b12933fe9bc765df16080d1fd7afaa6efa5"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "a94dcdb593e5607e400fa2336129d2df32572d9f9bb163cff6ee53096304ba90"
+        },
+        {
+          "path": "internal/decisions/decisions.go",
+          "sha256": "52fc754786149c6166d017ab69371290c161ccd5a060127f77adb7279f67d396"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "1eeca173a6f6bfe6a62ee662db019f2f45e20a98e87f3f1ad77a249225e7944a"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "7f7732fc22b034d4852a573c3b143174139bcb44b79c977a5b4e90d5f48800a9"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "7a11c41c48c07034aa13a5c5424ae83f4c6b0eae566352041bf020b272cb1052"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "2b9cdd8bbfe40bb4ce114cb2e194e9dbd400c7129988f17126a1d8fecefb3172"
+        },
+        {
+          "path": "internal/items/land.go",
+          "sha256": "ba7cd62d206fdd6758832e6d95bcca4fcda37d6d7eee752b548e65ca8b0b34a9"
+        },
+        {
+          "path": "internal/items/land_test.go",
+          "sha256": "bb872408be956321ed04790beef9f2a228f07599728c97622e6e8008e2f0b162"
+        },
+        {
+          "path": "internal/items/landtest_test.go",
+          "sha256": "52f8d4dd64edce8e36053cf460cb7b12933fe9bc765df16080d1fd7afaa6efa5"
+        },
+        {
+          "path": "internal/items/state.go",
+          "sha256": "164047a489286158569ba0f2070dae074e03831df9e97f22ce2a9bd70e9e732e"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "babb6573b77c2111b00e20a527947efd3e5e0b1f9dd71643b42623405ecc0666"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "01c522acf28b1801b616a3de63e5229c0693d6e198232759feade9c64e97eb3b"
+        },
+        {
+          "path": "internal/workspaces/checks.go",
+          "sha256": "eb533ac6b8bf72b38237b30d7caf1da24c3b1eeef455ea55e2d644efa0d3a7db"
+        },
+        {
+          "path": "internal/workspaces/register.go",
+          "sha256": "0f2b960fcffa9bd2488315b564bbbae277edcf4d9117b31c6f62ceb1c4efc016"
+        },
+        {
+          "path": "internal/workspaces/state.go",
+          "sha256": "30f6963727d5f671f6ff45eb8627c876809113a50c88d5804a78aed2833ef56d"
+        }
+      ]
     },
     {
       "id": 2,

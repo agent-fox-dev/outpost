@@ -1100,3 +1100,37 @@ func TestGit_NoChangeVersionOrReady(t *testing.T) {
 		t.Fatalf("MarkReady on Git: %v", err)
 	}
 }
+
+func TestHub_Sync(t *testing.T) {
+	t.Parallel()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	tip := repo.Commit(t, "main", map[string]string{"a.txt": "a\n"}, "a")
+	ph := parleyHub(t, p, "web")
+	if got, err := ph.Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncUpToDate, Tip: tip}) {
+		t.Fatalf("parley Sync(main) = %+v, %v; want up_to_date at %s", got, err, tip)
+	}
+	p.SetSync("web", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: "abc123", OriginSHA: "abc123"})
+	if got, err := ph.Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncFastForward, Tip: "abc123"}) {
+		t.Fatalf("parley Sync(main) = %+v, %v; want the branch's result and local head", got, err)
+	}
+	if _, err := ph.Sync(ctx(), "develop"); err == nil || err.Error() != "branch develop not found" {
+		t.Fatalf("parley Sync(develop): %v", err)
+	}
+
+	g := fakegithub.New(t)
+	grepo := g.AddRepo(t, "acme/web")
+	if got, err := githubHub(t, g, "acme/web").Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncUpToDate, Tip: grepo.Head("main")}) {
+		t.Fatalf("github Sync(main) = %+v, %v; want up_to_date at the branch's head", got, err)
+	}
+
+	r := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", r)
+	gh := open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()})
+	if got, err := gh.Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncUpToDate, Tip: r.Head("main")}) {
+		t.Fatalf("git Sync(main) = %+v, %v; want up_to_date at the branch's head", got, err)
+	}
+	if _, err := gh.Land(ctx(), hub.Land{SHA: r.Head("main")}); !errors.Is(err, hub.ErrLandHere) {
+		t.Fatalf("git Land: %v, want ErrLandHere", err)
+	}
+}
