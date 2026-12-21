@@ -109,6 +109,7 @@ func (f *fixture) waitOnPodman(t *testing.T, state string) {
 }
 
 func TestPodman_TaskRunsInItsContainer(t *testing.T) {
+	t.Parallel()
 	buildAgentImage(t)
 	removeTaskContainer()
 	t.Cleanup(removeTaskContainer)

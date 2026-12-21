@@ -50,6 +50,11 @@ type Repo struct {
 	mu sync.Mutex // serializes commits
 }
 
+// repoConfig is what every repository's config adds to git init's: it
+// takes pushes over HTTP and never collects garbage or runs maintenance on
+// its own.
+const repoConfig = "[http]\n\treceivepack = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
+
 // New makes a bare repository in a directory of the test's own, holding
 // the branch main with one commit that adds README.md. It takes pushes over
 // HTTP.
@@ -59,10 +64,18 @@ func New(t testing.TB) *Repo {
 	if _, err := run("", "", "init", "-q", "--bare", "--initial-branch="+DefaultBranch, r.Dir); err != nil {
 		t.Fatalf("gitrepo: %v", err)
 	}
-	for _, kv := range [][2]string{{"http.receivepack", "true"}, {"gc.auto", "0"}, {"maintenance.auto", "false"}} {
-		if _, err := run(r.Dir, "", "config", kv[0], kv[1]); err != nil {
-			t.Fatalf("gitrepo: %v", err)
-		}
+	// The settings are appended to the config file git init wrote, as git
+	// config would write them, without a process for each.
+	cfg, err := os.OpenFile(filepath.Join(r.Dir, "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("gitrepo: %v", err)
+	}
+	_, err = cfg.WriteString(repoConfig)
+	if cerr := cfg.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatalf("gitrepo: %v", err)
 	}
 	r.Commit(t, DefaultBranch, map[string]string{"README.md": Readme}, "Start the repository")
 	return r
@@ -134,10 +147,10 @@ func (r *Repo) DeleteBranch(t testing.TB, branch string) {
 // whose HTTP Basic credential check refuses is answered 401 with a
 // WWW-Authenticate challenge, as a git host does.
 func (r *Repo) Handler(prefix string, check func(user, password string) bool) http.Handler {
-	gitBin, err := exec.LookPath("git")
+	cmd, err := httpBackend()
 	backend := &cgi.Handler{
-		Path:   gitBin,
-		Args:   []string{"http-backend"},
+		Path:   cmd.path,
+		Args:   cmd.args,
 		Env:    append([]string{"GIT_PROJECT_ROOT=" + filepath.Dir(r.Dir), "GIT_HTTP_EXPORT_ALL=1"}, isolatedEnv...),
 		Logger: log.New(io.Discard, "", 0),
 		Stderr: io.Discard,
@@ -166,6 +179,29 @@ func (r *Repo) Handler(prefix string, check func(user, password string) bool) ht
 		req.URL.RawPath = ""
 		backend.ServeHTTP(w, req)
 	})
+}
+
+// httpBackend answers the command that serves a request: git-http-backend
+// from git's exec path, which git http-backend would run, without the git
+// process that finds it; or git http-backend where it is not there.
+var httpBackend = sync.OnceValues(func() (cgiCommand, error) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return cgiCommand{}, err
+	}
+	if out, err := exec.Command(gitBin, "--exec-path").Output(); err == nil {
+		bin := filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+		if info, err := os.Stat(bin); err == nil && info.Mode()&0o111 != 0 {
+			return cgiCommand{path: bin}, nil
+		}
+	}
+	return cgiCommand{path: gitBin, args: []string{"http-backend"}}, nil
+})
+
+// cgiCommand is a command a cgi.Handler runs.
+type cgiCommand struct {
+	path string
+	args []string
 }
 
 // RepoPath is the path a Server serves its repository at.
