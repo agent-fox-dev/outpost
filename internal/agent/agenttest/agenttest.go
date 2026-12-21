@@ -377,13 +377,38 @@ const AfImplFile = ".fake-afimpl"
 // queue.
 const AfImplWait = 30 * time.Second
 
-// AfImpl is one entry of the fake implementer's queue.
+// AfImpl is one entry of the fake implementer's queue: the fake waits
+// Sleep seconds, writes Files (a nil content deletes the file), marks the
+// package's tasks as Done says, commits, pushes unless its outcome does
+// not, and writes af-impl's result file.
+//
+// Outcome is af-impl's outcome, "" being complete (reworked in rework
+// mode): complete, complete_with_open_items, parked, gate_failed and
+// reworked push; push_failed, nothing_changed and rework_failed do not.
+// Three are the fake's own: push_stale commits the done marks apart and
+// pushes, and names as its head, the commit before them; no_result
+// pushes nothing and writes no result; max_turns does neither and ends
+// the agent's turn with the result subtype error_max_turns.
 type AfImpl struct {
-	// Outcome is the outcome the fake reports; "" is complete.
-	Outcome string `json:"outcome,omitempty"`
-	// Sleep is how long, in seconds, the fake works before it acts.
-	Sleep float64 `json:"sleep,omitempty"`
+	Outcome string             `json:"outcome,omitempty"`
+	Files   map[string]*string `json:"files,omitempty"`
+	// Done is true to mark every task of the package done, "in_progress"
+	// to mark its first task in progress, false or absent to leave the
+	// tasks as they are.
+	Done    any           `json:"done,omitempty"`
+	Replies []AfImplReply `json:"replies,omitempty"`
+	Sleep   float64       `json:"sleep,omitempty"`
 }
+
+// AfImplReply is a rework's reply to a finding.
+type AfImplReply struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Text   string `json:"text"`
+}
+
+// Text is a pointer to s, for the files of an AfImpl.
+func Text(s string) *string { return &s }
 
 // AfSpec is the fake planner's script, in AfSpecFile: what the fake does
 // when its prompt starts with /af-spec. With no script it writes the

@@ -84,12 +84,21 @@ type Turn struct {
 // stepRun is what a step does in its session: the turn it gives the
 // agent, and what it does with the agent's last text once the branch is
 // pushed; or, for a step that runs no agent, check, which runs once the
-// item's branch is checked out.
+// item's branch is checked out. A step whose agent's work Outpost counts
+// has ended in place of the push and after: it runs once the agent's turn
+// ended, whatever the turn answered, with the turn's error.
 type stepRun struct {
 	turn  func(ctx context.Context, h *Handlers, s *session) (Turn, error)
 	after func(ctx context.Context, h *Handlers, s *session, text string) error
 	check func(ctx context.Context, h *Handlers, s *session) error
+	ended func(ctx context.Context, h *Handlers, s *session, text string, turnErr error) error
 }
+
+// turnFailed is an agent turn whose result was an error, with the
+// result's subtype.
+type turnFailed struct{ subtype string }
+
+func (e *turnFailed) Error() string { return "the agent's turn failed: " + e.subtype }
 
 // steps are the steps' runs, by step; packages of a later step add
 // theirs.
@@ -227,6 +236,12 @@ func (h *Handlers) run(ctx context.Context, s *session) (string, error) {
 	}
 	s.turn = turn
 	text, err := h.agentTurn(ctx, s, turn)
+	if sr.ended != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return text, sr.ended(ctx, h, s, text, err)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -405,7 +420,7 @@ func (h *Handlers) agentTurn(ctx context.Context, s *session, t Turn) (string, e
 				}
 			case agent.KindResult:
 				if isErr, _ := ev.Data["is_error"].(bool); isErr {
-					return "", fmt.Errorf("the agent's turn failed: %v", ev.Data["subtype"])
+					return text, &turnFailed{subtype: fmt.Sprint(ev.Data["subtype"])}
 				}
 				return text, nil
 			}
@@ -484,9 +499,12 @@ func (h *Handlers) end(ctx context.Context, s *session, text string, err error) 
 		return
 	}
 	var ref *refusal
+	var limit *limitReached
 	switch {
 	case errors.As(err, &ref):
 		err = h.refuse(ctx, s, ref)
+	case errors.As(err, &limit):
+		err = h.failAs(ctx, s, "session_limit", limit.reason)
 	case err != nil:
 		err = h.fail(ctx, s, err.Error())
 	default:
@@ -531,6 +549,17 @@ func (h *Handlers) refuse(ctx context.Context, s *session, r *refusal) error {
 // due and the step that failed, a notice of the reason, and a
 // session_failed decision for its owner.
 func (h *Handlers) fail(ctx context.Context, s *session, reason string) error {
+	return h.failAs(ctx, s, "session_failed", reason)
+}
+
+// failAs records a failed session as fail does, with a decision of the
+// kind: session_failed, or session_limit for a session that reached the
+// agent's turn limit.
+func (h *Handlers) failAs(ctx context.Context, s *session, kind, reason string) error {
+	title := fmt.Sprintf("The %s session of item %d failed", s.step, s.item.Number)
+	if kind == "session_limit" {
+		title = fmt.Sprintf("The %s session of item %d reached its turn limit", s.step, s.item.Number)
+	}
 	h.closeSession(ctx, s, "failed", map[string]any{"reason": reason})
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		if ok, err := live(ctx, tx, s.item.Number); err != nil || !ok {
@@ -544,9 +573,7 @@ func (h *Handlers) fail(ctx context.Context, s *session, reason string) error {
 			return err
 		}
 		_, err := decisions.Create(ctx, tx, decisions.New{
-			Kind: "session_failed", ItemRef: Ref(s.item.Number),
-			Title: fmt.Sprintf("The %s session of item %d failed", s.step, s.item.Number),
-			Body:  reason, To: s.item.OwnerID,
+			Kind: kind, ItemRef: Ref(s.item.Number), Title: title, Body: reason, To: s.item.OwnerID,
 		})
 		return err
 	})

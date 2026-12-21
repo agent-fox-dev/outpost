@@ -240,6 +240,9 @@ func (h *Handlers) RunOnce(ctx context.Context) {
 		if !ok {
 			continue
 		}
+		if step == StepGate && h.awaitHubVersion(ctx, it) {
+			continue
+		}
 		if steps[step].turn != nil {
 			// A step whose session runs an agent runs it on the owner's
 			// account; without one, the item waits.

@@ -41,7 +41,6 @@ func init() {
 	stepStates[StepGate] = []string{StateReviewing}
 	stepStates[StepCodeReview] = []string{StateReviewing}
 	stepStates[StepRework] = []string{StateImplementing, StateReviewing}
-	steps[StepImplementer] = stepRun{turn: implementerTurn}
 }
 
 // implement serves POST /items/:n/implement: the owner or an Admin starts

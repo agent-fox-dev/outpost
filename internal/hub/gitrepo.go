@@ -198,3 +198,10 @@ func (g *git) ResolveRef(context.Context, string, string) (string, error) {
 func (g *git) CIStatus(context.Context, CIRef) (CIResult, error) {
 	return CIResult{}, &CapabilityError{Name: CapCI, Reason: ReasonNoCI}
 }
+
+
+// ChangeVersion answers nil: Git has no changes.
+func (g *git) ChangeVersion(context.Context, int, string) (*int, error) { return nil, nil }
+
+// MarkReady does nothing: Git has no changes.
+func (g *git) MarkReady(context.Context, Change) error { return nil }

@@ -646,3 +646,35 @@ func (p *parley) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
 	}
 	return res, nil
 }
+
+
+// ChangeVersion asks the hub which change and version have the commit
+// sha as their head, GET .../changes/by-commit/{sha} answering {change,
+// version, landed}; a 404 (change_not_found) is no version, as is an
+// answer about another change.
+func (p *parley) ChangeVersion(ctx context.Context, change int, sha string) (*int, error) {
+	var found struct {
+		Change  int  `json:"change"`
+		Version int  `json:"version"`
+		Landed  bool `json:"landed"`
+	}
+	_, err := p.call.json(ctx, http.MethodGet, p.url("/changes/by-commit/"+url.PathEscape(sha)), nil, nil, &found)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if found.Change != change || found.Version <= 0 {
+		return nil, nil
+	}
+	return &found.Version, nil
+}
+
+// MarkReady makes the draft change open: PATCH .../changes/{number}
+// {"state": "open"}.
+func (p *parley) MarkReady(ctx context.Context, c Change) error {
+	_, err := p.call.do(ctx, http.MethodPatch, p.url("/changes/"+strconv.Itoa(c.Number)), map[string]string{"state": "open"}, nil)
+	return err
+}

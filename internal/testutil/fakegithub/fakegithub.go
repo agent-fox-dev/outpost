@@ -35,6 +35,11 @@ const (
 	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	RouteCreatePull     = "POST /repos/{owner}/{repo}/pulls"
 	RouteIssue          = "GET /repos/{owner}/{repo}/issues/{number}"
+	// RouteGraphQL is GraphQL at the API's root, as on github.com;
+	// RouteEnterpriseGraphQL at /api/graphql, as on GitHub Enterprise,
+	// whose REST API is under /api/v3.
+	RouteGraphQL           = "POST /graphql"
+	RouteEnterpriseGraphQL = "POST /api/graphql"
 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
 	RouteGit = "git"
 )
@@ -132,6 +137,9 @@ type Hub struct {
 	delays   map[string]time.Duration
 	requests []Request
 	pageSize int
+	// graphQLError is the message every GraphQL request answers in an
+	// errors array, with status 200, as GitHub does; "" for none.
+	graphQLError string
 }
 
 type scripted struct {
@@ -336,6 +344,8 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
+	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
+	mux.HandleFunc(RouteEnterpriseGraphQL, h.route(RouteEnterpriseGraphQL, h.graphQL))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
 			h.route(RouteGit, h.git)(w, r)
@@ -675,6 +685,58 @@ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo.git.Handler("/"+full+".git", nil).ServeHTTP(w, r)
+}
+
+// SetGraphQLError makes every later GraphQL request answer 200 with an
+// errors array holding message; "" clears it.
+func (h *Hub) SetGraphQLError(message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.graphQLError = message
+}
+
+// markReadyMutation is the one GraphQL document the API takes: the
+// mutation that marks a draft pull request, by node id, ready for review.
+const markReadyMutation = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}"
+
+// graphQL takes markReadyMutation with the variable id, a pull request's
+// node id, and marks that pull request ready. GitHub answers a request it
+// cannot do with status 200 and an errors array, as it does here for
+// another document, an unknown node id or a scripted error.
+func (h *Hub) graphQL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	errorsOf := func(message string) map[string]any {
+		return map[string]any{"data": nil, "errors": []any{map[string]any{"message": message}}}
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, "Problems parsing JSON")
+		return
+	}
+	if body.Query != markReadyMutation {
+		answer(w, http.StatusOK, errorsOf("the fake takes only markPullRequestReadyForReview"))
+		return
+	}
+	id, _ := body.Variables["id"].(string)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.graphQLError != "" {
+		answer(w, http.StatusOK, errorsOf(h.graphQLError))
+		return
+	}
+	for _, repo := range h.repos {
+		for i := range repo.pulls {
+			if repo.pulls[i].NodeID == id {
+				repo.pulls[i].Draft = false
+				answer(w, http.StatusOK, map[string]any{"data": map[string]any{
+					"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
+				return
+			}
+		}
+	}
+	answer(w, http.StatusOK, errorsOf("Could not resolve to a node with the global id of '"+id+"'"))
 }
 
 // Pulls are the pull requests opened on the repository, in order.

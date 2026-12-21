@@ -365,3 +365,45 @@ func (g *gitHub) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
 	}
 	return res, nil
 }
+
+
+// ChangeVersion answers nil: a pull request has no versions.
+func (g *gitHub) ChangeVersion(context.Context, int, string) (*int, error) { return nil, nil }
+
+// markReadyMutation marks the pull request of the node id $id ready for
+// review.
+const markReadyMutation = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}"
+
+// graphQLURL is where GitHub takes GraphQL: <API base>/graphql, or, on
+// GitHub Enterprise, whose REST API base ends in /api/v3, <host>/api/graphql.
+func (g *gitHub) graphQLURL() string {
+	if host, ok := strings.CutSuffix(g.base, "/api/v3"); ok {
+		return host + "/api/graphql"
+	}
+	return g.base + "/graphql"
+}
+
+// MarkReady marks the draft pull request of c.NodeID ready for review
+// through GraphQL. GitHub answers a mutation it refuses with status 200
+// and an errors array: that is a failure with the first error's message.
+func (g *gitHub) MarkReady(ctx context.Context, c Change) error {
+	var answer struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	_, err := g.call.json(ctx, http.MethodPost, g.graphQLURL(), map[string]any{
+		"query": markReadyMutation, "variables": map[string]string{"id": c.NodeID},
+	}, nil, &answer)
+	if err != nil {
+		return err
+	}
+	if len(answer.Errors) > 0 {
+		msg := oneLine(answer.Errors[0].Message)
+		if msg == "" {
+			msg = "the mutation failed"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}

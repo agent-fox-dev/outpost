@@ -3079,6 +3079,43 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /items/{n}/versions:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    get:
+      operationId: listItemVersions
+      summary: List the item's versions
+      description: >
+        The versions Outpost counted of the item's branch, the first first:
+        a head of the branch on the hub that differs from the last version
+        (the commit the work started from before the first), on which
+        `speca` shows no task of the item's package pending or in progress.
+        `hub_version` is the change's version of the head on Parley, null
+        elsewhere and while the hub gives none. `gate` is pending, passed,
+        failed or blocked; `review` pending, passed, failed or skipped.
+      responses:
+        "200":
+          description: The versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [version, sha, hub_version, gate, gate_summary, review, review_summary, created_at]
+                  properties:
+                    version: { type: integer, minimum: 1 }
+                    sha: { type: string }
+                    hub_version: { type: [integer, "null"] }
+                    gate: { type: string, enum: [pending, passed, failed, blocked] }
+                    gate_summary: { type: string }
+                    review: { type: string, enum: [pending, passed, failed, skipped] }
+                    review_summary: { type: string }
+                    created_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:

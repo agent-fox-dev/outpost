@@ -3,7 +3,7 @@
   "spec_id": "12",
   "spec_name": "implementation_gate_and_review",
   "schema_version": 3,
-  "updated_at": "2026-12-21T19:59:58Z",
+  "updated_at": "2026-12-21T20:15:51Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
@@ -166,7 +166,146 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "versions_test.go: TestVersions_None's retried rework entry now marks the tasks done, without which no version can count; TestVersions_Counted no longer asserts that the hub is not asked again after the notice, which the later check reports do",
+          "tests": [
+            {
+              "test": "./internal/items:TestVersions_Counted",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            },
+            {
+              "test": "./internal/hub:TestParley_ChangeVersionAndMarkReady",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            },
+            {
+              "test": "./internal/hub:TestGitHub_MarkReady",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            },
+            {
+              "test": "./internal/hub:TestGit_NoChangeVersionOrReady",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/versions_test.go",
+              "red": "bdb3931f1a115df859b5f6ef30b040458791acdcbef1c1b6dedfb64d3811a57b",
+              "green": "18b9d6d7ab8f4976b227c70c29e5b81397706935b024ae834521671a803a9dc3"
+            },
+            {
+              "path": "internal/hub/hub_test.go",
+              "red": "525a6a055b28709906f251cd526bfa525c64d22c035201a28c4b093638339793"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "TestVersions_None's retried rework entry now marks the tasks done, without which no version can count",
+          "tests": [
+            {
+              "test": "./internal/items:TestVersions_None",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/versions_test.go",
+              "red": "bdb3931f1a115df859b5f6ef30b040458791acdcbef1c1b6dedfb64d3811a57b",
+              "green": "18b9d6d7ab8f4976b227c70c29e5b81397706935b024ae834521671a803a9dc3"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "15184b3b8c3ba7b14afdbd197fc06b01e39f09948520bb9264f34fdb8bbadb0e"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "e40ef189a7bb66dfebce75ef0b9b5539f501a927ac16bbfa3511008ca74d818a"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "58ee60aae9aa66e62e2ed7c92213a0e21c7256fb3b158438faeb9fb2da71c452"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "384db0f80fca6a5a774e7dc41ae9a0f2b369ca56ab258c26dc1ff4ae3127165d"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "ab3b0b35037575dbc58ec90e6a0a738c7944f5470fdea25a21bc815695e0ca92"
+        },
+        {
+          "path": "internal/items/versions.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/versions_test.go",
+          "sha256": "bdb3931f1a115df859b5f6ef30b040458791acdcbef1c1b6dedfb64d3811a57b"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "edb37d611d84e96883030cebba5020dcf6740ccadc96e3792e24f81d23676167"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "6c303d0cc59c75b0093f380bc831d505bd9487596d83ed186c5ac72abdae635b"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "5804e8c33e40a5777846a7029c7346173927e73f1c898e0898d8461b8b64601c"
+        }
+      ]
     },
     {
       "id": 3,

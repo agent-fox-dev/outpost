@@ -308,6 +308,16 @@ type Hub interface {
 	// with each check's name and conclusion. A hub without CI answers a
 	// *CapabilityError.
 	CIStatus(ctx context.Context, ref CIRef) (CIResult, error)
+	// ChangeVersion answers the version of the change whose head is the
+	// commit sha: on Parley the version the hub gave it, nil when no
+	// version of a change has that head; nil on GitHub and Git, whose
+	// changes have no versions.
+	ChangeVersion(ctx context.Context, change int, sha string) (*int, error)
+	// MarkReady marks the draft change c ready for review: on Parley its
+	// state becomes open, on GitHub the pull request of c.NodeID is
+	// marked ready through GraphQL, which REST cannot do. Git has no
+	// changes and does nothing.
+	MarkReady(ctx context.Context, c Change) error
 }
 
 // ErrRefNotFound is wrapped by ResolveRef's error for a ref the hub does

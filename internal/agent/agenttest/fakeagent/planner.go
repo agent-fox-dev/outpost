@@ -26,18 +26,20 @@ func notePrompt(text string) {
 const reviewFirstLine = "Review the specification package"
 
 // planOrReview answers a planner's, an implementer's or a reviewer's
-// prompt, and reports whether the prompt was one.
-func planOrReview(text string) (answer string, ok bool) {
+// prompt with the subtype of an error result ("" for none), and reports
+// whether the prompt was one.
+func planOrReview(text string) (answer, subtype string, ok bool) {
 	first, _, _ := strings.Cut(text, "\n")
 	switch {
 	case strings.HasPrefix(text, "/af-spec "):
-		return plan(text), true
+		return plan(text), "", true
 	case strings.HasPrefix(text, "/af-impl "):
-		return implement(), true
+		answer, subtype := implement(text)
+		return answer, subtype, true
 	case strings.TrimSpace(first) == reviewFirstLine:
-		return reviewPackage(), true
+		return reviewPackage(), "", true
 	}
-	return "", false
+	return "", "", false
 }
 
 // plan is the fake af-spec: it follows the script in HOME, writing the

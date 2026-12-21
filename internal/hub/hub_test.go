@@ -983,3 +983,120 @@ func TestHub_CreateFork(t *testing.T) {
 		t.Errorf("CreateFork on github sent %d requests, want none", n)
 	}
 }
+
+func TestParley_ChangeVersionAndMarkReady(t *testing.T) {
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	first := repo.Commit(t, "feature", map[string]string{"a.txt": "a\n"}, "first")
+	h := parleyHub(t, p, "web")
+	c, err := h.OpenDraftChange(ctx(), hub.DraftChange{Branch: "feature", Base: "main", Title: "Feature"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each head of the change's source branch is a version of its own.
+	wantVersion := func(sha string, want int) {
+		t.Helper()
+		v, err := h.ChangeVersion(ctx(), c.Number, sha)
+		if err != nil || v == nil || *v != want {
+			t.Fatalf("ChangeVersion(%d, %s) = %v, %v; want %d", c.Number, sha, v, err, want)
+		}
+	}
+	wantVersion(first, 1)
+	second := repo.Commit(t, "feature", map[string]string{"a.txt": "b\n"}, "second")
+	wantVersion(second, 2)
+	wantVersion(first, 1)
+	r := p.RequestsTo(fakeparley.RouteChangeByCommit)
+	if len(r) == 0 || r[0].Path != "/api/v1/workspaces/web/changes/by-commit/"+first {
+		t.Fatalf("by-commit requests %+v", r)
+	}
+	// A commit no version has: no version, and no error.
+	if v, err := h.ChangeVersion(ctx(), c.Number, strings.Repeat("0", 40)); err != nil || v != nil {
+		t.Fatalf("ChangeVersion of an unknown commit = %v, %v; want nil, nil", v, err)
+	}
+
+	if err := h.MarkReady(ctx(), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Changes("web")[0].State; got != "open" {
+		t.Fatalf("the change is %s after MarkReady, want open", got)
+	}
+	patches := p.RequestsTo(fakeparley.RouteUpdateChange)
+	if len(patches) != 1 || patches[0].Path != fmt.Sprintf("/api/v1/workspaces/web/changes/%d", c.Number) ||
+		strings.TrimSpace(string(patches[0].Body)) != `{"state":"open"}` {
+		t.Fatalf("PATCH requests %+v", patches)
+	}
+	var se *hub.StatusError
+	if err := h.MarkReady(ctx(), hub.Change{Number: 99}); !errors.As(err, &se) || se.Status != 404 {
+		t.Fatalf("MarkReady of an unknown change: %v, want a 404", err)
+	}
+}
+
+func TestGitHub_MarkReady(t *testing.T) {
+	g := fakegithub.New(t)
+	repo := g.AddRepo(t, "acme/api")
+	repo.Commit(t, "feature", map[string]string{"a.txt": "a\n"}, "first")
+	h := githubHub(t, g, "acme/api")
+	c, err := h.OpenDraftChange(ctx(), hub.DraftChange{Branch: "feature", Base: "main", Title: "Feature"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.Pulls("acme/api")[0].Draft {
+		t.Fatal("the pull request was not opened as a draft")
+	}
+
+	// A mutation GitHub answers with errors is a failure carrying the
+	// first error's message, and the pull request stays a draft.
+	g.SetGraphQLError("the pull request is locked")
+	err = h.MarkReady(ctx(), c)
+	if err == nil || !strings.Contains(err.Error(), "the pull request is locked") || !g.Pulls("acme/api")[0].Draft {
+		t.Fatalf("MarkReady answered with errors: %v, draft %v", err, g.Pulls("acme/api")[0].Draft)
+	}
+	g.SetGraphQLError("")
+
+	if err := h.MarkReady(ctx(), c); err != nil {
+		t.Fatal(err)
+	}
+	if g.Pulls("acme/api")[0].Draft {
+		t.Fatal("the pull request is still a draft after MarkReady")
+	}
+	r := g.RequestsTo(fakegithub.RouteGraphQL)
+	var body struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if len(r) != 2 || json.Unmarshal(r[1].Body, &body) != nil || body.Variables["id"] != c.NodeID ||
+		!strings.Contains(body.Query, "markPullRequestReadyForReview(input:{pullRequestId:$id})") ||
+		r[1].Header.Get("Authorization") != "Bearer "+g.Token() {
+		t.Fatalf("GraphQL requests %+v", r)
+	}
+
+	// On GitHub Enterprise, whose REST API is under /api/v3, GraphQL is at
+	// /api/graphql.
+	enterprise := open(t, hub.Spec{Kind: hub.KindGitHub, Repo: "acme/api", HubURL: g.URL() + "/api/v3", Credential: []byte(g.Token())})
+	if err := enterprise.MarkReady(ctx(), c); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(g.RequestsTo(fakegithub.RouteEnterpriseGraphQL)); n != 1 {
+		t.Fatalf("%d requests to /api/graphql, want 1", n)
+	}
+
+	// GitHub's changes have no versions: nothing is asked.
+	before := len(g.Requests())
+	if v, err := h.ChangeVersion(ctx(), c.Number, repo.Head("feature")); v != nil || err != nil {
+		t.Fatalf("ChangeVersion on GitHub = %v, %v; want nil, nil", v, err)
+	}
+	if len(g.Requests()) != before {
+		t.Fatalf("ChangeVersion on GitHub sent %+v", g.Requests()[before:])
+	}
+}
+
+func TestGit_NoChangeVersionOrReady(t *testing.T) {
+	h := open(t, hub.Spec{Kind: hub.KindGit, Repo: closedPortURL(t) + "/repo.git"})
+	if v, err := h.ChangeVersion(ctx(), 1, strings.Repeat("a", 40)); v != nil || err != nil {
+		t.Fatalf("ChangeVersion on Git = %v, %v; want nil, nil", v, err)
+	}
+	if err := h.MarkReady(ctx(), hub.Change{Number: 1}); err != nil {
+		t.Fatalf("MarkReady on Git: %v", err)
+	}
+}
