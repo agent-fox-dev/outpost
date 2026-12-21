@@ -263,30 +263,28 @@ func TestLand_FastForwardedTip(t *testing.T) {
 	f := newLandFixture(t)
 
 	// A fast-forward to a tip the health command has not passed on: it
-	// runs once there, and the landing follows.
+	// runs once there, and the landing follows; the attempt fails once,
+	// and the next tick on the same tip runs no health command.
 	t2 := f.pRepo.Commit(t, "main", map[string]string{"t2.txt": "t2\n"}, "t2")
 	f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: t2, OriginSHA: t2})
+	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandFailed})
 	first := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 2, p: f.p})
-	eventually(t, 30*time.Second, "the first item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2}) })
+	eventually(t, 30*time.Second, "the first attempt", func() bool { return slices.Equal(landRequests(f.p), []int{2}) })
 	if w := f.workspaceRow(t, f.pID); w.HealthySHA != t2 {
 		t.Fatalf("the healthy head is %s, want t2 %s", w.HealthySHA, t2)
 	}
-	if runs := occurrences(f.pHealth.runs(), t2); runs != 1 {
-		t.Fatalf("the health command ran %d times on t2, want once", runs)
+	f.clock.Advance(time.Second)
+	eventually(t, 30*time.Second, "the first item lands", func() bool { return f.item(t, first).State != items.StateLanding })
+	if got := landRequests(f.p); !slices.Equal(got, []int{2, 2}) {
+		t.Fatalf("land requests %v, want two of change 2", got)
 	}
-
-	// A second landing on the same tip runs no health command.
-	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, first)
-	f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE id = ?`, f.pID)
-	second := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 3, p: f.p})
-	eventually(t, 30*time.Second, "the second item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2, 3}) })
 	if runs := occurrences(f.pHealth.runs(), t2); runs != 1 {
 		t.Fatalf("the health command ran %d times on t2, want once", runs)
 	}
 
 	// A failing tip turns the workspace red and lands nothing.
-	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, second)
-	f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE id = ?`, f.pID)
+	eventually(t, 30*time.Second, "the first item is verified", func() bool { return f.item(t, first).State == items.StatePublishing })
+	f.finish(t, first)
 	t3 := f.pRepo.Commit(t, "main", map[string]string{"t3.txt": "t3\n"}, "t3")
 	f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: t3, OriginSHA: t3})
 	f.pHealth.push(t, 1, "3 tests failed\n")
@@ -307,7 +305,7 @@ func TestLand_FastForwardedTip(t *testing.T) {
 		t.Fatalf("the main_red decision %q %q does not name t3", title, body)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if got := landRequests(f.p); !slices.Equal(got, []int{2, 3}) {
+	if got := landRequests(f.p); !slices.Equal(got, []int{2, 2}) {
 		t.Fatalf("land requests %v on a red workspace", got)
 	}
 
@@ -323,7 +321,7 @@ func TestLand_FastForwardedTip(t *testing.T) {
 	if open := f.openAdminDecisions(t, third, "main_red"); len(open) != 0 {
 		t.Fatalf("main_red decisions still open after X's answer: %v", open)
 	}
-	eventually(t, 30*time.Second, "the third item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2, 3, 4}) })
+	eventually(t, 30*time.Second, "the third item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2, 2, 4}) })
 }
 
 // occurrences counts s in list.

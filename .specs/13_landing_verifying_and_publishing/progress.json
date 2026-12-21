@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-12-21T22:22:37Z",
+  "updated_at": "2026-12-21T22:32:46Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -344,7 +344,87 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestVerify_Passes",
+              "failed": {
+                "at": "2026-12-21T22:23:52Z",
+                "tree": "fb69a63bc2211ee1ac96f8fdfeed1bade0f869d6",
+                "commit": "b39bab04757bb48afabbf67d497c11632e712f05",
+                "patch": "fbaa88b4b6b85d7ccb64d858dc4441dcfd08a0cab6c73e253878d7e4be247f13"
+              },
+              "passed": {
+                "at": "2026-12-21T22:32:44Z",
+                "tree": "449a026761398ffcf2fbd33fbe38766c4d772b6f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/verify_test.go",
+              "red": "0ea93b38ded33871852ed9ca29f3e7ab6c293f78c85f3cac767a44af1f720f3d"
+            },
+            {
+              "path": "internal/items/landtest_test.go",
+              "red": "0327c009eb8934efc9c62acbb74035bb9cb28bc854838526265360e370ce130b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/items:TestVerify_Fails",
+              "failed": {
+                "at": "2026-12-21T22:23:52Z",
+                "tree": "fb69a63bc2211ee1ac96f8fdfeed1bade0f869d6",
+                "commit": "b39bab04757bb48afabbf67d497c11632e712f05",
+                "patch": "fbaa88b4b6b85d7ccb64d858dc4441dcfd08a0cab6c73e253878d7e4be247f13"
+              },
+              "passed": {
+                "at": "2026-12-21T22:32:44Z",
+                "tree": "449a026761398ffcf2fbd33fbe38766c4d772b6f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/verify_test.go",
+              "red": "0ea93b38ded33871852ed9ca29f3e7ab6c293f78c85f3cac767a44af1f720f3d"
+            },
+            {
+              "path": "internal/items/landtest_test.go",
+              "red": "0327c009eb8934efc9c62acbb74035bb9cb28bc854838526265360e370ce130b"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/items/items.go",
+          "sha256": "b3452fc7bc8116006534fb03637741fd4deaa48d2f8db6b91f99c5716a55c5fd"
+        },
+        {
+          "path": "internal/items/loop.go",
+          "sha256": "22223259b79a7ba8aa62f3cd47f85ab577402edada91a3ee50161e6e7675b19a"
+        },
+        {
+          "path": "internal/items/verify.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/verify_test.go",
+          "sha256": "0ea93b38ded33871852ed9ca29f3e7ab6c293f78c85f3cac767a44af1f720f3d"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "fd23cb6a8fcc6bd6c7356742ebaa242d63d40f399dc67f4e7b251cd53dc96d38"
+        }
+      ]
     },
     {
       "id": 4,

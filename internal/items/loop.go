@@ -215,13 +215,17 @@ func (h *Handlers) Stop(ctx context.Context) error {
 }
 
 // RunOnce starts the implementer of each ready item whose dependencies
-// are finished, then the session of each item whose step is due, each in
-// a goroutine of its own.
+// are finished, then the landing pass of each workspace, then the session
+// of each item whose step is due, each in a goroutine of its own; on a
+// red workspace only its repair item starts.
 func (h *Handlers) RunOnce(ctx context.Context) {
 	h.startReady(ctx)
 	h.landPass(ctx, false)
-	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT number FROM outpost_items
-		WHERE step_due <> '' AND hold = '' AND state NOT IN ('done', 'abandoned') ORDER BY number`)
+	// On a red workspace only a repair item's sessions start, and repair
+	// items start first.
+	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT i.number FROM outpost_items i JOIN outpost_workspaces w ON w.id = i.workspace_id
+		WHERE i.step_due <> '' AND i.hold = '' AND i.state NOT IN ('done', 'abandoned')
+		AND (w.state <> 'red' OR i.repair_of IS NOT NULL) ORDER BY i.repair_of IS NULL, i.number`)
 	if err != nil {
 		h.log().Warn("items: reading the due steps", "error", err)
 		return

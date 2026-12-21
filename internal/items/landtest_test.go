@@ -54,6 +54,9 @@ exit 0
 	return path, h
 }
 
+// command is the health command's path.
+func (h *health) command() string { return filepath.Join(h.dir, "health.sh") }
+
 // push makes the next run exit with the code, printing the output.
 func (h *health) push(t *testing.T, code int, output string) {
 	t.Helper()

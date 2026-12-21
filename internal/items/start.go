@@ -44,13 +44,14 @@ const (
 const lsRemoteTimeout = 10 * time.Second
 
 // startReady starts the implementer of every ready item with no step due
-// and no hold, whose workspace is not paused and whose owner has an
-// account, once every package its package depends on is finished on the
+// and no hold, whose workspace is not paused and not red (a repair item
+// starts on a red one, and first) and whose owner has an account, once every package its package depends on is finished on the
 // default branch. The dependencies are checked again only when the
 // default branch's head moved since the item's last check.
 func (h *Handlers) startReady(ctx context.Context) {
 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT i.number FROM outpost_items i JOIN outpost_workspaces w ON w.id = i.workspace_id
-		WHERE i.state = ? AND i.step_due = '' AND i.hold = '' AND w.paused = 0 ORDER BY i.number`, StateReady)
+		WHERE i.state = ? AND i.step_due = '' AND i.hold = '' AND w.paused = 0 AND (w.state <> 'red' OR i.repair_of IS NOT NULL)
+		ORDER BY i.repair_of IS NULL, i.number`, StateReady)
 	if err != nil {
 		h.log().Warn("items: reading the ready items", "error", err)
 		return

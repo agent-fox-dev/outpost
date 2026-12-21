@@ -220,11 +220,12 @@ func before(ctx context.Context, q Querier, m int64, it Item) bool {
 	return other.Number < it.Number
 }
 
-// landPass attempts the landing of each workspace whose first waiting
-// item is landing, in a goroutine of the workspace's own unless one runs;
-// with wait it waits for them.
+// landPass verifies the landed items of each workspace that has some,
+// then attempts the landing of its first waiting item, in a goroutine of
+// the workspace's own unless one runs; with wait it waits for them.
 func (h *Handlers) landPass(ctx context.Context, wait bool) {
-	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT DISTINCT workspace_id FROM outpost_items WHERE `+waitsClause+` ORDER BY workspace_id`)
+	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT DISTINCT workspace_id FROM outpost_items WHERE (`+waitsClause+`)
+		OR `+verifying+` ORDER BY workspace_id`)
 	if err != nil {
 		h.log().Warn("items: reading the landings", "error", err)
 		return
@@ -260,7 +261,11 @@ func (h *Handlers) landPass(ctx context.Context, wait bool) {
 				h.mu.Unlock()
 				done <- struct{}{}
 			}()
-			if err := h.landWorkspace(context.WithoutCancel(ctx), id); err != nil {
+			wctx := context.WithoutCancel(ctx)
+			if err := h.verifyWorkspace(wctx, id); err != nil {
+				h.log().Warn("items: verifying a landing", "workspace", id, "error", err)
+			}
+			if err := h.landWorkspace(wctx, id); err != nil {
 				h.log().Warn("items: a landing", "workspace", id, "error", err)
 			}
 		}()
@@ -820,11 +825,11 @@ func workspaceOf(ctx context.Context, q Querier, itemRef string) (landingWorkspa
 }
 
 // onPolicyAnswer answers a policy decision, cancelling the ones that
-// went to the other Admins with it: adopt writes Outpost's checks into the hub's policy first,
-// then both recheck the workspace. On GitHub, whose recheck never holds,
-// a protection that still lacks the checks without an accepted weak
-// policy holds it again. A workspace still held gets a new policy
-// decision.
+// went to the other Admins with it: adopt writes Outpost's checks into
+// the hub's policy first, then both recheck the workspace. On GitHub,
+// whose recheck never holds, a protection that still lacks the checks
+// without an accepted weak policy keeps it held without a recheck. A
+// workspace still held gets a new policy decision.
 func onPolicyAnswer(ctx context.Context, d decisions.Decision, a decisions.Answer) error {
 	h := handlersOf(ctx)
 	if h == nil {
@@ -850,14 +855,10 @@ func onPolicyAnswer(ctx context.Context, d decisions.Decision, a decisions.Answe
 			return h.askAgain(ctx, w, n, "adopting the policy failed: "+err.Error())
 		}
 	}
-	out, err := h.workspaceHandlers().Recheck(ctx, w.id)
-	if err != nil {
-		return h.askAgain(ctx, w, n, "the recheck failed: "+err.Error())
-	}
-	if out.State == workspaces.StateHeld {
-		return h.askAgain(ctx, w, n, out.Reason)
-	}
-	if w.hub == hub.KindGitHub && out.State == workspaces.StateGreen {
+	if w.hub == hub.KindGitHub {
+		// GitHub's recheck never holds a workspace, so the protection is
+		// read first: one still lacking the checks keeps it held, never
+		// green for a moment.
 		p, err := hb.Policy(ctx)
 		if err != nil {
 			return h.askAgain(ctx, w, n, "reading the protection failed: "+err.Error())
@@ -865,6 +866,13 @@ func onPolicyAnswer(ctx context.Context, d decisions.Decision, a decisions.Answe
 		if check := policyLacks(w, p); check != "" {
 			return h.askAgain(ctx, w, n, "the policy no longer requires "+check)
 		}
+	}
+	out, err := h.workspaceHandlers().Recheck(ctx, w.id)
+	if err != nil {
+		return h.askAgain(ctx, w, n, "the recheck failed: "+err.Error())
+	}
+	if out.State == workspaces.StateHeld {
+		return h.askAgain(ctx, w, n, out.Reason)
 	}
 	h.Wake()
 	return nil
