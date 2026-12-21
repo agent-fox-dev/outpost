@@ -33,7 +33,9 @@ where it lives.
   (`internal/items/session.go`, `gate.go`, `review_impl.go`)
 - On Parley a version's gate waits for the change's version of its head:
   the loop asks the hub again for up to 3 ticks, then leaves the notice
-  `change <n> has no version for <sha7>`. (`awaitHubVersion`)
+  `change <n> has no version for <sha7>`. Every check report of a
+  version still without one asks once more, and reports nothing when
+  the hub has none. (`awaitHubVersion`, `reportCheck`)
 - The default branch's head, against which the dependencies are read, is
   read with `git ls-remote <clone URL> refs/heads/<default>` under the
   hub's clone environment: plain Git has no ref API. (`start.go`)
@@ -43,6 +45,19 @@ where it lives.
 - The dependency probe mounts a volume of its own at `/outpost`, removed
   with the container within a minute after it ends.
   (`Handlers.dependencies`)
+- The loop starts a ready item only while no session of it runs: a
+  give-back's session runs with no step due, and starting the item under
+  it made the give-back fail. (`startIfFinished`)
+- A dependency probe that fails is not run again at the same head of the
+  default branch for a minute (`probeRetry`): the loop checks ready items
+  before it starts any due step, so a probe failing on every tick would
+  hold every other item's steps. The failure is kept in memory; a restart probes
+  again. (`probeWaits`, `probeFails`)
+- The merge base of a version, for the files it touches and for the
+  reviewer, is taken with the default branch fetched from the
+  workspace's own repository into `refs/remotes/outpost-default/`, never
+  `origin`: on Parley `origin` is the item's fork, whose default branch
+  stays where the fork was made. (`fetchDefault`)
 
 ## Hubs
 
@@ -69,3 +84,9 @@ where it lives.
 
 - A take-over stops the running session. A session ended by it, the
   item held `taken_over`, raises no decision. (`handOver`, `session.end`)
+- A take-over cancels the item's open requests and decisions, as
+  abandoning does: an answer given while a person holds the branch would
+  act on a version the give-back may replace. The give-back raises again
+  what still holds (a blocked version asks once more). (`handOver`)
+- The gate's summary is the tail of the first command that failed; a
+  failing command with no output gives `gate failed`. (`gateVerdict`)

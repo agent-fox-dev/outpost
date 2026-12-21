@@ -127,6 +127,9 @@ func TestGate_Reports(t *testing.T) {
 				Commands: []agenttest.GateCommand{{Name: "linter", ExitCode: agenttest.Code(0), Tail: "ok"},
 					{Name: "all_tests", ExitCode: agenttest.Code(1), Tail: "--- FAIL: TestX\nFAIL"},
 					{Name: "extra", ExitCode: agenttest.Code(2), Tail: "not this one"}}}},
+			{name: "first failing without output", status: "failed", summary: "gate failed", gate: agenttest.Gate{Verdict: "fail",
+				Commands: []agenttest.GateCommand{{Name: "linter", ExitCode: agenttest.Code(1)},
+					{Name: "all_tests", ExitCode: agenttest.Code(1), Tail: "not this one"}}}},
 			{name: "not run", status: "failed", summary: "gate did not run: no test_commands", gate: agenttest.Gate{Verdict: "not_run",
 				Reason: "no test_commands"}},
 			{name: "timed out", status: "failed", summary: "timed out: still running TestSlow", gate: agenttest.Gate{Verdict: "fail",
@@ -420,5 +423,20 @@ func TestGate_Blocked(t *testing.T) {
 	}
 	if len(f.gateExecs(unchanged)) != 0 || f.sessions(t, unchanged, items.StepGate) != 0 || f.sessions(t, unchanged, items.StepCodeReview) != 0 {
 		t.Fatalf("item %d was gated or reviewed after its blocked version", unchanged)
+	}
+
+	// On Parley a blocked version, which has a change version, reports
+	// no check.
+	p := f.parleyWorkspace(t)
+	f.protect(t, "web", map[string]any{"glob": "secrets/**", "block": true})
+	web := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "web", "kind": "change", "package": "01"}))
+	f.afImpl(t, web.Number, agenttest.AfImpl{Files: key, Done: true})
+	f.blockedDecision(t, web.Number)
+	if v := f.versions(t, web.Number); len(v) != 1 || v[0].HubVersion == nil {
+		t.Fatalf("item %d's versions %+v, want one with a change version", web.Number, v)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if r := p.CheckReports("web"); len(r) != 0 {
+		t.Fatalf("the hub holds the check reports %+v for a blocked version, want none", r)
 	}
 }

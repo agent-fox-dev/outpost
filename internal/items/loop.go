@@ -104,10 +104,13 @@ type Handlers struct {
 	sessions map[int64]*running
 	// starting are the items whose session the loop is starting.
 	starting map[int64]bool
-	closed   bool
-	wg       sync.WaitGroup
-	wake     chan struct{}
-	stop     chan struct{}
+	// probeFailed are the items whose dependency probe failed, with the
+	// head it read and when.
+	probeFailed map[int64]probeFailure
+	closed      bool
+	wg          sync.WaitGroup
+	wake        chan struct{}
+	stop        chan struct{}
 }
 
 // running is a session that runs: cancel ends it, and its agent's turn

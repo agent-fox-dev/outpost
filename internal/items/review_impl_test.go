@@ -499,14 +499,14 @@ func TestReview_Disagreement(t *testing.T) {
 	three(1, passing, passing, passing)
 	// An agreement restarts the count.
 	restarted := f.readyItem(t, "", "01")
-	f.gateQueue(t, restarted, passing, passing, failing, passing, passing, passing)
-	f.reviewQueue(t, restarted, object("1"), object("2"), agree, object("3"), object("4"), agree)
-	f.afImpl(t, restarted, reworks(5)...)
+	f.gateQueue(t, restarted, passing, passing, failing, passing, passing)
+	f.reviewQueue(t, restarted, object("1"), object("2"), agree, object("3"), agree)
+	f.afImpl(t, restarted, reworks(4)...)
 	// Siding with the reviewer reworks, and the count restarts.
 	reviewer := f.readyItem(t, "", "01")
-	f.gateQueue(t, reviewer, passing, passing, passing, passing, passing, passing)
-	f.reviewQueue(t, reviewer, object("1"), object("2"), object("3"), object("4"), object("5"), agree)
-	f.afImpl(t, reviewer, reworks(5)...)
+	f.gateQueue(t, reviewer, passing, passing, passing, passing, passing)
+	f.reviewQueue(t, reviewer, object("1"), object("2"), object("3"), object("4"), agree)
+	f.afImpl(t, reviewer, reworks(4)...)
 	abandoned := f.readyItem(t, "", "01")
 	three(abandoned, passing, passing, passing)
 	taken := f.readyItem(t, "", "01")
@@ -553,8 +553,8 @@ func TestReview_Disagreement(t *testing.T) {
 	if c := f.decisionsOf(t, reviewer, "review_disagreement"); c != 1 {
 		t.Fatalf("item %d raised %d disagreements, want 1", reviewer, c)
 	}
-	if v := f.reviews(t, reviewer); len(v) != 6 {
-		t.Fatalf("item %d has %d versions, want 6", reviewer, len(v))
+	if v := f.reviews(t, reviewer); len(v) != 5 {
+		t.Fatalf("item %d has %d versions, want 5", reviewer, len(v))
 	}
 
 	f.disagreement(t, abandoned)

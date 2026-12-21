@@ -56,8 +56,12 @@ func codeReviewTurn(ctx context.Context, h *Handlers, s *session) (Turn, error) 
 	if v == nil {
 		return Turn{}, errors.New(msgNoReviewDue)
 	}
+	upstream, err := hubCloneURL(ctx, s.hub)
+	if err != nil {
+		return Turn{}, err
+	}
 	code, out, err := h.runExec(ctx, s.container, engine.ExecSpec{
-		Cmd: []string{"sh", "-c", `git fetch --quiet origin "$1" && git merge-base "origin/$1" "$0"`, v.SHA, s.ws.DefaultBranch},
+		Cmd: []string{"sh", "-c", fetchDefault + ` && git merge-base "` + defaultRef + `" "$0"`, v.SHA, s.ws.DefaultBranch, upstream},
 		Env: baseEnv(s.hub.CloneEnv()), Workdir: agent.Workdir, User: agent.User,
 	}, nil)
 	if err != nil {
@@ -256,11 +260,13 @@ func onDisagreementAnswer(ctx context.Context, d decisions.Decision, a decisions
 		return err
 	}
 	accepted := "accepted by " + by
+	acted := false
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		it, err := Load(ctx, tx, n)
 		if err != nil || it.State != StateReviewing {
 			return err
 		}
+		acted = true
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET review_objections = 0 WHERE number = ?`, n); err != nil {
 			return err
 		}
@@ -291,7 +297,7 @@ func onDisagreementAnswer(ctx context.Context, d decisions.Decision, a decisions
 	if err != nil {
 		return err
 	}
-	if a.Option == "side_with_implementer" {
+	if acted && a.Option == "side_with_implementer" {
 		h.reportOutside(ctx, n, v, CheckReview, CheckPassed, accepted)
 	}
 	h.Wake()

@@ -496,6 +496,11 @@ func (h *Handlers) handOver(ctx context.Context, n int64, by string) (string, st
 		if err := Move(ctx, tx, n, EventTakeOver); err != nil {
 			return err
 		}
+		// What the item asked is answered again, if at all, from what the
+		// person gives back.
+		if err := asks.CancelForItem(ctx, tx, Ref(n)); err != nil {
+			return err
+		}
 		return addNotice(ctx, tx, n, fmt.Sprintf("taken over by %s: push to %s on %s", by, it.Branch, remote))
 	})
 	if err != nil {

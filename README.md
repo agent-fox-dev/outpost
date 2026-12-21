@@ -793,8 +793,10 @@ found.
 ### Implementation, gate and review
 
 - **Start.** A loop starts a `ready` item once every package its package
-  depends on is finished on the default branch (sealed, or its last task
-  `done`), read with `speca` in a container of the workspace's image; an
+  depends on is finished on the default branch (archived under
+  `.specs/archive`, sealed, or with no task `pending` or `in_progress`),
+  read with `speca` in a container of the workspace's image; a check that
+  fails runs again when the default branch moves, or after a minute; an
   item that waits gets the notice `waiting for package <id>` once per id,
   and `implementation started: every package it depends on is finished`
   when it starts. `POST /api/v1/items/{n}/implement` starts it at once, by
@@ -808,14 +810,17 @@ found.
   result's `head` with the hub's credential, then counts only what the hub
   holds: a head past the last version, with no task of the package
   `pending` or `in_progress`, is the next version (notice `version <v>
-  counted at <sha7>`), and the item is `reviewing`. No result, an
-  unchanged head or an open task fails the session (`the implementer left
-  no result`, `no new version on item-<n>`, `task <id> is not done`); a session that ran out of
+  counted at <sha7>`), and the item is `reviewing`, whether or not the
+  agent left a result. A head that did not move fails the session (`the
+  implementer left no result` when there is no result, else `no new
+  version on item-<n>`), and so does an open task (`task <id> is not
+  done`); a session that ran out of
   turns and left no version raises `session_limit` (retry, abandon,
   take_over). At the first version the item gets its draft change, which
   is then marked ready (a refusal leaves the notice `could not mark the
   change ready: <reason>`); on Parley the version is the change's version
-  of that head.
+  of that head, asked again before each check report while the hub has
+  none.
 - **Versions.** `GET /api/v1/items/{n}/versions` answers the versions in
   order, `[{version, sha, hub_version, gate, gate_summary, review,
   review_summary, created_at}]`; `gate` and `review` are `pending`,
@@ -826,6 +831,9 @@ found.
   one line `<file>: <glob>` per file. `revise` reworks the item with the
   comment as the finding, `abandon` abandons it, `take_over` hands it to
   its owner.
+- **Files touched** are those that differ between the version and its
+  merge base with the default branch of the workspace's own repository
+  (on Parley, not the fork's).
 - **Gate.** Every other version is checked out on the volume and gated
   with `speca <NN> --gate full --timeout <minutes>m` (30 minutes) in a
   fresh state directory. Outpost reports the check `outpost-gate`:
@@ -846,7 +854,7 @@ found.
   summary), the reviewer's (`R<v>-<i>`) and the pending notes (`N<k>`).
   The third objection in a row raises `review_disagreement` (`The reviewer
   objected to item <n> 3 times in a row`): `side_with_reviewer` reworks
-  with the reviewer's findings, `side_with_implementer` passes the review
+  with the version's findings, the gate's among them when it failed, `side_with_implementer` passes the review
   as `accepted by <username>` and lands the item, or reworks the gate's
   findings when the gate failed.
 - **Rework.** The item is `implementing` again and runs `/af-impl <spec
@@ -856,8 +864,9 @@ found.
   <v> is reviewed again`), unless the gate still fails or the version is
   still blocked, which fails the session.
 - **Take over.** `POST /api/v1/items/{n}/takeover`, by its owner or an
-  Admin, stops its session, holds it `taken_over` and answers `{branch,
-  remote}`, the remote without credentials (the fork on Parley).
+  Admin, stops its session, cancels its open decisions, holds it
+  `taken_over` and answers `{branch, remote}`, the remote without
+  credentials (the fork on Parley).
   `/give-back` then counts what the branch holds: a new head with every
   task done is the next version; the same head is gated and reviewed
   again, or, blocked, asks its owner again; anything else starts the

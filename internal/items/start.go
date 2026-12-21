@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
@@ -109,14 +110,25 @@ func (h *Handlers) startIfFinished(ctx context.Context, it Item) error {
 	}
 	waiting := it.DepsWaiting
 	if head != it.DepsCheckedAt {
+		if h.probeWaits(ctx, it.Number, head) {
+			return nil
+		}
 		if waiting, err = h.dependencies(ctx, it, ws, hb); err != nil {
+			h.probeFails(ctx, it.Number, head)
 			return err
 		}
+		h.probeFails(ctx, it.Number, "")
 	}
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		// The item may have moved while its dependencies were read.
+		// The item may have moved while its dependencies were read, and a
+		// session of it (a give-back's) may run with no step due.
 		cur, err := Load(ctx, tx, it.Number)
 		if err != nil || cur.State != StateReady || cur.Hold != "" || cur.StepDue != "" {
+			return err
+		}
+		var busy bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_item_sessions WHERE item_number = ? AND state = 'running')`,
+			it.Number).Scan(&busy); err != nil || busy {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET deps_checked_at_sha = ?, deps_waiting = ? WHERE number = ?`,
@@ -144,6 +156,40 @@ func (h *Handlers) startIfFinished(ctx context.Context, it Item) error {
 		h.Wake()
 	}
 	return nil
+}
+
+// probeRetry is how long a dependency probe that failed waits before it
+// runs again at the same head of the default branch.
+const probeRetry = time.Minute
+
+// probeFailure is a dependency probe that failed at head, at.
+type probeFailure struct {
+	head string
+	at   time.Time
+}
+
+// probeWaits reports whether item n's dependency probe failed at head
+// less than probeRetry ago, so that it is not run again yet.
+func (h *Handlers) probeWaits(ctx context.Context, n int64, head string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f, ok := h.probeFailed[n]
+	return ok && f.head == head && clock.From(ctx)().Sub(f.at) < probeRetry
+}
+
+// probeFails records that item n's dependency probe failed at head now;
+// "" forgets a failure.
+func (h *Handlers) probeFails(ctx context.Context, n int64, head string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if head == "" {
+		delete(h.probeFailed, n)
+		return
+	}
+	if h.probeFailed == nil {
+		h.probeFailed = map[int64]probeFailure{}
+	}
+	h.probeFailed[n] = probeFailure{head: head, at: clock.From(ctx)()}
 }
 
 // defaultHead reads the head of the workspace's default branch on its hub

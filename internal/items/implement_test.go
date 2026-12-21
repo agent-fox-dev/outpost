@@ -312,7 +312,20 @@ func TestImplement_Rejects(t *testing.T) {
 	for _, n := range []int64{waiting, 1, fresh} {
 		wantError(t, f.implement(t, f.a.Key, n), http.StatusConflict, "workspace w is paused")
 	}
+	// The hold comes before the paused workspace.
+	if r := f.Do(t, http.MethodPost, path+strconv.FormatInt(waiting, 10)+"/pause", f.a.Key, nil); r.Status != http.StatusOK {
+		t.Fatalf("pause: %d %s", r.Status, r.Body)
+	}
+	wantError(t, f.implement(t, f.a.Key, waiting), http.StatusConflict, "item is paused")
+	if r := f.Do(t, http.MethodPost, path+strconv.FormatInt(waiting, 10)+"/resume", f.a.Key, nil); r.Status != http.StatusOK {
+		t.Fatalf("resume: %d %s", r.Status, r.Body)
+	}
 	f.pauseWorkspace(t, false)
+
+	// The state comes before the dependencies.
+	f.exec(t, `UPDATE outpost_items SET state = 'reviewing' WHERE number = ?`, waiting)
+	wantError(t, f.implement(t, f.a.Key, waiting), http.StatusConflict, "item is reviewing")
+	f.exec(t, `UPDATE outpost_items SET state = 'ready' WHERE number = ?`, waiting)
 
 	// Nothing started on a refusal.
 	if n := len(f.claudeExecs(1)); n != 1 || f.sessions(t, 1, items.StepImplementer) != 1 {

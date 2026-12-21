@@ -259,11 +259,28 @@ func TestVersions_Counted(t *testing.T) {
 		}
 		want := fmt.Sprintf("change %d has no version for %s", change.Number, v.SHA[:7])
 		eventually(t, 20*time.Second, "the notice "+want, func() bool { return f.hasNotice(t, n, want) })
-		if got := len(p.RequestsTo(fakeparley.RouteChangeByCommit)); got != 4 {
-			t.Fatalf("the hub was asked %d times for the version, want 4", got)
+		// The gate's pending report asks once more, and finds none.
+		eventually(t, 20*time.Second, "the gate runs", func() bool { return len(f.gateExecs(n)) > 0 })
+		if got := len(p.RequestsTo(fakeparley.RouteChangeByCommit)); got != 5 {
+			t.Fatalf("the hub was asked %d times for the version, want 4 on the ticks and 1 by the pending report", got)
 		}
 		if c := len(f.noticesContaining(t, n, "has no version for")); c != 1 {
 			t.Fatalf("%d notices of the missing version, want 1", c)
+		}
+		// Once the hub knows the version, the gate's result is reported on
+		// it.
+		p.SetError(fakeparley.RouteChangeByCommit, 0, "")
+		f.gateQueue(t, n, agenttest.Gate{Verdict: "pass"})
+		f.gated(t, n, 1)
+		var reports []fakeparley.CheckReport
+		eventually(t, 10*time.Second, "the gate's report", func() bool {
+			reports = p.CheckReports("web")
+			return len(reports) > 0
+		})
+		v = f.versions(t, n)[0]
+		if len(reports) != 1 || reports[0].Name != gateCheck || reports[0].Status != "passed" || v.HubVersion == nil ||
+			reports[0].Version != *v.HubVersion {
+			t.Fatalf("the hub holds the reports %+v, want outpost-gate passed on the version %+v", reports, v)
 		}
 	})
 

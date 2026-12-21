@@ -3,6 +3,7 @@ package items_test
 import (
 	"net/http"
 	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
+	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
 // takeOverAnswer is POST /api/v1/items/{n}/takeover's answer.
@@ -185,6 +187,65 @@ func TestItem_TakeOverAndGiveBack(t *testing.T) {
 		eventually(t, 30*time.Second, "the planning give-back runs", func() bool { return f.sessions(t, planning, items.StepGivenBack) == 1 })
 		if c := f.sessions(t, planning, items.StepImplementer); c != 0 {
 			t.Fatalf("the planning item ran %d implementer sessions", c)
+		}
+
+		// A ready item given back starts its implementer.
+		ready := f.readyItem(t, "taken_over", "01")
+		f.afImpl(t, ready, sleeping)
+		f.giveBack(t, ready)
+		eventually(t, 30*time.Second, "the implementer starts", func() bool { return len(f.prompts(ready)) > 0 })
+		if it := f.item(t, ready); it.State != items.StateImplementing || it.Hold != "" {
+			t.Fatalf("item %d given back ready is %s held %q, want implementing", ready, it.State, it.Hold)
+		}
+
+		// A take-over cancels the item's open decisions; given back
+		// unchanged, its blocked version asks once again.
+		again := f.readyItem(t, "", "01")
+		f.afImpl(t, again, agenttest.AfImpl{Files: map[string]*string{"secrets/key.txt": agenttest.Text("k\n")}, Done: true})
+		f.blockedDecision(t, again)
+		f.takeOver(t, again)
+		openBlocked := func() int {
+			return f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE type = 'decision' AND kind = 'blocked' AND item_ref = ?
+				AND state = 'open'`, strconv.FormatInt(again, 10))
+		}
+		if c := openBlocked(); c != 0 {
+			t.Fatalf("item %d taken over keeps %d open blocked decisions", again, c)
+		}
+		f.giveBack(t, again)
+		eventually(t, 30*time.Second, "the blocked decision is raised again", func() bool { return openBlocked() > 0 })
+		time.Sleep(300 * time.Millisecond)
+		if c := openBlocked(); c != 1 {
+			t.Fatalf("item %d given back holds %d open blocked decisions, want 1", again, c)
+		}
+	})
+
+	t.Run("parley on a newer default branch", func(t *testing.T) {
+		t.Parallel()
+		f := newReviewFixture(t)
+		p := f.parleyWorkspace(t)
+		f.protect(t, "web", map[string]any{"glob": "secrets/**", "block": true})
+		web := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "web", "kind": "change", "package": "01"}))
+		n := web.Number
+		f.afImpl(t, n, sleeping)
+		f.gateQueue(t, n, passing)
+		f.reviewQueue(t, n, agree)
+		eventually(t, 30*time.Second, "the implementer runs", func() bool { return len(f.prompts(n)) > 0 })
+		f.takeOver(t, n)
+		// The default branch moves on with a blocked path, and the person
+		// moves the item's branch onto it before pushing their work.
+		upstream := p.Repo("web")
+		upstream.Commit(t, gitrepo.DefaultBranch, map[string]string{"secrets/upstream.txt": "u\n"}, "add a secret upstream")
+		fork := p.Repo("web--i" + strconv.FormatInt(n, 10))
+		branch := items.Branch(n)
+		cmd := exec.Command("git", "-C", fork.Dir, "fetch", "--quiet", upstream.Dir, "+refs/heads/"+gitrepo.DefaultBranch+":refs/heads/"+branch)
+		cmd.Env = gitrepo.Env()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("moving %s onto the new default branch: %v\n%s", branch, err, out)
+		}
+		fork.Commit(t, branch, map[string]string{"greeting.txt": "hello\n"}, "greet")
+		f.giveBack(t, n)
+		if g := f.gated(t, n, 1); g.Gate != "passed" {
+			t.Fatalf("item %d's version is %s, want passed: only greeting.txt left the default branch", n, g.Gate)
 		}
 	})
 

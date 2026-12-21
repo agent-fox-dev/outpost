@@ -163,3 +163,19 @@ func TestStart_Dependencies(t *testing.T) {
 		}
 	})
 }
+
+// A dependency probe that fails is not run again on every tick while the
+// default branch's head stays where it was.
+func TestStart_FailedProbeWaits(t *testing.T) {
+	t.Parallel()
+	f := newImplementFixture(t)
+	f.wantImplementer(t, 1, implementPrompt(".specs/02_greeting"))
+	f.local.FailExec("refs/remotes/item/", "the probe failed")
+	n := f.readyItem(t, "", "01")
+	eventually(t, 20*time.Second, "the probe runs", func() bool { return len(f.probesOf(n)) > 0 })
+	time.Sleep(time.Second)
+	if got := len(f.probesOf(n)); got != 1 || f.item(t, n).State != items.StateReady {
+		t.Fatalf("item %d ran %d dependency probes in a second at a 50 ms tick and is %s, want 1 and ready",
+			n, got, f.item(t, n).State)
+	}
+}

@@ -172,7 +172,10 @@ func gateVerdict(code int, out string) (string, string) {
 		switch {
 		case c.ExitCode == nil && c.Tail != "":
 			return CheckFailed, lastChars(msgGateTimeout+c.Tail, maxCheckSummary)
-		case c.ExitCode != nil && *c.ExitCode != 0 && c.Tail != "":
+		case c.ExitCode != nil && *c.ExitCode != 0:
+			if c.Tail == "" {
+				return CheckFailed, msgGateFailed
+			}
 			return CheckFailed, lastChars(c.Tail, maxCheckSummary)
 		}
 	}
@@ -194,6 +197,11 @@ func lastChars(s string, n int) string {
 // that refuses the report leaves a notice.
 func (h *Handlers) reportCheck(ctx context.Context, s *session, v *Version, name, status, summary string) {
 	c := s.item.Change
+	if s.hub != nil && s.ws.Hub == hub.KindParley && c != nil && v.HubVersion == nil {
+		if _, err := h.askHubVersion(ctx, s.item, v); err != nil {
+			h.log().Warn(msgHubVersionAskFailed, "item", s.item.Number, "error", err)
+		}
+	}
 	if s.hub == nil || (s.ws.Hub == hub.KindParley && (c == nil || v.HubVersion == nil)) {
 		return
 	}
@@ -210,6 +218,14 @@ func (h *Handlers) reportCheck(ctx context.Context, s *session, v *Version, name
 		}
 	}
 }
+
+// fetchDefault is a shell command fetching the default branch $1 of the
+// workspace's own repository at $2 into defaultRef: on Parley the item's
+// origin is its fork, whose default branch is not kept up to date.
+const fetchDefault = `git fetch --quiet "$2" "+refs/heads/$1:refs/remotes/outpost-default/$1"`
+
+// defaultRef is where fetchDefault leaves the default branch $1.
+const defaultRef = `refs/remotes/outpost-default/$1`
 
 // blockingPaths are the files the version at sha changes since it left
 // the default branch that a protected path of the workspace blocks, each
@@ -228,9 +244,13 @@ func (h *Handlers) blockingPaths(ctx context.Context, s *session, sha string) ([
 	if len(rules) == 0 {
 		return nil, nil
 	}
+	upstream, err := hubCloneURL(ctx, s.hub)
+	if err != nil {
+		return nil, err
+	}
 	code, out, err := h.runExec(ctx, s.container, engine.ExecSpec{
-		Cmd: []string{"sh", "-c", `git fetch --quiet origin "$1" && git diff --name-only "$(git merge-base "origin/$1" "$0")" "$0"`,
-			sha, s.ws.DefaultBranch},
+		Cmd: []string{"sh", "-c", fetchDefault + ` && git diff --name-only "$(git merge-base "` + defaultRef + `" "$0")" "$0"`,
+			sha, s.ws.DefaultBranch, upstream},
 		Env: baseEnv(s.hub.CloneEnv()), Workdir: agent.Workdir, User: agent.User,
 	}, nil)
 	if err != nil {
