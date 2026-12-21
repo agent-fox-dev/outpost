@@ -216,12 +216,17 @@ func TestGate_Reports(t *testing.T) {
 			if c == nil || v.HubVersion == nil {
 				t.Fatalf("item %d has the change %+v and the version %+v", tc.n, c, v)
 			}
+			// The result is stored, then reported.
 			var got []fakeparley.CheckReport
-			for _, r := range p.CheckReports("web") {
-				if r.Change == c.Number && r.Name == gateCheck {
-					got = append(got, r)
+			eventually(t, 10*time.Second, "the gate's reports", func() bool {
+				got = nil
+				for _, r := range p.CheckReports("web") {
+					if r.Change == c.Number && r.Name == gateCheck {
+						got = append(got, r)
+					}
 				}
-			}
+				return len(got) >= 2
+			})
 			want := []fakeparley.CheckReport{
 				{Change: c.Number, Version: *v.HubVersion, CheckResult: fakeparley.CheckResult{Name: gateCheck, Status: "pending", Summary: got0(got).Summary}},
 				{Change: c.Number, Version: *v.HubVersion, CheckResult: fakeparley.CheckResult{Name: gateCheck, Status: tc.status, Summary: tc.summ}},
@@ -248,12 +253,17 @@ func TestGate_Reports(t *testing.T) {
 			state, description string
 		}{{passing.Number, "success", "gate passed"}, {failing.Number, "failure", long[len(long)-fakegithub.MaxStatusDescription:]}} {
 			v := f.gated(t, tc.n, 1)
+			// The result is stored, then reported.
 			var got []fakegithub.Status
-			for _, s := range g.Statuses("acme/gh", v.SHA) {
-				if s.Context == gateCheck {
-					got = append(got, s)
+			eventually(t, 10*time.Second, "the gate's statuses", func() bool {
+				got = nil
+				for _, s := range g.Statuses("acme/gh", v.SHA) {
+					if s.Context == gateCheck {
+						got = append(got, s)
+					}
 				}
-			}
+				return len(got) >= 2
+			})
 			if len(got) != 2 || got[0].State != "pending" || got[1].State != tc.state || got[1].Description != tc.description {
 				t.Fatalf("item %d's gate statuses %+v, want pending then %s %q", tc.n, got, tc.state, tc.description)
 			}

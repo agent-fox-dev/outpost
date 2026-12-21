@@ -331,12 +331,17 @@ func TestReview_Version(t *testing.T) {
 				return len(v) == 1 && v[0].Review != "pending"
 			})
 			c := f.item(t, tc.n).Change
+			// The result is stored, then reported.
 			var got []fakeparley.CheckReport
-			for _, r := range p.CheckReports("web") {
-				if c != nil && r.Change == c.Number && r.Name == reviewCheck && r.Status != "pending" {
-					got = append(got, r)
+			eventually(t, 10*time.Second, "the review's report", func() bool {
+				got = nil
+				for _, r := range p.CheckReports("web") {
+					if c != nil && r.Change == c.Number && r.Name == reviewCheck && r.Status != "pending" {
+						got = append(got, r)
+					}
 				}
-			}
+				return len(got) >= 1
+			})
 			if len(got) != 1 || got[0].Status != tc.status || (tc.summary != "" && got[0].Summary != tc.summary) {
 				t.Fatalf("item %d's review reports %+v, want %s %q", tc.n, got, tc.status, tc.summary)
 			}
