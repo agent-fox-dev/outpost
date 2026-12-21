@@ -266,3 +266,47 @@ func TestSessionToken_RevokedWhenTheSessionEnds(t *testing.T) {
 		unauthorized(t2, n)
 	})
 }
+
+// A failed start revokes the session's tokens before the task shows
+// failed: the trigger counts, in the transaction that makes the task
+// failed, the tokens of its session that still work.
+func TestSessionToken_RevokedBeforeAFailedStartShowsFailed(t *testing.T) {
+	s := servertest.NewSessions(t)
+	db := s.DB().SqlDB
+	for _, q := range []string{
+		`CREATE TABLE live_when_failed (task_number INTEGER, live INTEGER)`,
+		`CREATE TRIGGER live_when_failed AFTER UPDATE OF state ON outpost_tasks
+		 WHEN NEW.state = 'failed' AND OLD.state <> 'failed'
+		 BEGIN
+		   INSERT INTO live_when_failed (task_number, live) VALUES (NEW.number,
+		     (SELECT COUNT(*) FROM pats WHERE revoked_at IS NULL AND token_id IN
+		       (SELECT token_id FROM outpost_session_tokens WHERE task_number = NEW.number)));
+		 END`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n := s.CreateTask(t, s.A.Key, "say 1")
+	s.WaitState(t, n, "idle")
+	var container string
+	if err := db.QueryRow(`SELECT container_id FROM outpost_tasks WHERE number = ?`, n).Scan(&container); err != nil {
+		t.Fatal(err)
+	}
+	s.Local.FailStart("no room for the container")
+	t.Cleanup(func() { s.Local.FailStart("") })
+	if err := s.Local.Remove(ctx, container); err != nil {
+		t.Fatal(err)
+	}
+	s.SendMessage(t, s.A.Key, n, "say 1", "")
+	s.WaitState(t, n, "failed")
+
+	var live int
+	if err := db.QueryRow(`SELECT live FROM live_when_failed WHERE task_number = ?`, n).Scan(&live); err != nil {
+		t.Fatalf("reading the tokens live when task %d became failed: %v", n, err)
+	}
+	if live != 0 {
+		t.Fatalf("task %d became failed with %d of its session's tokens still working", n, live)
+	}
+}
