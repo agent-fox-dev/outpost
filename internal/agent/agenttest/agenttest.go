@@ -77,6 +77,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -234,4 +235,91 @@ func copyFile(from, to string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// DefaultSpecaVersion is what a fake speca prints for --version until
+// SetSpecaVersion changes it.
+const DefaultSpecaVersion = "speca v1.6.3 (commit x, built y)"
+
+// Speca is a fake speca in a directory of one test, for an engine's PATH.
+type Speca struct {
+	// Dir holds the fake as speca.
+	Dir   string
+	t     testing.TB
+	built string
+}
+
+var (
+	specaOnce  sync.Once
+	specaBuilt string
+	specaErr   error
+)
+
+// InstallSpeca puts a fake speca printing DefaultSpecaVersion in a
+// directory of the test's own and answers its handle. The fake is built
+// once per test process, as Install's agent is.
+func InstallSpeca(t testing.TB) *Speca {
+	t.Helper()
+	specaOnce.Do(func() { specaBuilt, specaErr = buildSpeca() })
+	if specaErr != nil {
+		t.Fatalf("building the fake speca: %v", specaErr)
+	}
+	s := &Speca{Dir: t.TempDir(), t: t, built: specaBuilt}
+	s.SetSpecaVersion(DefaultSpecaVersion)
+	return s
+}
+
+// SetSpecaVersion makes the fake print out for --version, and puts it
+// back when RemoveSpeca took it away.
+func (s *Speca) SetSpecaVersion(out string) {
+	s.t.Helper()
+	if err := copyFile(s.built, filepath.Join(s.Dir, "speca")); err != nil {
+		s.t.Fatalf("installing the fake speca: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "version"), []byte(out+"\n"), 0o644); err != nil {
+		s.t.Fatalf("writing the fake speca's version: %v", err)
+	}
+}
+
+// RemoveSpeca replaces the fake with a stub that prints "speca: not
+// found" and exits 127, as a shell does for a command it cannot find.
+func (s *Speca) RemoveSpeca() {
+	s.t.Helper()
+	stub := "#!/bin/sh\necho 'speca: not found' >&2\nexit 127\n"
+	path := filepath.Join(s.Dir, "speca")
+	_ = os.Remove(path)
+	if err := os.WriteFile(path, []byte(stub), 0o755); err != nil {
+		s.t.Fatalf("removing the fake speca: %v", err)
+	}
+}
+
+// buildSpeca builds the fake speca into the system's temporary directory,
+// named after its source, which later processes reuse.
+func buildSpeca() (string, error) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("no source path")
+	}
+	src := filepath.Join(filepath.Dir(file), "fakespeca")
+	data, err := os.ReadFile(filepath.Join(src, "main.go"))
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	fmt.Fprintln(h, runtime.Version(), os.Getenv("GOFLAGS"))
+	h.Write(data)
+	path := filepath.Join(os.TempDir(), "outpost-fakespeca-"+hex.EncodeToString(h.Sum(nil))[:16])
+	if info, err := os.Stat(path); err == nil && info.Mode()&0o111 != 0 {
+		return path, nil
+	}
+	tmp := path + ".build-" + strconv.Itoa(os.Getpid())
+	cmd := exec.Command("go", "build", "-o", tmp, ".")
+	cmd.Dir = src
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	return path, nil
 }

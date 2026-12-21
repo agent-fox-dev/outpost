@@ -431,11 +431,16 @@ func (h *Handlers) register(c echo.Context) error {
 	}
 	hb := watchPolicy(opened)
 
-	items, err := runChecks(ctx, h.containers(), target{
+	t := target{
 		hub: hb, kind: r.kind, defaultBranch: r.defaultBranch, image: r.image,
 		healthCommand: r.healthCommand, healthTimeout: time.Duration(r.healthTimeoutS) * time.Second,
 		adoptPolicy: r.adoptPolicy, acceptWeak: r.acceptWeak,
-	})
+	}
+	items, err := runChecks(ctx, h.containers(), t)
+	if err != nil {
+		return answerCheck(err)
+	}
+	spec, err := probeSpec(ctx, h.containers(), t)
 	if err != nil {
 		return answerCheck(err)
 	}
@@ -451,7 +456,7 @@ func (h *Handlers) register(c echo.Context) error {
 		return answerHub(err)
 	}
 
-	id, err := h.insert(c, r, items, hubRules, ruleIDs)
+	id, err := h.insert(c, r, items, spec, hubRules, ruleIDs)
 	if err != nil {
 		removeRules(ctx, hb, written)
 		return err
@@ -469,9 +474,10 @@ func (h *Handlers) register(c echo.Context) error {
 
 // insert stores the registered workspace, with its credential sealed, its
 // protected rules under ids and the hub's own rules, in one transaction
-// that holds while the caller is still an Admin, and answers its id. A
+// that holds while the caller is still an Admin, with what the spec probe
+// found, and answers its id. A
 // name taken meanwhile answers 409.
-func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, hubRules []byte, ruleIDs []string) (string, error) {
+func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, spec Spec, hubRules []byte, ruleIDs []string) (string, error) {
 	ctx := c.Request().Context()
 	var sealed []byte
 	if len(r.credential) > 0 {
@@ -507,6 +513,9 @@ func (h *Handlers) insert(c echo.Context, r *registration, items itemsPolicy, hu
 			return err
 		} else if n == 0 {
 			return echo.NewHTTPError(http.StatusConflict, msgExists(r.name))
+		}
+		if err := storeSpec(ctx, tx, id, spec); err != nil {
+			return err
 		}
 		for i, p := range r.protected {
 			if _, err := insertProtected(ctx, tx, ruleIDs[i], id, p, by); err != nil {

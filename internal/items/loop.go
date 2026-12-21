@@ -63,12 +63,27 @@ const stopTimeout = 30 * time.Second
 // Options configure the item handlers and their loop.
 type Options struct {
 	// ItemTick is how often the loop starts the due steps; zero means
-	// ItemTick.
+	// ItemTick, and a negative one runs no loop, leaving the due steps to
+	// RunOnce and StartSession.
 	ItemTick time.Duration
 	// Now is the server's clock; nil means time.Now.
 	Now func() time.Time
 	// Logger is the server's logger; nil means slog.Default().
 	Logger *slog.Logger
+	// CPUs, MemoryMB and Network are those of a session's container, as
+	// a task's.
+	CPUs     float64
+	MemoryMB int
+	Network  string
+	// ProxyCA is the egress proxy's CA, which every session trusts, and
+	// CABundlePaths the paths of an image's CA bundle, as a task's.
+	ProxyCA       []byte
+	CABundlePaths []string
+	// EgressPort is the egress proxy's port and SessionURL the server's
+	// URL as sessions reach it; with no EgressPort a session gets no
+	// proxy.
+	EgressPort func() string
+	SessionURL func() string
 }
 
 // Handlers serves the item routes and runs the items' sessions.
@@ -89,13 +104,14 @@ type Handlers struct {
 	wg       sync.WaitGroup
 	wake     chan struct{}
 	stop     chan struct{}
-	// start runs item n's session of the step to its end.
-	start func(ctx context.Context, n int64, step Step) error
 }
 
-// running is a session that runs: cancel ends it.
+// running is a session that runs: cancel ends it, and its agent's turn
+// runs on the account, once known.
 type running struct {
-	cancel context.CancelFunc
+	cancel      context.CancelFunc
+	accountID   string
+	accountKind string
 }
 
 func (h *Handlers) log() *slog.Logger {
@@ -121,7 +137,7 @@ func (h *Handlers) context() context.Context {
 // and whenever Wake is called, until Stop.
 func (h *Handlers) StartLoop() {
 	h.mu.Lock()
-	if h.stop != nil || h.closed {
+	if h.stop != nil || h.closed || h.Options.ItemTick < 0 {
 		h.mu.Unlock()
 		return
 	}
@@ -221,7 +237,7 @@ func (h *Handlers) RunOnce(ctx context.Context) {
 // is starting already.
 func (h *Handlers) launch(ctx context.Context, n int64, step Step) {
 	h.mu.Lock()
-	if h.closed || h.start == nil || h.starting[n] {
+	if h.closed || h.starting[n] {
 		h.mu.Unlock()
 		return
 	}
@@ -230,7 +246,6 @@ func (h *Handlers) launch(ctx context.Context, n int64, step Step) {
 	}
 	h.starting[n] = true
 	h.wg.Add(1)
-	start := h.start
 	h.mu.Unlock()
 	go func() {
 		defer h.wg.Done()
@@ -239,7 +254,7 @@ func (h *Handlers) launch(ctx context.Context, n int64, step Step) {
 			delete(h.starting, n)
 			h.mu.Unlock()
 		}()
-		if err := start(context.WithoutCancel(ctx), n, step); err != nil {
+		if err := h.StartSession(context.WithoutCancel(ctx), n, step); err != nil {
 			h.log().Warn("items: a session", "item", n, "step", step, "error", err)
 		}
 	}()
@@ -290,9 +305,17 @@ func (h *Handlers) failRunning(ctx context.Context, cond string, args ...any) {
 }
 
 // RecoverAtStart marks failed the sessions a stopped server left running
-// and removes their containers. Their items' step due is kept, so the
-// loop starts the step again.
+// and removes their containers. Each one's step is due again on its item,
+// unless the item has moved on or has another step due, so the loop starts
+// the step again.
 func (h *Handlers) RecoverAtStart(ctx context.Context) {
+	if _, err := h.DB.SqlDB.ExecContext(ctx, `UPDATE outpost_items SET step_due = (
+			SELECT s.step FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running'
+			ORDER BY s.started_at DESC LIMIT 1)
+		WHERE step_due = '' AND state NOT IN ('done', 'abandoned')
+		AND EXISTS (SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`); err != nil {
+		h.log().Warn("items: taking up the sessions of the stopped server", "error", err)
+	}
 	h.failRunning(ctx, `1 = 1`)
 }
 

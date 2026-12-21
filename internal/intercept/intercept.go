@@ -55,6 +55,12 @@ func (i *Interceptor) log() *slog.Logger {
 // cannot; then it answers 200 and serves each request of the connection
 // until either side closes it.
 func (i *Interceptor) ServeConnect(ctx context.Context, task int64, hostport string, client net.Conn) {
+	i.ServeConnectFrom(ctx, i.Source, task, hostport, client)
+}
+
+// ServeConnectFrom serves a CONNECT as ServeConnect does, with the
+// credentials of n in src: a task's of the runner, or an item session's.
+func (i *Interceptor) ServeConnectFrom(ctx context.Context, src Source, n int64, hostport string, client net.Conn) {
 	defer client.Close()
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -80,7 +86,7 @@ func (i *Interceptor) ServeConnect(ctx context.Context, task int64, hostport str
 		return
 	}
 	defer conn.Close()
-	i.serve(ctx, task, host, conn, upstream)
+	i.serve(ctx, func(name string) (string, bool) { return src.Credential(ctx, n, name) }, host, conn, upstream)
 }
 
 // dialHost opens TLS to the bound host, verified with the roots.
@@ -105,10 +111,9 @@ func (i *Interceptor) dialHost(ctx context.Context, hostport, host string) (*tls
 }
 
 // serve forwards the requests of the client's connection to the host, one
-// at a time.
-func (i *Interceptor) serve(ctx context.Context, task int64, host string, client, upstream net.Conn) {
+// at a time, the placeholders answered by lookup.
+func (i *Interceptor) serve(ctx context.Context, lookup func(name string) (string, bool), host string, client, upstream net.Conn) {
 	in, back := bufio.NewReader(client), bufio.NewReader(upstream)
-	lookup := func(name string) (string, bool) { return i.Source.Credential(ctx, task, name) }
 	for {
 		req, err := http.ReadRequest(in)
 		if err != nil {

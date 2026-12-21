@@ -35,9 +35,9 @@ const (
 	cloneDir    = VolumeMount + "/repo.tmp"
 )
 
-// rootPreparation gives the volume to the user every exec after it runs
+// RootPreparation gives the volume to the user every exec after it runs
 // as, unless it is theirs already. It runs as root on every start.
-const rootPreparation = `[ "$(stat -c %u:%g /outpost)" = 1000:1000 ] || chown 1000:1000 /outpost`
+const RootPreparation = `[ "$(stat -c %u:%g /outpost)" = 1000:1000 ] || chown 1000:1000 /outpost`
 
 // rootUser is the user of the root preparation.
 const rootUser = "0:0"
@@ -702,7 +702,7 @@ func (r *Runner) prepare(ctx context.Context, t *task, ws workspaces.Session, id
 		what string
 		spec engine.ExecSpec
 	}{
-		{"preparing the volume", engine.ExecSpec{Cmd: []string{"sh", "-c", rootPreparation},
+		{"preparing the volume", engine.ExecSpec{Cmd: []string{"sh", "-c", RootPreparation},
 			Env: map[string]string{"PATH": agent.Path}, User: rootUser}},
 		{"making HOME", engine.ExecSpec{Cmd: []string{"mkdir", "-p", agent.Home},
 			Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User}},

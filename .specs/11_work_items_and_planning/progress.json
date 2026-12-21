@@ -3,7 +3,7 @@
   "spec_id": "11",
   "spec_name": "work_items_and_planning",
   "schema_version": 3,
-  "updated_at": "2026-12-21T07:19:44Z",
+  "updated_at": "2026-12-21T07:35:51Z",
   "activation": {
     "profile": "full",
     "intent_hash": "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad",
@@ -235,7 +235,147 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/specver:TestSupported",
+              "failed": {
+                "at": "2026-12-21T07:25:28Z",
+                "tree": "3d65c7a5b44c0efe45717d6d9c4d013365e8ee09",
+                "commit": "b64bad3b790cc4144bdd67b298e79b6f033e392d",
+                "patch": "946ec2066b14dc74c37ce4c19d55be8d6b1539ba2d1b83001a153d5936bc4818"
+              },
+              "passed": {
+                "at": "2026-12-21T07:35:47Z",
+                "tree": "d8308b393b962da5fa1439a61f6ff040db1113b8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/specver/specver_test.go",
+              "red": "19c77f56bcd8493c6a428f8c18889a7eaac5fdae54c740773c1d678217bfa4c4"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "gofmt only: the file was formatted after its red run; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestWorkspace_SpecProbe",
+              "failed": {
+                "at": "2026-12-21T07:25:28Z",
+                "tree": "3d65c7a5b44c0efe45717d6d9c4d013365e8ee09",
+                "commit": "b64bad3b790cc4144bdd67b298e79b6f033e392d",
+                "patch": "946ec2066b14dc74c37ce4c19d55be8d6b1539ba2d1b83001a153d5936bc4818"
+              },
+              "passed": {
+                "at": "2026-12-21T07:35:47Z",
+                "tree": "d8308b393b962da5fa1439a61f6ff040db1113b8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/specversion_test.go",
+              "red": "b51aec1aa8abeac02b6cbd4458960fc1aeb78977b3f39804ecf294949dfacfa5",
+              "green": "5051422b7d7bb359d13ba194dd983d307fe35522c9a20b789d6319855c2ca173"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "gofmt only: the file was formatted after its red run; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestSession_RefusesSpec",
+              "failed": {
+                "at": "2026-12-21T07:25:28Z",
+                "tree": "3d65c7a5b44c0efe45717d6d9c4d013365e8ee09",
+                "commit": "b64bad3b790cc4144bdd67b298e79b6f033e392d",
+                "patch": "946ec2066b14dc74c37ce4c19d55be8d6b1539ba2d1b83001a153d5936bc4818"
+              },
+              "passed": {
+                "at": "2026-12-21T07:35:47Z",
+                "tree": "d8308b393b962da5fa1439a61f6ff040db1113b8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/specversion_test.go",
+              "red": "b51aec1aa8abeac02b6cbd4458960fc1aeb78977b3f39804ecf294949dfacfa5",
+              "green": "5051422b7d7bb359d13ba194dd983d307fe35522c9a20b789d6319855c2ca173"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/agent/agenttest/agenttest.go",
+          "sha256": "433cafdb8f9860ffb5c1e9c559ac8bb81113ffb6c45d18a1b76a6fed4a82a232"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "a7f2c27590b2892e676e6563112a8062892c43c92bb3599ca2a59260dc919754"
+        },
+        {
+          "path": "internal/agent/agenttest/fakespeca/main.go",
+          "sha256": "10319627a9b0f57913ae747cb803dd009117f745361f81bb4b2c7c7233281cc9"
+        },
+        {
+          "path": "internal/agent/agenttest/testdata/package/prd.md",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/agenttest/testdata/package/requirements.json",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/agenttest/testdata/package/tasks.json",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "e1eda34fc65df801e8bdd0a7f5cdd5ce942aa359b2f947b60e91e8d4720fa2c1"
+        },
+        {
+          "path": "internal/items/session.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/specversion_test.go",
+          "sha256": "b51aec1aa8abeac02b6cbd4458960fc1aeb78977b3f39804ecf294949dfacfa5"
+        },
+        {
+          "path": "internal/specver/specver.go",
+          "sha256": "5e7a3deb4e2daafcc8f72513e1077d1b647701506c001ca0a4eac5244f9c780f"
+        },
+        {
+          "path": "internal/specver/specver_realspec_test.go",
+          "sha256": "552b7c294bb3860ee90746f6eec3f3a3d4166ad1c07c28ee1df209d0f5dbfcb1"
+        },
+        {
+          "path": "internal/specver/specver_test.go",
+          "sha256": "19c77f56bcd8493c6a428f8c18889a7eaac5fdae54c740773c1d678217bfa4c4"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "8b62fc6bc239b756d542ce8442472e8676ff32399853f0f3396cd3891f091f59"
+        },
+        {
+          "path": "internal/workspaces/checks.go",
+          "sha256": "02966f09485a2dea14e548ac7c62559b7f7811590e7c19fc1afcc476244adb46"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "93d6ee8681e22d167cbbe77f441215679420add2cf84273ad56f6fc74f3b3a28"
+        }
+      ]
     },
     {
       "id": 3,

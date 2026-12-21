@@ -152,6 +152,36 @@ type View struct {
 	Paused         bool                      `json:"paused"`
 	AllowedHosts   []string                  `json:"allowed_hosts"`
 	Warnings       []string                  `json:"warnings"`
+	Spec           SpecView                  `json:"spec"`
+}
+
+// SpecView is a workspace's spec as the API answers it: whether its
+// default branch holds .specs/, the version of speca its image holds (null
+// when it holds none, or none could be read), whether Outpost supports
+// it, and the problem the last probe or item session found.
+type SpecView struct {
+	Root      bool    `json:"root"`
+	Version   *string `json:"version"`
+	Supported bool    `json:"supported"`
+	Problem   string  `json:"problem"`
+}
+
+// Spec is a workspace's spec as stored; Version is "" for none.
+type Spec struct {
+	Root      bool
+	Version   string
+	Supported bool
+	Problem   string
+}
+
+// view is the spec as the API answers it.
+func (s Spec) view() SpecView {
+	v := SpecView{Root: s.Root, Supported: s.Supported, Problem: s.Problem}
+	if s.Version != "" {
+		version := s.Version
+		v.Version = &version
+	}
+	return v
 }
 
 // workspace is a stored workspace.
@@ -179,13 +209,15 @@ type workspace struct {
 	AllowedHosts []string
 	// HubRules are the paths of the hub's own policy, as last read.
 	HubRules []ProtectedPath
+	// Spec is what the last spec probe found.
+	Spec Spec
 }
 
 // columns are the columns a workspace is read from, in the order scan
 // takes them.
 const columns = `id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
 	health_timeout_s, image, credential, items_allowed, items_reason, weak_policy, state,
-	state_reason, models, paused, hub_rules, allowed_hosts`
+	state_reason, models, paused, hub_rules, allowed_hosts, spec_root, spec_version, spec_supported, spec_problem`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -195,7 +227,8 @@ func scan(row scanner) (*workspace, error) {
 	var models, hubRules, hosts string
 	if err := row.Scan(&w.ID, &w.Name, &w.Hub, &w.Repo, &w.HubURL, &w.CredentialUser, &w.DefaultBranch,
 		&w.HealthCommand, &w.HealthTimeoutS, &w.Image, &w.Credential, &w.ItemsAllowed, &w.ItemsReason,
-		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules, &hosts); err != nil {
+		&w.WeakPolicy, &w.State, &w.StateReason, &models, &w.Paused, &hubRules, &hosts,
+		&w.Spec.Root, &w.Spec.Version, &w.Spec.Supported, &w.Spec.Problem); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(hosts), &w.AllowedHosts); err != nil || w.AllowedHosts == nil {
@@ -278,6 +311,7 @@ func (h *Handlers) view(ctx context.Context, q querier, w *workspace) (View, err
 		ItemsAllowed: w.ItemsAllowed, ItemsReason: w.ItemsReason, WeakPolicy: w.WeakPolicy,
 		RequiredChecks: requiredChecks(w), Capabilities: hb.Capabilities(),
 		ProtectedPaths: paths, Models: w.Models, Paused: w.Paused, Warnings: []string{}, AllowedHosts: w.AllowedHosts,
+		Spec: w.Spec.view(),
 	}
 	if len(v.ProtectedPaths) == 0 {
 		v.Warnings = append(v.Warnings, WarnNoProtectedPath)

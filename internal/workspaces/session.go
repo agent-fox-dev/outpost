@@ -20,6 +20,8 @@ type Session struct {
 	DefaultBranch string
 	Image         string
 	Spec          hub.Spec
+	// Models are the workspace's models by role.
+	Models map[string]Model
 }
 
 // ForSession reads the workspace ref names, by id, else by name, with its
@@ -35,6 +37,6 @@ func ForSession(ctx context.Context, db *sql.DB, v *vault.Vault, ref string) (Se
 	}
 	return Session{
 		ID: w.ID, Name: w.Name, Hub: w.Hub, Repo: w.Repo, HubURL: w.HubURL,
-		DefaultBranch: w.DefaultBranch, Image: w.Image, Spec: spec,
+		DefaultBranch: w.DefaultBranch, Image: w.Image, Spec: spec, Models: w.Models,
 	}, nil
 }

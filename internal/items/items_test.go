@@ -13,11 +13,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/items"
+	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -34,6 +36,7 @@ type fixture struct {
 	*servertest.Server
 	local         *enginetest.Local
 	clock         *servertest.Clock
+	speca         *agenttest.Speca
 	admin, a, b   member
 	repoW, repoV  *gitrepo.Repo
 	wID, vID      string
@@ -44,9 +47,14 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
 	t.Helper()
 	local := enginetest.New()
 	t.Cleanup(func() { _ = local.Close() })
+	speca := agenttest.InstallSpeca(t)
+	local.PathDirs(speca.Dir)
 	clock := servertest.NewClock()
-	f := &fixture{local: local, clock: clock}
-	f.Server = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local), servertest.WithClock(clock)}, opts...)...)
+	f := &fixture{local: local, clock: clock, speca: speca}
+	// No loop runs unless a test asks for one: the tests start the
+	// sessions they look at.
+	noLoop := servertest.WithOptions(func(o *server.Options) { o.ItemTick = -1 })
+	f.Server = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local), servertest.WithClock(clock), noLoop}, opts...)...)
 	f.admin.ID, f.admin.Key = f.AdminKey(t)
 	f.admin.Login = "admin"
 	f.a.ID, f.a.Key = f.MakeMember(t, "a")

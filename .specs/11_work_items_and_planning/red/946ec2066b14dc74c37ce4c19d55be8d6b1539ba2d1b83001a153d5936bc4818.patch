@@ -1,0 +1,720 @@
+diff --git a/internal/agent/agenttest/agenttest.go b/internal/agent/agenttest/agenttest.go
+index 97ab44d..156cc8b 100644
+--- a/internal/agent/agenttest/agenttest.go
++++ b/internal/agent/agenttest/agenttest.go
+@@ -77,6 +77,7 @@ import (
+ 	"os/exec"
+ 	"path/filepath"
+ 	"runtime"
++	"strconv"
+ 	"sync"
+ 	"testing"
+ 	"time"
+@@ -235,3 +236,90 @@ func copyFile(from, to string) error {
+ 	}
+ 	return out.Close()
+ }
++
++// DefaultSpecaVersion is what a fake speca prints for --version until
++// SetSpecaVersion changes it.
++const DefaultSpecaVersion = "speca v1.6.3 (commit x, built y)"
++
++// Speca is a fake speca in a directory of one test, for an engine's PATH.
++type Speca struct {
++	// Dir holds the fake as speca.
++	Dir   string
++	t     testing.TB
++	built string
++}
++
++var (
++	specaOnce  sync.Once
++	specaBuilt string
++	specaErr   error
++)
++
++// InstallSpeca puts a fake speca printing DefaultSpecaVersion in a
++// directory of the test's own and answers its handle. The fake is built
++// once per test process, as Install's agent is.
++func InstallSpeca(t testing.TB) *Speca {
++	t.Helper()
++	specaOnce.Do(func() { specaBuilt, specaErr = buildSpeca() })
++	if specaErr != nil {
++		t.Fatalf("building the fake speca: %v", specaErr)
++	}
++	s := &Speca{Dir: t.TempDir(), t: t, built: specaBuilt}
++	s.SetSpecaVersion(DefaultSpecaVersion)
++	return s
++}
++
++// SetSpecaVersion makes the fake print out for --version, and puts it
++// back when RemoveSpeca took it away.
++func (s *Speca) SetSpecaVersion(out string) {
++	s.t.Helper()
++	if err := copyFile(s.built, filepath.Join(s.Dir, "speca")); err != nil {
++		s.t.Fatalf("installing the fake speca: %v", err)
++	}
++	if err := os.WriteFile(filepath.Join(s.Dir, "version"), []byte(out+"\n"), 0o644); err != nil {
++		s.t.Fatalf("writing the fake speca's version: %v", err)
++	}
++}
++
++// RemoveSpeca replaces the fake with a stub that prints "speca: not
++// found" and exits 127, as a shell does for a command it cannot find.
++func (s *Speca) RemoveSpeca() {
++	s.t.Helper()
++	stub := "#!/bin/sh\necho 'speca: not found' >&2\nexit 127\n"
++	path := filepath.Join(s.Dir, "speca")
++	_ = os.Remove(path)
++	if err := os.WriteFile(path, []byte(stub), 0o755); err != nil {
++		s.t.Fatalf("removing the fake speca: %v", err)
++	}
++}
++
++// buildSpeca builds the fake speca into the system's temporary directory,
++// named after its source, which later processes reuse.
++func buildSpeca() (string, error) {
++	_, file, _, ok := runtime.Caller(0)
++	if !ok {
++		return "", fmt.Errorf("no source path")
++	}
++	src := filepath.Join(filepath.Dir(file), "fakespeca")
++	data, err := os.ReadFile(filepath.Join(src, "main.go"))
++	if err != nil {
++		return "", err
++	}
++	h := sha256.New()
++	fmt.Fprintln(h, runtime.Version(), os.Getenv("GOFLAGS"))
++	h.Write(data)
++	path := filepath.Join(os.TempDir(), "outpost-fakespeca-"+hex.EncodeToString(h.Sum(nil))[:16])
++	if info, err := os.Stat(path); err == nil && info.Mode()&0o111 != 0 {
++		return path, nil
++	}
++	tmp := path + ".build-" + strconv.Itoa(os.Getpid())
++	cmd := exec.Command("go", "build", "-o", tmp, ".")
++	cmd.Dir = src
++	if out, err := cmd.CombinedOutput(); err != nil {
++		return "", fmt.Errorf("go build: %v\n%s", err, out)
++	}
++	if err := os.Rename(tmp, path); err != nil {
++		return "", err
++	}
++	return path, nil
++}
+diff --git a/internal/agent/agenttest/fakespeca/main.go b/internal/agent/agenttest/fakespeca/main.go
+new file mode 100644
+index 0000000..19f27de
+--- /dev/null
++++ b/internal/agent/agenttest/fakespeca/main.go
+@@ -0,0 +1,167 @@
++// Command fakespeca stands in for speca in tests. It prints the version
++// in the file "version" beside its executable for --version, and serves
++// the calls Outpost makes on a package of the spec root .specs in the
++// current directory:
++//
++//	speca <NN> --validate       {ok, result: {spec_dir, valid, validation: {errors: [{check, message}]}}},
++//	                            failing each rule named on a line of $HOME/.fake-validate
++//	speca <NN> --status active  activates the package as speca does: prd.md's
++//	                            status and intent_hash, the render and progress.json
++//	speca <NN>                  {ok, result: {spec_dir, spec_id, spec_name, title, status}}
++package main
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"time"
++)
++
++func main() { os.Exit(run(os.Args[1:])) }
++
++func run(args []string) int {
++	if len(args) == 1 && args[0] == "--version" {
++		exe, err := os.Executable()
++		if err != nil {
++			return fail("speca: %v", err)
++		}
++		v, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "version"))
++		if err != nil {
++			return fail("speca: %v", err)
++		}
++		fmt.Println(strings.TrimRight(string(v), "\n"))
++		return 0
++	}
++	if len(args) == 0 {
++		return fail("speca: no package named")
++	}
++	dir, err := find(args[0])
++	if err != nil {
++		return answerError("resolve", err.Error(), 2)
++	}
++	switch {
++	case len(args) == 1:
++		return status(dir)
++	case len(args) == 2 && args[1] == "--validate":
++		return validate(dir)
++	case len(args) == 3 && args[1] == "--status" && args[2] == "active":
++		return activate(dir)
++	}
++	return fail("speca: the fake does not take %q", strings.Join(args, " "))
++}
++
++func fail(format string, args ...any) int {
++	fmt.Fprintf(os.Stderr, format+"\n", args...)
++	return 1
++}
++
++// answer writes speca's envelope of a result.
++func answer(result map[string]any) int {
++	out, _ := json.Marshal(map[string]any{"ok": true, "result": result})
++	fmt.Println(string(out))
++	return 0
++}
++
++func answerError(stage, message string, code int) int {
++	out, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]any{"stage": stage, "message": message}})
++	fmt.Println(string(out))
++	return code
++}
++
++// find resolves a package by its number or directory name under .specs.
++func find(ref string) (string, error) {
++	ref = strings.TrimPrefix(strings.TrimSuffix(ref, "/"), ".specs/")
++	entries, err := os.ReadDir(".specs")
++	if err != nil {
++		return "", fmt.Errorf("no spec root .specs")
++	}
++	for _, e := range entries {
++		if e.IsDir() && (e.Name() == ref || strings.HasPrefix(e.Name(), ref+"_")) {
++			return filepath.Join(".specs", e.Name()), nil
++		}
++	}
++	return "", fmt.Errorf("%s names no spec package", ref)
++}
++
++var frontField = regexp.MustCompile(`(?m)^(spec_id|spec_name|title|status|intent_hash): *"?([^"\n]*)"?$`)
++
++// front reads the fields of prd.md's frontmatter.
++func front(dir string) (map[string]string, string, error) {
++	data, err := os.ReadFile(filepath.Join(dir, "prd.md"))
++	if err != nil {
++		return nil, "", err
++	}
++	fields := map[string]string{}
++	for _, m := range frontField.FindAllStringSubmatch(string(data), -1) {
++		if _, seen := fields[m[1]]; !seen {
++			fields[m[1]] = m[2]
++		}
++	}
++	return fields, string(data), nil
++}
++
++func status(dir string) int {
++	f, _, err := front(dir)
++	if err != nil {
++		return answerError("load", err.Error(), 1)
++	}
++	return answer(map[string]any{"spec_dir": dir, "spec_id": f["spec_id"], "spec_name": f["spec_name"],
++		"title": f["title"], "status": f["status"]})
++}
++
++func validate(dir string) int {
++	if _, _, err := front(dir); err != nil {
++		return answerError("load", err.Error(), 1)
++	}
++	errs := []map[string]string{}
++	if data, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".fake-validate")); err == nil {
++		for _, rule := range strings.Fields(string(data)) {
++			errs = append(errs, map[string]string{"check": rule, "message": "rule " + rule + " fails"})
++		}
++	}
++	return answer(map[string]any{"spec_dir": dir, "valid": len(errs) == 0,
++		"validation": map[string]any{"valid": len(errs) == 0, "error_count": len(errs), "errors": errs}})
++}
++
++func activate(dir string) int {
++	f, prd, err := front(dir)
++	if err != nil {
++		return answerError("load", err.Error(), 1)
++	}
++	if f["status"] != "draft" {
++		return answerError("status", "the package is "+f["status"]+", not draft", 1)
++	}
++	sum := sha256.Sum256([]byte(prd))
++	hash := hex.EncodeToString(sum[:])
++	prd = strings.Replace(prd, `status: "draft"`, `status: "active"`, 1)
++	prd = regexp.MustCompile(`(?m)^intent_hash: .*$`).ReplaceAllString(prd, `intent_hash: "`+hash+`"`)
++	if err := os.WriteFile(filepath.Join(dir, "prd.md"), []byte(prd), 0o644); err != nil {
++		return answerError("write", err.Error(), 1)
++	}
++	// The library writes the requirements again in its own encoding.
++	if data, err := os.ReadFile(filepath.Join(dir, "requirements.json")); err == nil {
++		var v any
++		if json.Unmarshal(data, &v) == nil {
++			out, _ := json.MarshalIndent(v, "", "  ")
++			_ = os.WriteFile(filepath.Join(dir, "requirements.json"), append(out, '\n'), 0o644)
++		}
++	}
++	render := "# " + f["title"] + "\n\nstatus: active\n"
++	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(render), 0o644); err != nil {
++		return answerError("write", err.Error(), 1)
++	}
++	progress, _ := json.MarshalIndent(map[string]any{
++		"spec_id": f["spec_id"], "spec_name": f["spec_name"], "schema_version": 3,
++		"updated_at": time.Now().UTC().Format(time.RFC3339), "activation": map[string]any{"intent_hash": hash},
++		"tasks": map[string]any{},
++	}, "", "  ")
++	if err := os.WriteFile(filepath.Join(dir, "progress.json"), append(progress, '\n'), 0o644); err != nil {
++		return answerError("write", err.Error(), 1)
++	}
++	return answer(map[string]any{"spec_dir": dir, "status": "active", "intent_hash": hash})
++}
+diff --git a/internal/items/items_test.go b/internal/items/items_test.go
+index 3caec30..c244733 100644
+--- a/internal/items/items_test.go
++++ b/internal/items/items_test.go
+@@ -13,6 +13,7 @@ import (
+ 
+ 	"github.com/google/uuid"
+ 
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+ 	"github.com/agent-fox-dev/outpost/internal/asks"
+ 	"github.com/agent-fox-dev/outpost/internal/engine"
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+@@ -34,6 +35,7 @@ type fixture struct {
+ 	*servertest.Server
+ 	local         *enginetest.Local
+ 	clock         *servertest.Clock
++	speca         *agenttest.Speca
+ 	admin, a, b   member
+ 	repoW, repoV  *gitrepo.Repo
+ 	wID, vID      string
+@@ -44,8 +46,10 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
+ 	t.Helper()
+ 	local := enginetest.New()
+ 	t.Cleanup(func() { _ = local.Close() })
++	speca := agenttest.InstallSpeca(t)
++	local.PathDirs(speca.Dir)
+ 	clock := servertest.NewClock()
+-	f := &fixture{local: local, clock: clock}
++	f := &fixture{local: local, clock: clock, speca: speca}
+ 	f.Server = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local), servertest.WithClock(clock)}, opts...)...)
+ 	f.admin.ID, f.admin.Key = f.AdminKey(t)
+ 	f.admin.Login = "admin"
+diff --git a/internal/items/loop.go b/internal/items/loop.go
+index e6f0770..f013afd 100644
+--- a/internal/items/loop.go
++++ b/internal/items/loop.go
+@@ -2,6 +2,7 @@ package items
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"log/slog"
+ 	"strconv"
+ 	"sync"
+@@ -317,3 +318,10 @@ func HeldNumbers(ctx context.Context, q Querier, workspaceID string) ([]int, err
+ 	}
+ 	return out, rows.Err()
+ }
++
++// StartSession runs item n's session of the step to its end. It is the
++// one entry that starts a session; it does not wait for this task's
++// implementation.
++func (h *Handlers) StartSession(ctx context.Context, n int64, step Step) error {
++	return errors.New("not implemented")
++}
+diff --git a/internal/items/specversion_test.go b/internal/items/specversion_test.go
+new file mode 100644
+index 0000000..37ab320
+--- /dev/null
++++ b/internal/items/specversion_test.go
+@@ -0,0 +1,245 @@
++package items_test
++
++import (
++	"context"
++	"net/http"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/items"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// The problems of a spec the lane cannot drive.
++const (
++	unsupported201 = "spec 2.0.1 is not supported; supported: >= 1.6.3, < 2.0"
++	specNotFound   = "spec not found in the workspace image"
++)
++
++// specView is a workspace's spec as its view shows it.
++type specView struct {
++	Root      bool    `json:"root"`
++	Version   *string `json:"version"`
++	Supported bool    `json:"supported"`
++	Problem   string  `json:"problem"`
++}
++
++// basePackage is an active package for a spec root.
++var basePackage = map[string]string{
++	".specs/01_base/prd.md": "---\nspec_id: \"01\"\nspec_name: \"base\"\ntitle: \"Base\"\nstatus: \"active\"\n---\n\n# Base\n\n## Intent\n\nThe base.\n",
++	".specs/01_base/requirements.json": "{}\n",
++	".specs/01_base/tasks.json":        "{}\n",
++}
++
++// registerFiles registers a Git workspace whose main branch holds the
++// files, without touching its spec root.
++func (f *fixture) registerFiles(t *testing.T, name string, files map[string]string) {
++	t.Helper()
++	repo := gitrepo.New(t)
++	if len(files) > 0 {
++		repo.Commit(t, "main", files, "add the files")
++	}
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
++	r := f.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
++		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
++		"health_command": "test -f README.md", "image": "registry.test/outpost/app:1",
++	})
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering workspace %s: status %d: %s", name, r.Status, r.Body)
++	}
++}
++
++// spec reads the workspace's spec from its view.
++func (f *fixture) spec(t *testing.T, name string) specView {
++	t.Helper()
++	r := f.Do(t, http.MethodGet, "/api/v1/workspaces/"+name, f.admin.Key, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("reading workspace %s: status %d: %s", name, r.Status, r.Body)
++	}
++	var v struct {
++		Spec *specView `json:"spec"`
++	}
++	r.JSON(t, &v)
++	if v.Spec == nil {
++		t.Fatalf("workspace %s shows no spec: %s", name, r.Body)
++	}
++	return *v.Spec
++}
++
++func (f *fixture) recheck(t *testing.T, name string) {
++	t.Helper()
++	if r := f.Do(t, http.MethodPost, "/api/v1/workspaces/"+name+"/recheck", f.admin.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("rechecking workspace %s: status %d: %s", name, r.Status, r.Body)
++	}
++}
++
++func wantSpec(t *testing.T, got specView, root bool, version string, supported bool, problem string) {
++	t.Helper()
++	gotVersion := "<null>"
++	if got.Version != nil {
++		gotVersion = *got.Version
++	}
++	if got.Root != root || gotVersion != version || got.Supported != supported || got.Problem != problem {
++		t.Fatalf("spec = {root %v, version %s, supported %v, problem %q}, want {root %v, version %s, supported %v, problem %q}",
++			got.Root, gotVersion, got.Supported, got.Problem, root, version, supported, problem)
++	}
++}
++
++func TestWorkspace_SpecProbe(t *testing.T) {
++	f := newFixture(t)
++	f.registerFiles(t, "s", basePackage)
++	wantSpec(t, f.spec(t, "s"), true, "1.6.3", true, "")
++
++	f.registerFiles(t, "plain", nil)
++	wantSpec(t, f.spec(t, "plain"), false, "1.6.3", true, "")
++
++	f.speca.SetSpecaVersion("speca v2.0.1")
++	f.recheck(t, "s")
++	wantSpec(t, f.spec(t, "s"), true, "2.0.1", false, unsupported201)
++
++	f.speca.RemoveSpeca()
++	f.recheck(t, "s")
++	wantSpec(t, f.spec(t, "s"), true, "<null>", false, specNotFound)
++
++	// The probe's containers and volumes are gone.
++	for _, c := range f.local.Containers() {
++		if !c.Removed {
++			t.Errorf("container %s (%s) was left", c.ID, c.Name)
++		}
++	}
++	for _, v := range f.local.Volumes() {
++		if strings.HasPrefix(v, "outpost-spec-") {
++			t.Errorf("volume %s was left", v)
++		}
++	}
++
++	r := f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{
++		"workspace": "plain", "kind": "feature", "title": "T", "text": "Do T"})
++	wantError(t, r, http.StatusConflict, "initialise spec first")
++}
++
++// planning creates an unplanned item of A on w and moves it to planning
++// with no step due, so that the loop leaves it to the test.
++func (f *fixture) planning(t *testing.T, title string) int64 {
++	t.Helper()
++	n := f.newItem(t, f.a, "w", title).Number
++	move(t, f, n, items.EventPlan)
++	return n
++}
++
++// thread answers the texts of the item's thread.
++func (f *fixture) threadTexts(t *testing.T, n int64) []string {
++	t.Helper()
++	rows, err := f.DB().SqlDB.Query(`SELECT n.text FROM outpost_item_thread t JOIN outpost_item_notices n ON n.id = t.ref_id
++		WHERE t.item_number = ? AND t.type = 'notice' ORDER BY t.id`, n)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []string
++	for rows.Next() {
++		var s string
++		if err := rows.Scan(&s); err != nil {
++			t.Fatal(err)
++		}
++		out = append(out, s)
++	}
++	return out
++}
++
++func hasText(texts []string, want string) bool {
++	for _, s := range texts {
++		if s == want {
++			return true
++		}
++	}
++	return false
++}
++
++// execsHolding counts the local engine's execs whose command line holds s.
++func (f *fixture) execsHolding(s string) int {
++	n := 0
++	for _, e := range f.local.Execs() {
++		if strings.Contains(strings.Join(e.Cmd, " "), s) {
++			n++
++		}
++	}
++	return n
++}
++
++func TestSession_RefusesSpec(t *testing.T) {
++	f := newFixture(t)
++	ctx := context.Background()
++	f.speca.SetSpecaVersion("speca v2.0.1")
++	one := f.planning(t, "One")
++
++	if err := f.Items().StartSession(ctx, one, items.StepPlanner); err != nil {
++		t.Fatalf("StartSession: %v", err)
++	}
++	if it := f.item(t, one); it.State != items.StateNew || it.StepDue != "" {
++		t.Fatalf("item %d is %s with step %q due, want new with none", one, it.State, it.StepDue)
++	}
++	if !hasText(f.threadTexts(t, one), unsupported201) {
++		t.Errorf("item %d's thread %q lacks %q", one, f.threadTexts(t, one), unsupported201)
++	}
++	refused := false
++	for _, e := range f.itemEvents(t, f.a.ID, items.EventTypeState, one) {
++		refused = refused || e["event"] == items.EventRefused && e["to"] == items.StateNew
++	}
++	if !refused {
++		t.Errorf("no item.state event refused for item %d", one)
++	}
++	if f.execsHolding("speca --version") == 0 {
++		t.Error("no exec ran speca --version")
++	}
++	if n := f.execsHolding("claude"); n != 0 {
++		t.Errorf("%d execs ran claude, want none", n)
++	}
++	wantSpec(t, f.spec(t, "w"), true, "2.0.1", false, unsupported201)
++
++	two := f.planning(t, "Two")
++	f.speca.RemoveSpeca()
++	if err := f.Items().StartSession(ctx, two, items.StepPlanner); err != nil {
++		t.Fatalf("StartSession: %v", err)
++	}
++	if it := f.item(t, two); it.State != items.StateNew {
++		t.Fatalf("item %d is %s, want new", two, it.State)
++	}
++	if !hasText(f.threadTexts(t, two), specNotFound) {
++		t.Errorf("item %d's thread %q lacks %q", two, f.threadTexts(t, two), specNotFound)
++	}
++	wantSpec(t, f.spec(t, "w"), true, "<null>", false, specNotFound)
++
++	three := f.planning(t, "Three")
++	if err := f.Items().StartSession(ctx, three, items.StepReviewer); err != nil {
++		t.Fatalf("StartSession: %v", err)
++	}
++	it := f.item(t, three)
++	if it.State != items.StatePlanning || it.StepDue != "" || it.FailedStep != items.StepReviewer {
++		t.Fatalf("item %d is %s, step %q due, failed step %q; want planning, none, reviewer", three, it.State, it.StepDue, it.FailedStep)
++	}
++	if n := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE type = 'decision' AND kind = 'session_failed' AND item_ref = ?
++		AND state = 'open' AND to_id = ? AND body LIKE ?`, "3", f.a.ID, "%"+specNotFound+"%"); n != 1 {
++		t.Errorf("%d open session_failed decisions for item 3 to A with the problem, want 1", n)
++	}
++	if !hasText(f.threadTexts(t, three), specNotFound) {
++		t.Errorf("item %d's thread %q lacks %q", three, f.threadTexts(t, three), specNotFound)
++	}
++
++	// A step the item's state does not allow starts nothing.
++	execs := len(f.local.Execs())
++	if err := f.Items().StartSession(ctx, one, items.StepPlanner); err == nil || err.Error() != "item is new" {
++		t.Fatalf("StartSession on a new item = %v, want \"item is new\"", err)
++	}
++	if got := len(f.local.Execs()); got != execs {
++		t.Errorf("%d execs ran, want none", got-execs)
++	}
++	if n := f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE state = 'running'`); n != 0 {
++		t.Errorf("%d sessions running, want none", n)
++	}
++	for _, c := range f.local.Containers() {
++		if !c.Removed {
++			t.Errorf("container %s (%s) was left", c.ID, c.Name)
++		}
++	}
++}
+diff --git a/internal/specver/specver.go b/internal/specver/specver.go
+new file mode 100644
+index 0000000..2796810
+--- /dev/null
++++ b/internal/specver/specver.go
+@@ -0,0 +1,16 @@
++// Package specver reads the version `speca --version` prints and decides
++// whether Outpost supports it.
++package specver
++
++import "errors"
++
++// Version is a speca version.
++type Version struct{ Major, Minor, Patch int }
++
++func (v Version) String() string { return "" }
++
++// Parse is not implemented yet.
++func Parse(out string) (Version, error) { return Version{}, errors.New("not implemented") }
++
++// Supported is not implemented yet.
++func Supported(v Version) bool { return false }
+diff --git a/internal/specver/specver_realspec_test.go b/internal/specver/specver_realspec_test.go
+new file mode 100644
+index 0000000..598c5cf
+--- /dev/null
++++ b/internal/specver/specver_realspec_test.go
+@@ -0,0 +1,27 @@
++//go:build realspec
++
++package specver_test
++
++import (
++	"os/exec"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/specver"
++)
++
++// The speca installed here prints a version Parse reads.
++func TestParse_RealSpeca(t *testing.T) {
++	path, err := exec.LookPath("speca")
++	if err != nil {
++		t.Skip("speca is not installed")
++	}
++	out, err := exec.Command(path, "--version").CombinedOutput()
++	if err != nil {
++		t.Fatalf("speca --version: %v\n%s", err, out)
++	}
++	v, err := specver.Parse(string(out))
++	if err != nil {
++		t.Fatalf("Parse(%q): %v", out, err)
++	}
++	t.Logf("speca %s, supported: %v", v, specver.Supported(v))
++}
+diff --git a/internal/specver/specver_test.go b/internal/specver/specver_test.go
+new file mode 100644
+index 0000000..41c216d
+--- /dev/null
++++ b/internal/specver/specver_test.go
+@@ -0,0 +1,52 @@
++package specver_test
++
++import (
++	"fmt"
++	"testing"
++
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/specver"
++)
++
++// For any version and suffix, Parse reads the version from the first line
++// and Supported accepts it exactly from 1.6.3 up to, not including, 2.0.
++func TestSupported(t *testing.T) {
++	rapid.Check(t, func(t *rapid.T) {
++		major := rapid.IntRange(0, 3).Draw(t, "major")
++		minor := rapid.IntRange(0, 12).Draw(t, "minor")
++		patch := rapid.IntRange(0, 12).Draw(t, "patch")
++		suffix := rapid.SampledFrom([]string{"", "-143-g08af364", " (commit x, built y)"}).Draw(t, "suffix")
++		v, err := specver.Parse(fmt.Sprintf("speca v%d.%d.%d%s\nmore output", major, minor, patch, suffix))
++		if err != nil {
++			t.Fatalf("Parse: %v", err)
++		}
++		if v.Major != major || v.Minor != minor || v.Patch != patch {
++			t.Fatalf("Parse gave %+v, want %d.%d.%d", v, major, minor, patch)
++		}
++		if got := v.String(); got != fmt.Sprintf("%d.%d.%d", major, minor, patch) {
++			t.Fatalf("String() = %q", got)
++		}
++		atLeast := major > 1 || major == 1 && (minor > 6 || minor == 6 && patch >= 3)
++		want := atLeast && major < 2
++		if got := specver.Supported(v); got != want {
++			t.Fatalf("Supported(%s) = %v, want %v", v, got, want)
++		}
++	})
++
++	rows := map[string]bool{"1.6.2": false, "1.6.3": true, "1.6.4": true, "1.99.0": true, "2.0.0": false}
++	for v, want := range rows {
++		parsed, err := specver.Parse("speca v" + v)
++		if err != nil {
++			t.Fatalf("Parse(%s): %v", v, err)
++		}
++		if got := specver.Supported(parsed); got != want {
++			t.Errorf("Supported(%s) = %v, want %v", v, got, want)
++		}
++	}
++	for _, out := range []string{"spec v1.7.0", "", "warning: x\nspeca v1.7.0", "speca v1.7"} {
++		if _, err := specver.Parse(out); err == nil || err.Error() != "cannot read the spec version" {
++			t.Errorf("Parse(%q) = %v, want the error \"cannot read the spec version\"", out, err)
++		}
++	}
++}
+diff --git a/internal/specver/testdata/rapid/TestSupported/TestSupported-20261221082521-27790.fail b/internal/specver/testdata/rapid/TestSupported/TestSupported-20261221082521-27790.fail
+new file mode 100644
+index 0000000..33191d0
+--- /dev/null
++++ b/internal/specver/testdata/rapid/TestSupported/TestSupported-20261221082521-27790.fail
+@@ -0,0 +1,18 @@
++# 2026/12/21 08:25:21.830534 [TestSupported] [rapid] draw major: 0
++# 2026/12/21 08:25:21.830546 [TestSupported] [rapid] draw minor: 0
++# 2026/12/21 08:25:21.830547 [TestSupported] [rapid] draw patch: 0
++# 2026/12/21 08:25:21.830548 [TestSupported] [rapid] draw suffix: ""
++# 2026/12/21 08:25:21.830548 [TestSupported] Parse: not implemented
++# 
++v0.4.8#18253433258359326274
++0x0
++0x0
++0x0
++0x0
++0x0
++0x0
++0x0
++0x0
++0x0
++0x0
++0x0
+\ No newline at end of file

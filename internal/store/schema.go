@@ -537,6 +537,7 @@ var schema = []string{
 	review_round INTEGER NOT NULL DEFAULT 0,
 	change TEXT,
 	findings_count INTEGER NOT NULL DEFAULT 0,
+	proxy_secret TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 )`,
