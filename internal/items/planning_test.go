@@ -445,6 +445,49 @@ func TestPlan_NoPackage(t *testing.T) {
 	}
 }
 
+func TestPlan_AbandonAtTheSessionsEndWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := newPlanFixture(t)
+	n := f.newItem(t, f.a, "w", "racing").Number
+	f.script(t, n, agenttest.AfSpecFile, agenttest.AfSpec{RemainingScopes: []agenttest.Scope{
+		{Name: "later", Summary: "Later work", Text: "the rest"},
+	}})
+	// The planner's agent has ended; its session waits before it reads the
+	// result, from which it splits the item and records the package.
+	started, release := f.local.HoldExec("cat /outpost/home/.outpost/af-spec-result.json")
+	defer release()
+	f.plan(t, f.a.Key, n)
+	select {
+	case <-started:
+	case <-time.After(20 * time.Second):
+		t.Fatal("timed out waiting until the planner's session reads its result")
+	}
+	// The abandon's transaction commits in that window, before its stop
+	// reaches the session, which then goes on with a context still live.
+	move(t, f, n, items.EventAbandon)
+	release()
+	eventually(t, 20*time.Second, "the planner's session ended", func() bool {
+		return f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE item_number = ? AND state = 'running'`, n) == 0
+	})
+	if d := f.failedDecisions(t, n, f.a.ID); len(d) != 0 {
+		t.Fatalf("session_failed decisions %q after the abandon", d)
+	}
+	if c := f.count(t, `SELECT COUNT(*) FROM outpost_items WHERE parent = ?`, n); c != 0 {
+		t.Fatalf("%d items split from the abandoned item", c)
+	}
+	it := f.item(t, n)
+	if it.State != items.StateAbandoned || it.Package != nil || it.FailedStep != "" {
+		t.Fatalf("the item is %s, package %+v, failed step %q; want abandoned, no package, none", it.State, it.Package, it.FailedStep)
+	}
+	if due := f.count(t, `SELECT COUNT(*) FROM outpost_items WHERE number = ? AND step_due != ''`, n); due != 0 {
+		t.Fatal("a step is due on the abandoned item")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if f.sessions(t, n, items.StepReviewer) != 0 {
+		t.Fatal("a reviewer started after the abandon")
+	}
+}
+
 // answer answers the item's open session_failed decision as A.
 func (f *fixture) answerFailed(t *testing.T, n int64, option string) {
 	t.Helper()
