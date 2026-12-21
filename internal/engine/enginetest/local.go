@@ -113,6 +113,8 @@ type Run struct {
 	Workdir string
 	// ExitCode is the command's exit code, 127 for a command not found.
 	ExitCode int
+	// Started is when its process started.
+	Started time.Time
 	// TimedOut is true when the run reached its Timeout.
 	TimedOut bool
 	// Killed is true when the run's process group was killed, at its
@@ -352,6 +354,7 @@ func (l *Local) run(ctx context.Context, spec engine.RunSpec, mounts map[string]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
 	start := time.Now()
+	rec.Started = start
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return engine.Result{ExitCode: 127, Output: "sh: " + spec.Cmd[0] + ": not found\n"}, nil

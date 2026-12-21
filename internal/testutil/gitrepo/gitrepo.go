@@ -221,12 +221,19 @@ type Option func(*serveConfig)
 
 type serveConfig struct {
 	user, password string
+	latency        time.Duration
 }
 
 // WithCredential makes the server take only requests whose HTTP Basic
 // credential is user and password; an empty user accepts any user name.
 func WithCredential(user, password string) Option {
 	return func(c *serveConfig) { c.user, c.password = user, password }
+}
+
+// WithLatency makes the server wait d before it answers each request, as
+// a slow or distant hub would.
+func WithLatency(d time.Duration) Option {
+	return func(c *serveConfig) { c.latency = d }
 }
 
 // ServeHTTP serves the repository over HTTP at RepoPath on addr, such as
@@ -248,7 +255,15 @@ func ServeHTTP(t testing.TB, addr string, r *Repo, opts ...Option) *Server {
 	if err != nil {
 		t.Fatalf("gitrepo: listening on %s: %v", addr, err)
 	}
-	s := &Server{Addr: ln.Addr().String(), ln: ln, srv: &http.Server{Handler: r.Handler(RepoPath, check)}}
+	h := r.Handler(RepoPath, check)
+	if cfg.latency > 0 {
+		inner := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			time.Sleep(cfg.latency)
+			inner.ServeHTTP(w, req)
+		})
+	}
+	s := &Server{Addr: ln.Addr().String(), ln: ln, srv: &http.Server{Handler: h}}
 	go func() { _ = s.srv.Serve(ln) }()
 	t.Cleanup(s.Close)
 	return s
