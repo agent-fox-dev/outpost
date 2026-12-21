@@ -33,6 +33,7 @@ const (
 	RouteIssues         = "GET /repos/{owner}/{repo}/issues"
 	RouteCommit         = "GET /repos/{owner}/{repo}/commits/{ref...}"
 	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
+	RouteCreatePull     = "POST /repos/{owner}/{repo}/pulls"
 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
 	RouteGit = "git"
 )
@@ -90,6 +91,19 @@ type repository struct {
 	protection map[string]json.RawMessage // branch → required_status_checks body
 	issues     []Issue
 	checkRuns  map[string][]CheckRun // commit → its check runs
+	pulls      []Pull
+}
+
+// Pull is a pull request opened through the API.
+type Pull struct {
+	Number int
+	Title  string
+	Head   string
+	Base   string
+	Body   string
+	Draft  bool
+	NodeID string
+	URL    string
 }
 
 // CheckRun is a check run of a commit; Conclusion is "" while it has none.
@@ -318,6 +332,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteIssues, h.route(RouteIssues, h.listIssues))
 	mux.HandleFunc(RouteCommit, h.route(RouteCommit, h.getCommit))
 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
+	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
 			h.route(RouteGit, h.git)(w, r)
@@ -657,4 +672,56 @@ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo.git.Handler("/"+full+".git", nil).ServeHTTP(w, r)
+}
+
+// Pulls are the pull requests opened on the repository, in order.
+func (h *Hub) Pulls(fullName string) []Pull {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if repo := h.repos[fullName]; repo != nil {
+		return slices.Clone(repo.pulls)
+	}
+	return nil
+}
+
+// createPull opens a pull request from a branch of the repository: head
+// must name a branch, and base the default branch or another; its number
+// follows the repository's issues and pull requests.
+func (h *Hub) createPull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+		Head  string `json:"head"`
+		Base  string `json:"base"`
+		Body  string `json:"body"`
+		Draft bool   `json:"draft"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Title == "" || body.Head == "" || body.Base == "" {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	branches := repo.git.Branches()
+	if !slices.Contains(branches, body.Head) || !slices.Contains(branches, body.Base) {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	h.mu.Lock()
+	number := len(repo.issues) + len(repo.pulls) + 1
+	for _, is := range repo.issues {
+		number = max(number, int(is.Number)+1)
+	}
+	for _, p := range repo.pulls {
+		number = max(number, p.Number+1)
+	}
+	pull := Pull{Number: number, Title: body.Title, Head: body.Head, Base: body.Base, Body: body.Body, Draft: body.Draft,
+		NodeID: fmt.Sprintf("PR_kw%d", number), URL: fmt.Sprintf("https://github.example/%s/pull/%d", repo.full, number)}
+	repo.pulls = append(repo.pulls, pull)
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, map[string]any{
+		"number": pull.Number, "node_id": pull.NodeID, "html_url": pull.URL, "state": "open", "draft": pull.Draft,
+		"title": pull.Title, "body": pull.Body, "head": map[string]any{"ref": pull.Head}, "base": map[string]any{"ref": pull.Base},
+	})
 }

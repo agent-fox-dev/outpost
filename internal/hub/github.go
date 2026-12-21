@@ -105,6 +105,22 @@ func (g *gitHub) HasBranch(ctx context.Context, branch string) (bool, error) {
 // a task works on a branch of the repository.
 func (g *gitHub) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
 
+// OpenDraftChange opens a draft pull request from c.Branch to c.Base.
+func (g *gitHub) OpenDraftChange(ctx context.Context, c DraftChange) (Change, error) {
+	var pull struct {
+		Number  int    `json:"number"`
+		NodeID  string `json:"node_id"`
+		HTMLURL string `json:"html_url"`
+	}
+	_, err := g.call.json(ctx, http.MethodPost, g.url("/pulls"), map[string]any{
+		"title": c.Title, "head": c.Branch, "base": c.Base, "body": c.Body, "draft": true,
+	}, nil, &pull)
+	if err != nil {
+		return Change{}, err
+	}
+	return Change{Number: pull.Number, URL: pull.HTMLURL, NodeID: pull.NodeID}, nil
+}
+
 // CloneURL is the repository's clone_url, once Reachable read it; before,
 // on github.com, https://github.com/<owner>/<name>.git.
 func (g *gitHub) CloneURL() string {

@@ -510,7 +510,8 @@ var schema = []string{
 	// or activation; '' for none). waits_noticed is 1 once the notice
 	// that planning waits for an account was added. review_round counts
 	// the reviews since the last person's answer; findings_count the
-	// findings files written. change is the JSON {number, url, node_id,
+	// findings files written, findings the JSON findings the next
+	// revision is given (NULL for none). change is the JSON {number, url, node_id,
 	// draft} of the item's draft change. Times are RFC 3339 UTC with
 	// milliseconds, on the server's clock.
 	`CREATE TABLE IF NOT EXISTS outpost_items (
@@ -537,6 +538,7 @@ var schema = []string{
 	review_round INTEGER NOT NULL DEFAULT 0,
 	change TEXT,
 	findings_count INTEGER NOT NULL DEFAULT 0,
+	findings TEXT,
 	proxy_secret TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL

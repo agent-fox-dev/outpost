@@ -3,7 +3,7 @@
   "spec_id": "11",
   "spec_name": "work_items_and_planning",
   "schema_version": 3,
-  "updated_at": "2026-12-21T07:58:07Z",
+  "updated_at": "2026-12-21T08:13:38Z",
   "activation": {
     "profile": "full",
     "intent_hash": "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad",
@@ -573,7 +573,203 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_Runs",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_Rounds",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlanDecision_Body",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            },
+            {
+              "test": "./internal/items:TestPlanDecision_Parley",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            },
+            {
+              "test": "./internal/items:TestPlanDecision_GitHub",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlanDecision_Answers",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_NoApproval",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "243af965fd1f213f2f342e32b3d322b97048b638a109d71defbfe68447200f7b"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "b9e939318c26a5304c99d778f7ca0c20a8a8bb0aceb341678dbcdde6cbaf3204"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "2fd71231a039055c36a3c4855263c52e651966a3108b15b5f4d53ef65046d937"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "cea93383d46fc2011cf53ff5a9d17fdc1ffb683787c6fcdb61289490af425ab8"
+        },
+        {
+          "path": "internal/items/decide.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/review.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/review_test.go",
+          "sha256": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "b1403ab2c495791455688f32b36461c42911165f569f366c14338ab6ceeccbc4"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "77b5b5c0962854c22b01178bec92afc4a6ec7dbd232ecd0be9849d4fbd47e006"
+        }
+      ]
     },
     {
       "id": 5,

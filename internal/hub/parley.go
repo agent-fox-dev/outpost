@@ -477,6 +477,31 @@ func (p *parley) CreateFork(ctx context.Context, name string) (string, error) {
 	return fork.HubURL, nil
 }
 
+// OpenDraftChange opens a draft change of the workspace from c.Branch of
+// the workspace c.SourceWorkspace, the workspace itself when empty, to
+// c.Base, its intent the body.
+func (p *parley) OpenDraftChange(ctx context.Context, c DraftChange) (Change, error) {
+	source := c.SourceWorkspace
+	if source == "" {
+		source = p.spec.Repo
+	}
+	var change struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	}
+	_, err := p.call.json(ctx, http.MethodPost, p.url("/changes"), map[string]any{
+		"source":        map[string]string{"workspace_slug": source, "branch": c.Branch},
+		"target_branch": c.Base, "title": c.Title, "intent": c.Body, "draft": true,
+	}, nil, &change)
+	if err != nil {
+		return Change{}, err
+	}
+	if change.URL == "" {
+		change.URL = p.url("/changes/" + strconv.Itoa(change.Number))
+	}
+	return Change{Number: change.Number, URL: change.URL}, nil
+}
+
 // workspaceURL is the URL of the workspace slug's path.
 func (p *parley) workspaceURL(slug, path string) string {
 	return p.base + "/api/v1/workspaces/" + url.PathEscape(slug) + path

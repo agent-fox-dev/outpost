@@ -31,15 +31,16 @@ import (
 // The routes of the hub, as SetError, SetDelay and RequestsTo name them.
 // RouteForks creates a task fork.
 const (
-	RouteWorkspace = "GET /api/v1/workspaces/{slug}"
-	RouteSync      = "POST /api/v1/workspaces/{slug}/sync"
-	RoutePolicy    = "GET /api/v1/workspaces/{slug}/policy"
-	RoutePutPolicy = "PUT /api/v1/workspaces/{slug}/policy"
-	RouteIssues    = "GET /api/v1/workspaces/{slug}/issues"
-	RouteForks     = "POST /api/v1/workspaces/{slug}/forks"
-	RouteRef       = "GET /api/v1/workspaces/{slug}/scm/refs/{name...}"
-	RouteChanges   = "GET /api/v1/workspaces/{slug}/changes"
-	RouteChecks    = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
+	RouteWorkspace    = "GET /api/v1/workspaces/{slug}"
+	RouteSync         = "POST /api/v1/workspaces/{slug}/sync"
+	RoutePolicy       = "GET /api/v1/workspaces/{slug}/policy"
+	RoutePutPolicy    = "PUT /api/v1/workspaces/{slug}/policy"
+	RouteIssues       = "GET /api/v1/workspaces/{slug}/issues"
+	RouteForks        = "POST /api/v1/workspaces/{slug}/forks"
+	RouteRef          = "GET /api/v1/workspaces/{slug}/scm/refs/{name...}"
+	RouteChanges      = "GET /api/v1/workspaces/{slug}/changes"
+	RouteCreateChange = "POST /api/v1/workspaces/{slug}/changes"
+	RouteChecks       = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
 	// RouteGit is every request of git over HTTP, under /git/.
 	RouteGit = "git"
 )
@@ -143,6 +144,8 @@ type Change struct {
 	SourceBranch    string
 	Version         int
 	HeadSHA         string
+	Title           string
+	Intent          string
 }
 
 // CheckResult is a check's result on a version of a change.
@@ -402,6 +405,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteForks, h.route(RouteForks, h.createFork))
 	mux.HandleFunc(RouteRef, h.route(RouteRef, h.getRef))
 	mux.HandleFunc(RouteChanges, h.route(RouteChanges, h.listChanges))
+	mux.HandleFunc(RouteCreateChange, h.route(RouteCreateChange, h.createChange))
 	mux.HandleFunc(RouteChecks, h.route(RouteChecks, h.listChecks))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -1008,4 +1012,67 @@ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.repo.Handler("/git/"+org+"/"+slug+".git", nil).ServeHTTP(w, r)
+}
+
+// Changes are the changes of the workspace slug, in order.
+func (h *Hub) Changes(slug string) []Change {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ws := h.workspaces[slug]; ws != nil {
+		return append([]Change(nil), ws.changes...)
+	}
+	return nil
+}
+
+// createChange opens a change of the workspace from a branch of a
+// workspace, itself or a fork, draft when asked: the source branch must
+// exist, and the change is numbered after the workspace's last.
+func (h *Hub) createChange(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Source struct {
+			WorkspaceSlug string `json:"workspace_slug"`
+			Branch        string `json:"branch"`
+		} `json:"source"`
+		TargetBranch string `json:"target_branch"`
+		Title        string `json:"title"`
+		Intent       string `json:"intent"`
+		Draft        bool   `json:"draft"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Source.Branch == "" || body.Title == "" {
+		fail(w, http.StatusBadRequest, "invalid_request", "source.branch and title are required")
+		return
+	}
+	source := body.Source.WorkspaceSlug
+	if source == "" {
+		source = ws.slug
+	}
+	h.mu.Lock()
+	src := h.workspaces[source]
+	h.mu.Unlock()
+	if src == nil || src.repo == nil || !slices.Contains(src.repo.Branches(), body.Source.Branch) {
+		fail(w, http.StatusUnprocessableEntity, "invalid_source", "no branch "+body.Source.Branch+" in workspace "+source)
+		return
+	}
+	state := "open"
+	if body.Draft {
+		state = "draft"
+	}
+	h.mu.Lock()
+	c := Change{Number: len(ws.changes) + 1, State: state, SourceWorkspace: source, SourceBranch: body.Source.Branch,
+		Version: 1, HeadSHA: src.repo.Head(body.Source.Branch), Title: body.Title, Intent: body.Intent}
+	for _, old := range ws.changes {
+		c.Number = max(c.Number, old.Number+1)
+	}
+	ws.changes = append(ws.changes, c)
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, map[string]any{
+		"workspace_slug": ws.slug, "number": c.Number, "ref": fmt.Sprintf("%s#%d", ws.slug, c.Number),
+		"state": c.State, "target_branch": gitrepo.DefaultBranch, "title": c.Title, "intent": c.Intent,
+		"source":  map[string]any{"workspace_slug": c.SourceWorkspace, "branch": c.SourceBranch},
+		"version": c.Version, "head_sha": c.HeadSHA,
+	})
 }

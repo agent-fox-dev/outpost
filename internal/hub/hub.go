@@ -128,6 +128,28 @@ type Capability struct {
 	Reason    string `json:"reason"`
 }
 
+// DraftChange is a draft change to open: from the branch Branch, on
+// Parley of the workspace SourceWorkspace, to the branch Base, with its
+// title and body.
+type DraftChange struct {
+	SourceWorkspace string
+	Branch          string
+	Base            string
+	Title           string
+	Body            string
+}
+
+// Change is a change the hub opened: its number, its URL and, on GitHub,
+// its node id.
+type Change struct {
+	Number int
+	URL    string
+	NodeID string
+}
+
+// CapChanges is the capability of draft changes.
+const CapChanges = "changes"
+
 // Issue is an open issue of the hub.
 type Issue struct {
 	Number int64  `json:"number"`
@@ -251,6 +273,11 @@ type Hub interface {
 	// that exists, and returns its clone URL; ErrNoForks on a hub without
 	// forks.
 	CreateFork(ctx context.Context, name string) (cloneURL string, err error)
+	// OpenDraftChange opens a draft change from a branch to the base
+	// branch: a draft change on Parley, from the source workspace (a
+	// fork), a draft pull request on GitHub. Plain Git has none and
+	// answers a *CapabilityError.
+	OpenDraftChange(ctx context.Context, c DraftChange) (Change, error)
 	// ResolveRef answers the commit ref, a branch, points at in the
 	// repository, or, on Parley with source given, in the workspace source
 	// (a task fork); a ref the hub does not know wraps ErrRefNotFound. A

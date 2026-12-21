@@ -376,6 +376,8 @@ type AfSpec struct {
 	Outcome string `json:"outcome,omitempty"`
 	// Reason is the result's reason.
 	Reason string `json:"reason,omitempty"`
+	// Title is the package title the result names; "" is the fixture's.
+	Title string `json:"title,omitempty"`
 	// Fixture is "" for the fixture package, "none" for no package.
 	Fixture string `json:"fixture,omitempty"`
 	// RemainingScopes are the result's remaining_scopes.

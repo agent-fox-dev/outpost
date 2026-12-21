@@ -43,9 +43,19 @@ func planOrReview(text string) (answer string, ok bool) {
 // writes the result file.
 func plan(text string) string {
 	args := strings.Fields(strings.SplitN(text, "\n", 2)[0])
-	var number, result string
+	var number, result, findings, revised string
+	if len(args) > 1 && strings.HasPrefix(args[1], ".specs/") {
+		// A revision names the draft package instead of the item's text.
+		revised = args[1]
+		number, _, _ = strings.Cut(filepath.Base(revised), "_")
+	}
 	for i := 1; i < len(args); i++ {
 		switch args[i] {
+		case "--findings":
+			if i+1 < len(args) {
+				findings = args[i+1]
+				i++
+			}
 		case "--number":
 			if i+1 < len(args) {
 				number = args[i+1]
@@ -75,7 +85,21 @@ func plan(text string) string {
 	if script.Reason != "" {
 		res["reason"] = script.Reason
 	}
-	if !strings.HasPrefix(outcome, "refused_") {
+	if revised != "" && !strings.HasPrefix(outcome, "refused_") {
+		data, err := os.ReadFile(onHost(findings))
+		var list []map[string]any
+		if err != nil || json.Unmarshal(data, &list) != nil || len(list) == 0 {
+			outcome, res["outcome"], res["reason"] = "refused_findings", "refused_findings", "the findings file does not parse"
+		}
+	}
+	if revised != "" && !strings.HasPrefix(outcome, "refused_") {
+		if err := revise(revised, findings); err != nil {
+			return "af-spec: " + err.Error()
+		}
+		git("add", ".specs")
+		git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", "docs: revise "+filepath.Base(revised))
+	}
+	if revised == "" && !strings.HasPrefix(outcome, "refused_") {
 		if script.Fixture != "none" {
 			if err := writePackage(filepath.Join(".specs", name), number); err != nil {
 				return "af-spec: " + err.Error()
@@ -85,13 +109,19 @@ func plan(text string) string {
 				git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", "docs: specify "+name)
 			}
 		}
+	}
+	if !strings.HasPrefix(outcome, "refused_") {
 		pushed := git("push", "--quiet", "origin", "HEAD") == nil
 		if !pushed && outcome == "written" {
 			outcome, res["outcome"], res["reason"] = "push_failed", "push_failed", "the push was refused"
 		}
 		res["pushed"] = pushed
+		title := script.Title
+		if title == "" {
+			title = "Greet the reader"
+		}
 		res["package"] = map[string]any{"spec_dir": ".specs/" + name, "spec_id": number, "spec_name": agenttest.PackageName,
-			"title": "Greet the reader", "status": "draft", "profile": "full"}
+			"title": title, "status": "draft", "profile": "full"}
 		res["decisions"], res["escalated"] = []any{}, []any{}
 		scopes := script.RemainingScopes
 		if scopes == nil {
@@ -116,6 +146,18 @@ func plan(text string) string {
 		}
 	}
 	return "af-spec: " + outcome
+}
+
+// revise notes in the draft package dir's PRD that it was revised from
+// the findings file.
+func revise(dir, findings string) error {
+	f, err := os.OpenFile(filepath.Join(dir, "prd.md"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "\n<!-- revised from %s -->\n", filepath.Base(findings))
+	return err
 }
 
 // writePackage writes the fixture package numbered NN into dir.

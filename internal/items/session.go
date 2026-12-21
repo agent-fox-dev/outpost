@@ -60,6 +60,10 @@ type session struct {
 	// env is the proxy's and the CA's variables of the agent's execs.
 	env map[string]string
 	run *running
+	// turn is the step's agent turn, which a step's after may run again.
+	turn Turn
+	// findings is the number of the findings file a revision wrote.
+	findings int
 }
 
 // refusal is a session the spec check refused: the version found, "" for
@@ -221,6 +225,7 @@ func (h *Handlers) run(ctx context.Context, s *session) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.turn = turn
 	text, err := h.agentTurn(ctx, s, turn)
 	if err != nil {
 		return "", err
