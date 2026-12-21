@@ -373,6 +373,18 @@ const (
 // entry.
 const AfImplFile = ".fake-afimpl"
 
+// UsageFile is the file in $HOME whose JSON list of Usage the fake
+// claude-code pops one of per result line, writing it as the result's
+// usage; without one, or once it is empty, a result carries none.
+const UsageFile = ".fake-usage"
+
+// Usage is the token usage of a result line.
+type Usage struct {
+	InputTokens          int `json:"input_tokens"`
+	OutputTokens         int `json:"output_tokens"`
+	CacheReadInputTokens int `json:"cache_read_input_tokens,omitempty"`
+}
+
 // AfImplWait is how long the fake implementer waits for an entry of its
 // queue.
 const AfImplWait = 30 * time.Second

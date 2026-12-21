@@ -66,24 +66,53 @@ func SetState(ctx context.Context, tx *sql.Tx, id, state, reason string) error {
 	}, members)
 }
 
-// recheck serves POST /workspaces/:ref/recheck: it runs the four checks on
-// the stored workspace with its credential, never adopting a policy, and
-// stores the state they give: red with the message of a failing
-// reachable, default_branch or health check, held with the message of a
-// failing Parley policy check, else green. When the checks pass, the work
-// items are decided again from the policy, an accepted weak policy kept.
-// The hub's own rules the policy check read are stored, and, when the
-// checks pass, what the spec probe found. A hub or the
-// engine that does not answer answers 503 and changes nothing.
+// recheck serves POST /workspaces/:ref/recheck: Recheck, while the caller
+// is still an Admin, answering the workspace's view.
 func (h *Handlers) recheck(c echo.Context) error {
 	ctx := c.Request().Context()
-	w, err := find(ctx, h.DB.SqlDB, c.Param("ref"))
+	_, w, err := h.recheckWith(ctx, c.Param("ref"), func(tx *sql.Tx) error { return team.StillAdmin(c, tx, h.TeamID) })
 	if err != nil {
 		return err
 	}
-	opened, err := h.hubOf(w)
+	v, err := h.view(ctx, h.DB.SqlDB, w)
 	if err != nil {
 		return err
+	}
+	return c.JSON(http.StatusOK, v)
+}
+
+// Outcome is the state a recheck stored and its reason.
+type Outcome struct {
+	State  string
+	Reason string
+}
+
+// Recheck runs the four checks on the stored workspace ref names with its
+// credential, never adopting a policy, and stores the state they give:
+// red with the message of a failing reachable, default_branch or health
+// check, held with the message of a failing Parley policy check, else
+// green, with the head the health check passed on as the workspace's
+// healthy head. When the checks pass, the work items are decided again
+// from the policy, an accepted weak policy kept. The hub's own rules the
+// policy check read are stored, and, when the checks pass, what the spec
+// probe found. A hub or the engine that does not answer is a 503 error
+// and changes nothing; settings changed while the checks ran a 409
+// MsgRecheckRaced.
+func (h *Handlers) Recheck(ctx context.Context, ref string) (Outcome, error) {
+	o, _, err := h.recheckWith(ctx, ref, nil)
+	return o, err
+}
+
+// recheckWith is Recheck, storing only while guard, when given, passes in
+// the transaction that stores; it answers the workspace as stored.
+func (h *Handlers) recheckWith(ctx context.Context, ref string, guard func(*sql.Tx) error) (Outcome, *workspace, error) {
+	w, err := find(ctx, h.DB.SqlDB, ref)
+	if err != nil {
+		return Outcome{}, nil, err
+	}
+	opened, err := h.hubOf(w)
+	if err != nil {
+		return Outcome{}, nil, err
 	}
 	hb := watchPolicy(opened)
 	t := target{
@@ -91,7 +120,7 @@ func (h *Handlers) recheck(c echo.Context) error {
 		healthCommand: w.HealthCommand, healthTimeout: time.Duration(w.HealthTimeoutS) * time.Second,
 		acceptWeak: w.WeakPolicy,
 	}
-	items, err := runChecks(ctx, h.containers(), t)
+	items, head, err := runChecks(ctx, h.containers(), t)
 	var spec Spec
 	if err == nil {
 		spec, err = probeSpec(ctx, h.containers(), t)
@@ -105,13 +134,15 @@ func (h *Handlers) recheck(c echo.Context) error {
 			state = StateHeld
 		}
 	case err != nil:
-		return answerCheck(err)
+		return Outcome{}, nil, answerCheck(err)
 	}
 	pol, read := hb.last()
 
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		if err := team.StillAdmin(c, tx, h.TeamID); err != nil {
-			return err
+		if guard != nil {
+			if err := guard(tx); err != nil {
+				return err
+			}
 		}
 		now, err := find(ctx, tx, w.ID)
 		if err != nil {
@@ -125,6 +156,11 @@ func (h *Handlers) recheck(c echo.Context) error {
 		}
 		if err := SetState(ctx, tx, w.ID, state, reason); err != nil {
 			return err
+		}
+		if head != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET healthy_sha = ? WHERE id = ?`, head, w.ID); err != nil {
+				return err
+			}
 		}
 		if state == StateGreen {
 			// The weak policy an Admin accepted stays accepted.
@@ -142,17 +178,13 @@ func (h *Handlers) recheck(c echo.Context) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return Outcome{}, nil, err
 	}
 	w, err = find(ctx, h.DB.SqlDB, w.ID)
 	if err != nil {
-		return err
+		return Outcome{}, nil, err
 	}
-	v, err := h.view(ctx, h.DB.SqlDB, w)
-	if err != nil {
-		return err
-	}
-	return c.JSON(http.StatusOK, v)
+	return Outcome{State: state, Reason: reason}, w, nil
 }
 
 // issues serves GET /workspaces/:ref/issues: the open issues of the

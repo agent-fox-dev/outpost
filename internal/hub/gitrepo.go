@@ -154,6 +154,28 @@ func (g *git) Policy(context.Context) (Policy, error) {
 	return Policy{Default: Requirement{Checks: slices.Clone(Checks), FreshChecks: true}}, nil
 }
 
+// Sync reads the branch's head: a plain repository follows no origin, so
+// the branch is always up to date.
+func (g *git) Sync(ctx context.Context, branch string) (SyncResult, error) {
+	out, err := g.lsRemote(ctx, "refs/heads/"+branch)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if sha, ref, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && ref == "refs/heads/"+branch {
+			return SyncResult{Default: SyncUpToDate, Tip: sha}, nil
+		}
+	}
+	return SyncResult{}, fmt.Errorf("branch %s not found", branch)
+}
+
+// Land lands nothing: Outpost merges and pushes on a plain repository.
+func (g *git) Land(context.Context, Land) (Landed, error) { return Landed{}, ErrLandHere }
+
+// ChangeLanded answers "": Git has no changes, and Outpost's own merge
+// there is idempotent.
+func (g *git) ChangeLanded(context.Context, int) (string, error) { return "", nil }
+
 // AdoptPolicy writes nothing: the policy is Outpost's own.
 func (g *git) AdoptPolicy(context.Context) error { return nil }
 
@@ -207,3 +229,9 @@ func (g *git) MarkReady(context.Context, Change) error { return nil }
 
 // ReportCheck records nothing: Git has no checks.
 func (g *git) ReportCheck(context.Context, Check) error { return nil }
+
+// Revert answers ErrRevertHere: Outpost makes the revert commit itself.
+func (g *git) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }
+
+// PushDefault answers PushNotNeeded: the repository is origin.
+func (*git) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }

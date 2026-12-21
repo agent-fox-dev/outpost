@@ -741,14 +741,19 @@ found.
   (404 `item not found`); `GET /api/v1/items/{n}/thread` its notices and
   notes in order, `{entries: [{type, id, text, author, created_at}]}`.
 - **States.** An item is `new`, `planning`, `ready`, `implementing`,
-  `reviewing`, `landing`, then (with later packages) `verifying`,
-  `publishing` and `done`, or `abandoned`; it may be held `paused` or
+  `reviewing`, `landing`, `verifying`, `publishing` and `done`, or
+  `abandoned`; it may be held `paused` or
   `taken_over`, and a held item starts no session. `POST
   /api/v1/items/{n}/plan` (a new item), `/pause`, `/resume`, `/abandon`
   and `/give-back` move it, by its owner or an Admin (403 `only the item's
   owner or an Admin can do this`); a move its state or hold does not allow
   answers 409 `item is <state or hold>`. Abandoning stops its session and
-  cancels its open requests and decisions. `PATCH /api/v1/items/{n}`
+  cancels its open requests and decisions, but for the `policy`,
+  `main_red` and `origin` decisions, which are about its workspace and
+  stay open. A `verifying` or `publishing` item, whose change is on the
+  default branch, is not abandoned (409 `item is <state>`), nor is a
+  `landing` item while its land call is under way (409 `item <n>'s
+  landing is under way`). `PATCH /api/v1/items/{n}`
   `{owner}` reassigns it, an Admin's only (403 `only an Admin can reassign
   an item`), while no session of it runs (409 `a session is running`);
   `mode` takes `full` alone. `POST /api/v1/items/{n}/notes` `{text}` leaves
@@ -872,6 +877,89 @@ found.
   again, or, blocked, asks its owner again; anything else starts the
   implementer.
 
+## Landing, verifying and publishing
+
+Every tick a landing pass runs per workspace, one at a time: it verifies
+the landed items, reverts the landings due to be, publishes the verified
+ones, then tries the first waiting item in landing order (repair items
+first, then by when they moved into landing).
+
+- **When an item lands.** It is `landing` with no hold; the workspace is
+  not paused and is `green` (a repair item lands on a red one); the
+  policy still requires Outpost's three checks (on GitHub, or a weak
+  policy is accepted); no other item holds the workspace's landing (a
+  repair item may land while the item it repairs holds it); no item
+  before it waits; no approval, `origin`, `conflict` or `policy` decision
+  of its landing is open; and the default branch's sync is up to date,
+  ahead or fast-forwarded to a tip the health command passed on (a tip
+  it has not passed on is checked once first, and a failure turns the
+  workspace red and asks every Admin `main_red`). `POST
+  /api/v1/items/{n}/land` (owner or Admin; `outpost items land <n>`) reads
+  the policy and syncs, then answers 202 with the item and wakes the
+  loop, or 409 with the first unmet condition: `item is <state or hold>`,
+  `workspace <name> is paused`, `workspace <name> is <state>`, `policy no
+  longer requires <check>`, `item <m> is landing`, `item <m> lands
+  first`, `waiting for approval by <username>`, `waiting for the <kind>
+  decision`, `origin has diverged`, `the sync of <branch> answered
+  <result>` or `the health command has not passed on <sha7>`; 502 when the
+  hub does not answer.
+- **Approval.** On a workspace whose protected paths name an approver,
+  the files the version touches since it left the default branch are
+  matched against them, and each approver of a match gets an `approval`
+  decision naming the files. Every one must approve; `reject` cancels
+  the others and reworks the item with the comment as finding `P<k>`;
+  `abandon` abandons it. A new version is asked again.
+- **The landing.** `outpost-release` is reported passed on the version,
+  then exactly that version lands: on Parley the change's land with
+  `expected_version`, polled while it runs (75 s in all); on GitHub the
+  pull request's merge of the version's sha; on Git a merge commit made
+  and pushed by Outpost. The item is `verifying` with the landed commit.
+  Each attempt is a row of `GET /api/v1/items/{n}/lands`, `[{item_number,
+  version, attempt, result, reason, created_at}]`, `result` one of
+  `landed`, `conflict`, `failed` and `policy_blocked`; an item is tried
+  at most once a tick. A conflict reworks the item with finding `C<k>-1`
+  `landing conflicts with main` (its output the hub's message); the
+  second in a row asks the owner `conflict` (`retry`, `abandon`,
+  `take_over`). The third failure in a row asks every Admin `origin`
+  (`retry`), unless one is open; a conflict or a block ends the row. A
+  landing the policy blocks holds a green workspace and asks every Admin
+  `policy` (`adopt` and `recheck` on Parley, `recheck` on GitHub and
+  Git); a repair item blocked on a red workspace waits without asking.
+  A land call whose answer is lost is followed by a read of the change
+  (Parley's change, GitHub's pull request): a change that landed is the
+  landing.
+- **Verifying.** The health command runs on the landed commit. A pass
+  moves the item to `publishing` and makes the commit the workspace's
+  healthy head. A failure turns the workspace red, `health failed on
+  <sha7>: <reason>`, and makes one repair item, a `defect` of the item's
+  owner titled `Repair main after item <n>`, its text the output and the
+  landed change, planned at once without a plan decision. While a
+  workspace is red only its repair item runs sessions and lands.
+- **Repair or revert.** A repair whose health passes turns the workspace
+  green and both items go on to `publishing`. A repair whose health fails,
+  or that is abandoned by any path, has the landing reverted, the
+  repair's own first: on Parley the hub's revert change, on GitHub a
+  revert commit (`git revert -m 1`) on `revert/<n>` opened as a pull
+  request and merged, on Git that commit pushed to the default branch,
+  each with the three checks reported passed as `revert of item <n>`.
+  The item returns to `planning` with a new plan decision holding the
+  health output; `approve` re-creates its branch from the default branch
+  with the change re-applied and reworks it with finding `H1` `the
+  landing broke main`. When the health command still fails after the
+  revert, every Admin is asked `main_red` (`resume` runs it again on the
+  tip) and the workspace stays red.
+- **Publishing.** The default branch is synced, then pushed to origin
+  where the hub keeps a copy (Parley's `POST
+  .../branches/{branch}/push`, without force; GitHub and Git are origin),
+  and the item is `done`. Its owner gets an entry in the inbox section
+  `done` and an `item_done` notification. A push that fails, a diverged
+  origin or the third failed sync in a row asks every Admin `origin`
+  (`retry`), the item staying `publishing` until the answer; a diverged
+  origin at landing time asks once and keeps the item `landing`.
+- **Tokens.** Each item session records the input and output tokens of
+  its agent results; cache tokens are not counted. A done entry sums
+  them over the item's sessions.
+
 ## Requests, decisions and notifications
 
 - **Requests.** An agent asks a person and goes on: `POST
@@ -904,7 +992,7 @@ found.
   revise, abandon), `blocked` (revise, abandon, take_over),
   `review_disagreement` (side_with_reviewer, side_with_implementer,
   abandon, take_over), `approval` (approve, reject, abandon), `conflict`
-  (retry, abandon, take_over), `policy` (adopt, recheck), `main_red`
+  (retry, abandon, take_over), `policy` (adopt and recheck on Parley, recheck elsewhere), `main_red`
   (resume), `origin` (retry), `session_failed` and `session_limit` (retry,
   abandon, take_over), addressed to the task's owner, or to the member
   given for an approval or an item's decision. `GET
@@ -928,14 +1016,20 @@ found.
   `tasks:read`) answers `{needs_you, waiting_on}`: the open requests and
   decisions addressed to the caller, and the open ones of the caller's
   tasks addressed to others, oldest first, none of an archived task, each `{type, id, task_number,
-  item_ref, kind, text, options, to: {id, username}, created_at}`.
+  item_ref, kind, text, options, to: {id, username}, created_at}`. Its
+  section `done` lists the caller's finished items, oldest first, each
+  `{id, item_number, change: {number, url} | null, commit, tokens,
+  created_at}`; `DELETE /api/v1/me/done/{id}` removes an entry (404
+  `entry not found` for another member's).
 - **Notifications.** A request or a decision addressed to a member, an
   answer to a member's task by someone else, a workspace turning red or
   held (every member) and a check-in turn ending in an error (the owner)
   each notify: `request` `Task <n> asks you`, `decision` `Decision:
   <title>`, `answer` `<username> answered on task <n>`, `workspace_red`
   `Workspace <name> is red`, `workspace_held` `Workspace <name> is held`,
-  `checkin_failed` `Check-in failed on task <n>`. Each is an event
+  `checkin_failed` `Check-in failed on task <n>`, and an item of theirs
+  finishing (the owner) `item_done` `Item <n> is done`, its body `change
+  <c>, commit <sha7>, <t> tokens` and its link `/items/<n>`. Each is an event
   `notification.<type>` `{id, type, title, body, link, browser}` on the
   member's own stream, `link` a path relative to the server's URL.
   `GET`/`PATCH /api/v1/me/notifications` (PAT scope `me:manage`) hold
@@ -1076,6 +1170,7 @@ outpost items resume <n>
 outpost items abandon <n>
 outpost items give-back <n>
 outpost items implement <n>
+outpost items land <n>
 outpost items versions <n>
 outpost items takeover <n>
 outpost items reassign <n> <member>
@@ -1095,8 +1190,8 @@ per request or decision under `Needs you` and `Waiting on`, a waited-on
 line ending `(waiting on <username>)`. The `items` commands and `tasks
 promote` print each item as `<n> <state> <title>`, a held one ending
 `(<hold>)`; `items note` prints `Noted on item <n>: <id> (<state>)` and
-`items thread` one entry a line. `items implement` prints `item <n>
-<state>`, `items versions` one line per version, `<version> <sha7> gate
+`items thread` one entry a line. `items implement` and `items land`
+print `item <n> <state>`, `items versions` one line per version, `<version> <sha7> gate
 <gate> review <review>`, and `items takeover` the `git push <remote>
 HEAD:<branch>` that sends work to the item's branch. `items create` takes exactly one of
 `--text-file`, `--issue` and `--package`, else it exits 2 before sending

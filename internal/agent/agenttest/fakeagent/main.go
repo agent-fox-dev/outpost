@@ -645,10 +645,14 @@ func (a *claudeAgent) turn(text string) {
 			subtype = errSubtype
 		}
 	}
-	a.out.line(map[string]any{
+	result := map[string]any{
 		"type": "result", "subtype": subtype, "is_error": isError, "duration_ms": time.Since(start).Milliseconds(),
 		"num_turns": 1, "result": answer, "session_id": a.session,
-	})
+	}
+	if u, ok := popUsage(); ok {
+		result["usage"] = u
+	}
+	a.out.line(result)
 	held := a.held
 	a.late, a.held = false, nil
 	if len(held) == 0 {
@@ -984,4 +988,21 @@ func review(print bool, values map[string]string, positional []string) int {
 	})
 	fmt.Println(string(out))
 	return 0
+}
+
+// popUsage takes the first usage of $HOME/.fake-usage, a JSON list,
+// writing back the rest; false when there is none.
+func popUsage() (agenttest.Usage, bool) {
+	path := filepath.Join(home(), agenttest.UsageFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return agenttest.Usage{}, false
+	}
+	var list []agenttest.Usage
+	if json.Unmarshal(raw, &list) != nil || len(list) == 0 {
+		return agenttest.Usage{}, false
+	}
+	rest, _ := json.Marshal(list[1:])
+	_ = os.WriteFile(path, rest, 0o644)
+	return list[0], true
 }

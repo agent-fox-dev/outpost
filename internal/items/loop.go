@@ -107,10 +107,13 @@ type Handlers struct {
 	// probeFailed are the items whose dependency probe failed, with the
 	// head it read and when.
 	probeFailed map[int64]probeFailure
-	closed      bool
-	wg          sync.WaitGroup
-	wake        chan struct{}
-	stop        chan struct{}
+	// landing are the workspaces whose landing pass runs, with what
+	// cancels it.
+	landing map[string]context.CancelFunc
+	closed  bool
+	wg      sync.WaitGroup
+	wake    chan struct{}
+	stop    chan struct{}
 }
 
 // running is a session that runs: cancel ends it, and its agent's turn
@@ -186,8 +189,8 @@ func (h *Handlers) Wake() {
 	}
 }
 
-// Stop stops the loop and the sessions running, and waits for them until
-// ctx ends.
+// Stop stops the loop, the sessions running and the landing passes, and
+// waits for them until ctx ends.
 func (h *Handlers) Stop(ctx context.Context) error {
 	h.mu.Lock()
 	h.closed = true
@@ -197,6 +200,9 @@ func (h *Handlers) Stop(ctx context.Context) error {
 	}
 	for _, r := range h.sessions {
 		r.cancel()
+	}
+	for _, cancel := range h.landing {
+		cancel()
 	}
 	h.mu.Unlock()
 	done := make(chan struct{})
@@ -213,12 +219,17 @@ func (h *Handlers) Stop(ctx context.Context) error {
 }
 
 // RunOnce starts the implementer of each ready item whose dependencies
-// are finished, then the session of each item whose step is due, each in
-// a goroutine of its own.
+// are finished, then the landing pass of each workspace, then the session
+// of each item whose step is due, each in a goroutine of its own; on a
+// red workspace only its repair item starts.
 func (h *Handlers) RunOnce(ctx context.Context) {
 	h.startReady(ctx)
-	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT number FROM outpost_items
-		WHERE step_due <> '' AND hold = '' AND state NOT IN ('done', 'abandoned') ORDER BY number`)
+	h.landPass(ctx, false)
+	// On a red workspace only a repair item's sessions start, and repair
+	// items start first.
+	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT i.number FROM outpost_items i JOIN outpost_workspaces w ON w.id = i.workspace_id
+		WHERE i.step_due <> '' AND i.hold = '' AND i.state NOT IN ('done', 'abandoned')
+		AND (w.state <> 'red' OR i.repair_of IS NOT NULL) ORDER BY i.repair_of IS NULL, i.number`)
 	if err != nil {
 		h.log().Warn("items: reading the due steps", "error", err)
 		return

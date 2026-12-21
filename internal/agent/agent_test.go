@@ -229,7 +229,8 @@ func TestMapping_RecordedOutput(t *testing.T) {
 			{Kind: agent.KindTool, Data: map[string]any{"name": "Bash", "input": map[string]any{"command": "echo hi", "description": "Print hi to stdout"}}},
 			{Kind: agent.KindTool, Data: map[string]any{"tool_use_id": "toolu_01K5fjQo67uu8LBXAyLnbf5o", "output": "hi"}},
 			{Kind: agent.KindAgent, Data: map[string]any{"text": "Ran `echo hi`; it printed `hi`.\n\nDone."}},
-			{Kind: agent.KindResult, Data: map[string]any{"is_error": false, "subtype": "success", "duration_ms": 2367}},
+			{Kind: agent.KindResult, Data: map[string]any{"is_error": false, "subtype": "success", "duration_ms": 2367,
+				"usage": map[string]any{"input_tokens": 4, "output_tokens": 120}}},
 		}
 		if got, w := describe(events), describe(want); got != w {
 			t.Fatalf("events\n%s\nwant\n%s", got, w)

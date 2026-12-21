@@ -125,6 +125,66 @@ func (r *Repo) head(ref string) string {
 	return out
 }
 
+// ErrConflict is Merge's error for a commit that does not merge cleanly.
+var ErrConflict = errors.New("merge conflict")
+
+// Merge merges the commit sha into branch with a merge commit whose second
+// parent is sha and whose message is message, and returns it. A sha of
+// another repository is fetched from from first, with every branch of it;
+// nil means this repository. A commit that does not merge cleanly wraps
+// ErrConflict and changes nothing.
+func (r *Repo) Merge(from *Repo, branch, sha, message string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if from != nil && from.Dir != r.Dir {
+		if _, err := run(r.Dir, "", "fetch", "-q", from.Dir, "+refs/heads/*:refs/fetched/*"); err != nil {
+			return "", err
+		}
+	}
+	head := r.head("refs/heads/" + branch)
+	if head == "" {
+		return "", fmt.Errorf("no branch %s", branch)
+	}
+	tree, err := run(r.Dir, "", "merge-tree", "--write-tree", "--no-messages", head, sha)
+	if err != nil {
+		return "", fmt.Errorf("merging %s into %s: %w", sha, branch, ErrConflict)
+	}
+	tree, _, _ = strings.Cut(tree, "\n")
+	commit, err := run(r.Dir, "", "commit-tree", tree, "-p", head, "-p", sha, "-m", message)
+	if err != nil {
+		return "", err
+	}
+	if _, err := run(r.Dir, "", "update-ref", "refs/heads/"+branch, commit, head); err != nil {
+		return "", err
+	}
+	return commit, nil
+}
+
+// Revert commits on top of base's head a commit that undoes the merge
+// commit merge against its first parent, as git revert -m 1 does, under
+// branch, created or moved, and returns it.
+func (r *Repo) Revert(branch, base, merge, message string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	head := r.head("refs/heads/" + base)
+	if head == "" {
+		return "", fmt.Errorf("no branch %s", base)
+	}
+	tree, err := run(r.Dir, "", "merge-tree", "--write-tree", "--no-messages", "--merge-base="+merge, head, merge+"^1")
+	if err != nil {
+		return "", fmt.Errorf("reverting %s on %s: %w", merge, base, ErrConflict)
+	}
+	tree, _, _ = strings.Cut(tree, "\n")
+	commit, err := run(r.Dir, "", "commit-tree", tree, "-p", head, "-m", message)
+	if err != nil {
+		return "", err
+	}
+	if _, err := run(r.Dir, "", "update-ref", "refs/heads/"+branch, commit); err != nil {
+		return "", err
+	}
+	return commit, nil
+}
+
 // Branches returns the names of the repository's branches, sorted.
 func (r *Repo) Branches() []string {
 	out, err := run(r.Dir, "", "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/")

@@ -31,7 +31,8 @@ const (
 	// KindTool is a tool call, {name, input}, or its result,
 	// {tool_use_id, output}.
 	KindTool = "tool"
-	// KindResult ends a turn: {is_error, subtype, duration_ms}.
+	// KindResult ends a turn: {is_error, subtype, duration_ms}, with
+	// usage {input_tokens, output_tokens} when the agent reported it.
 	KindResult = "result"
 	// KindScript is a workspace script's outcome: {name, exit_code,
 	// output_tail}.

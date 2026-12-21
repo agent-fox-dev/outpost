@@ -579,6 +579,20 @@ var schema = []string{
 	ended_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_item_sessions_item ON outpost_item_sessions (item_number, state)`,
+	// outpost_done_entries holds the entries of the inbox section done:
+	// an item of the member's that finished, its change (JSON, NULL for
+	// none), the commit its landing made and the tokens its sessions
+	// spent. The member removes an entry; the item keeps its history.
+	`CREATE TABLE IF NOT EXISTS outpost_done_entries (
+	id TEXT NOT NULL PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	item_number INTEGER NOT NULL,
+	change TEXT,
+	commit_sha TEXT NOT NULL,
+	tokens INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_done_entries_user ON outpost_done_entries (user_id, created_at)`,
 	// outpost_item_versions holds the versions Outpost counted of an
 	// item's branch, numbered from 1 per item: the head's sha, on Parley
 	// the change's version of it (NULL when the hub gave none),
@@ -608,6 +622,32 @@ var schema = []string{
 	type TEXT NOT NULL,
 	data TEXT NOT NULL,
 	created_at TEXT NOT NULL
+)`,
+	// outpost_item_lands holds every land attempt of an item: the version
+	// it tried, its attempt number across the item's attempts, its result
+	// (landed, conflict, failed or policy_blocked) and the hub's reason.
+	`CREATE TABLE IF NOT EXISTS outpost_item_lands (
+	item_number INTEGER NOT NULL,
+	version INTEGER NOT NULL,
+	attempt INTEGER NOT NULL,
+	result TEXT NOT NULL CHECK (result IN ('landed', 'conflict', 'failed', 'policy_blocked')),
+	reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (item_number, attempt)
+)`,
+	// outpost_item_approvals holds the approvals a version of an item
+	// needs before it lands: one per approver of the protected paths it
+	// touches, with those of its paths (a JSON array), the decision asked
+	// and its state, open, approved or rejected.
+	`CREATE TABLE IF NOT EXISTS outpost_item_approvals (
+	item_number INTEGER NOT NULL,
+	version INTEGER NOT NULL,
+	approver_id TEXT NOT NULL,
+	paths TEXT NOT NULL,
+	decision_id TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('open', 'approved', 'rejected')),
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (item_number, version, approver_id)
 )`,
 }
 
@@ -687,6 +727,37 @@ var columns = []struct{ table, column, decl string }{
 	// which the next review is given (NULL for none).
 	{"outpost_items", "review_objections", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_items", "review_replies", `TEXT`},
+	// outpost_workspaces.landing_item is the item whose landing the
+	// workspace holds, from its land attempt until it is done or goes
+	// back (NULL for none); healthy_sha the last head of the default
+	// branch the health command passed on ('' for none); sync_failures
+	// the failed syncs in a row since the last that worked.
+	{"outpost_workspaces", "landing_item", `INTEGER`},
+	{"outpost_workspaces", "healthy_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_workspaces", "sync_failures", `INTEGER NOT NULL DEFAULT 0`},
+	// outpost_items.landing_at is when the item last moved into landing
+	// (NULL before), which orders the landings; landed_sha the commit its
+	// landing made ('' before). repair_of is the item a repair item
+	// repairs (NULL for any other item), reverted_at when the item's
+	// landing was reverted (NULL for none). land_failures and conflicts
+	// count the failed and the conflicting land attempts in a row.
+	{"outpost_items", "landing_at", `TEXT`},
+	{"outpost_items", "landed_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "repair_of", `INTEGER`},
+	{"outpost_items", "reverted_at", `TEXT`},
+	{"outpost_items", "land_failures", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "conflicts", `INTEGER NOT NULL DEFAULT 0`},
+	// health_output is the health command's failure that the item's
+	// landing caused ('' for none), revert_due 1 while its landing waits
+	// to be reverted, and revert_sha the commit that reverted it ('' for
+	// none), which a re-applied plan reverts in turn.
+	{"outpost_items", "health_output", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "revert_due", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "revert_sha", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_item_sessions.input_tokens and output_tokens sum the usage
+	// of the session's agent results, cache tokens left out.
+	{"outpost_item_sessions", "input_tokens", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_item_sessions", "output_tokens", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

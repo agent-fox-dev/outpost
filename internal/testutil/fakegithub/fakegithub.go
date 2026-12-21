@@ -45,6 +45,10 @@ const (
 	RouteCreateStatus = "POST /repos/{owner}/{repo}/statuses/{sha}"
 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
 	RouteGit = "git"
+	// RouteMergePull merges a pull request.
+	RouteMergePull = "PUT /repos/{owner}/{repo}/pulls/{number}/merge"
+	// RouteGetPull reads a pull request.
+	RouteGetPull = "GET /repos/{owner}/{repo}/pulls/{number}"
 )
 
 // DefaultToken is the credential a new API accepts.
@@ -127,6 +131,10 @@ type Pull struct {
 	Draft  bool
 	NodeID string
 	URL    string
+	// Merged is whether the pull request was merged, into Base.
+	Merged bool
+	// MergeSHA is the merge commit of a merged pull request.
+	MergeSHA string
 }
 
 // CheckRun is a check run of a commit; Conclusion is "" while it has none.
@@ -359,6 +367,8 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCommit, h.route(RouteCommit, h.getCommit))
 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
+	mux.HandleFunc(RouteMergePull, h.route(RouteMergePull, h.mergePull))
+	mux.HandleFunc(RouteGetPull, h.route(RouteGetPull, h.getPull))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
 	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
 	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
@@ -910,4 +920,123 @@ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
 		item["pull_request"] = map[string]any{"url": fmt.Sprintf("%s/repos/%s/pulls/%d", h.URL(), repo.full, found.Number)}
 	}
 	answer(w, http.StatusOK, item)
+}
+
+// AddPull gives the repository fullName the pull request p, replacing one
+// of its number; its URL and node id are made when empty.
+func (h *Hub) AddPull(fullName string, p Pull) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	repo := h.repos[fullName]
+	if repo == nil {
+		return
+	}
+	if p.NodeID == "" {
+		p.NodeID = fmt.Sprintf("PR_kw%d", p.Number)
+	}
+	if p.URL == "" {
+		p.URL = fmt.Sprintf("https://github.example/%s/pull/%d", repo.full, p.Number)
+	}
+	for i := range repo.pulls {
+		if repo.pulls[i].Number == p.Number {
+			repo.pulls[i] = p
+			return
+		}
+	}
+	repo.pulls = append(repo.pulls, p)
+}
+
+// mergePull merges the pull request {sha, merge_method, commit_title,
+// commit_message} into its base with a merge commit: 422 for another
+// field or a merge_method other than merge, 404 for no such open pull
+// request, 405 for one already merged or that does not merge cleanly,
+// 409 when sha is not its head's head; it answers {sha, merged, message}.
+// getPull answers a pull request, {number, state, merged,
+// merge_commit_sha}; 404 for none.
+func (h *Hub) getPull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var out map[string]any
+	for _, p := range repo.pulls {
+		if p.Number == number {
+			state := "open"
+			var sha any
+			if p.Merged {
+				state, sha = "closed", p.MergeSHA
+			}
+			out = map[string]any{"number": p.Number, "state": state, "merged": p.Merged, "merge_commit_sha": sha}
+		}
+	}
+	h.mu.Unlock()
+	if out == nil {
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	answer(w, http.StatusOK, out)
+}
+
+func (h *Hub) mergePull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	for k := range fields {
+		if !slices.Contains([]string{"sha", "merge_method", "commit_title", "commit_message"}, k) {
+			fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+			return
+		}
+	}
+	var sha, method string
+	_ = json.Unmarshal(fields["sha"], &sha)
+	_ = json.Unmarshal(fields["merge_method"], &method)
+	if method != "" && method != "merge" {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var pull *Pull
+	for i := range repo.pulls {
+		if repo.pulls[i].Number == number {
+			pull = &repo.pulls[i]
+		}
+	}
+	if pull == nil {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	p := *pull
+	h.mu.Unlock()
+	if p.Merged {
+		fail(w, http.StatusMethodNotAllowed, "Pull Request is not mergeable")
+		return
+	}
+	head := repo.git.Head(p.Head)
+	if sha != "" && sha != head {
+		fail(w, http.StatusConflict, "Head branch was modified. Review and try the merge again.")
+		return
+	}
+	merged, err := repo.git.Merge(nil, p.Base, head, fmt.Sprintf("Merge pull request #%d from %s", number, p.Head))
+	if err != nil {
+		fail(w, http.StatusMethodNotAllowed, "Pull Request is not mergeable")
+		return
+	}
+	h.mu.Lock()
+	for i := range repo.pulls {
+		if repo.pulls[i].Number == number {
+			repo.pulls[i].Merged, repo.pulls[i].MergeSHA = true, merged
+		}
+	}
+	h.mu.Unlock()
+	answer(w, http.StatusOK, map[string]any{"sha": merged, "merged": true, "message": "Pull Request successfully merged"})
 }

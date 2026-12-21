@@ -1709,3 +1709,123 @@ func TestE2E_Blocked(t *testing.T) {
 		t.Fatalf("the gate ran %q times, want once, on version 2 (%v)", used, err)
 	}
 }
+
+// healthScript writes, under a directory of the test's own, a health
+// command that exits with the codes given, one per run in order (0 once
+// they run out), printing the output when it fails; and answers its path.
+func healthScript(t *testing.T, output string, codes ...int) string {
+	t.Helper()
+	dir := t.TempDir()
+	var lines strings.Builder
+	for _, c := range codes {
+		fmt.Fprintln(&lines, c)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codes"), []byte(lines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+f=%[1]q
+code=$(head -n 1 "$f")
+tail -n +2 "$f" > "$f.next" && mv "$f.next" "$f"
+[ "${code:-0}" = 0 ] && exit 0
+echo %[2]q
+exit "$code"
+`, filepath.Join(dir, "codes"), output)
+	path := filepath.Join(dir, "health.sh")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// landingOnParley registers the Parley workspace web with the health
+// command and brings item 1 of the member to landing through the scripts
+// of an implementer, a gate and a review that pass.
+func landingOnParley(t *testing.T, j *joinedTeam, adminKey, volumes, health string) *fakeparley.Hub {
+	t.Helper()
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "web").Commit(t, gitrepo.DefaultBranch, e2eSpecRoot, "add the spec root")
+	p.SetPolicy("web", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{Checks: outpostChecks, FreshChecks: true}})
+	var w workspaceView
+	cliJSON(t, j, adminKey, p.Token()+"\n", &w, "workspaces", "register", "web", "--hub", "parley", "--repo", "web",
+		"--hub-url", p.URL(), "--default-branch", "main", "--health", health, "--image", "outpost-test-git")
+	if !w.ItemsAllowed {
+		t.Fatalf("the workspace takes no items: %s", w.ItemsReason)
+	}
+	writeScripts(t, volumes, 1, map[string]any{
+		agenttest.AfImplFile: []agenttest.AfImpl{{Files: map[string]*string{"greeting.txt": agenttest.Text("hello\n")}, Done: true}},
+		agenttest.GateFile:   []agenttest.Gate{{Verdict: "pass"}},
+		agenttest.ReviewFile: []agenttest.ReviewAnswer{{Verdict: "agree"}},
+	})
+	var created itemView
+	cliJSON(t, j, j.memberKey, "", &created, "items", "create", "web", "--kind", "change", "--package", "01")
+	if created.Number != 1 {
+		t.Fatalf("outpost items create answered %+v, want item 1", created)
+	}
+	return p
+}
+
+func TestE2E_LandAndPublish(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	p := landingOnParley(t, j, adminKey, volumes, healthScript(t, "unused"))
+	waitItem(t, j, 1, "done")
+
+	versions := itemVersions(t, j, 1)
+	last := versions[len(versions)-1]
+	lands := p.RequestsTo(fakeparley.RouteLand)
+	if len(lands) != 1 || string(lands[0].Body) != fmt.Sprintf(`{"expected_version":%d}`, *last.HubVersion) {
+		t.Fatalf("fakeparley's land requests %+v, want one with expected_version %d", lands, *last.HubVersion)
+	}
+	pushes := p.RequestsTo(fakeparley.RoutePush)
+	if len(pushes) != 1 || !strings.HasSuffix(pushes[0].Path, "/workspaces/web/branches/main/push") {
+		t.Fatalf("fakeparley's push requests %+v, want one of main", pushes)
+	}
+	var inbox struct {
+		Done []struct {
+			ItemNumber int    `json:"item_number"`
+			Commit     string `json:"commit"`
+		} `json:"done"`
+	}
+	cliJSON(t, j, j.memberKey, "", &inbox, "inbox")
+	if len(inbox.Done) != 1 || inbox.Done[0].ItemNumber != 1 || inbox.Done[0].Commit != p.Repo("web").Head("main") {
+		t.Fatalf("the member's done section %+v, want item 1 at main's head", inbox.Done)
+	}
+}
+
+func TestE2E_RepairAndRevert(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	// The registration's run passes, item 1's landed commit fails, the
+	// revert's passes.
+	health := healthScript(t, "2 tests failed", 0, 1, 0)
+	// The repair item's planner leaves no result: its session fails.
+	writeScripts(t, volumes, 2, map[string]any{agenttest.AfSpecFile: agenttest.AfSpec{NoResult: true}})
+	landingOnParley(t, j, adminKey, volumes, health)
+	var decisions []string
+	awaitStored(t, "the repair's session_failed decision", func() bool { decisions = inboxDecisions(t, j); return len(decisions) == 1 })
+	var repair itemView
+	cliJSON(t, j, j.memberKey, "", &repair, "items", "show", "2")
+	if repair.State != "planning" {
+		t.Fatalf("the repair item is %s, want planning", repair.State)
+	}
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", decisions[0], "abandon"); code != 0 {
+		t.Fatalf("outpost decide: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	waitItem(t, j, 1, "planning")
+	waitItem(t, j, 2, "abandoned")
+
+	var w workspaceView
+	awaitStored(t, "the workspace turns green", func() bool {
+		cliJSON(t, j, adminKey, "", &w, "workspaces", "show", "web")
+		return w.State == "green"
+	})
+	awaitStored(t, "item 1's plan decision", func() bool { decisions = inboxDecisions(t, j); return len(decisions) == 1 })
+	var d struct {
+		Kind    string `json:"kind"`
+		ItemRef string `json:"item_ref"`
+		Body    string `json:"body"`
+	}
+	cliJSON(t, j, j.memberKey, "", &d, "decisions", "show", decisions[0])
+	if d.Kind != "plan" || d.ItemRef != "1" || !strings.Contains(d.Body, "2 tests failed") {
+		t.Fatalf("the open decision %+v, want item 1's plan decision holding the health output", d)
+	}
+}

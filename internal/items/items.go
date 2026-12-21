@@ -128,6 +128,17 @@ type Item struct {
 	DepsWaiting   string
 	CreatedAt     string
 	UpdatedAt     string
+	// LandingAt is when the item last moved into landing, "" before;
+	// LandedSHA the commit its landing made, "" before. RepairOf is the
+	// item a repair item repairs, 0 for any other; RevertedAt when its
+	// landing was reverted, "" for none. LandFailures and Conflicts count
+	// the failed and the conflicting land attempts in a row.
+	LandingAt    string
+	LandedSHA    string
+	RepairOf     int64
+	RevertedAt   string
+	LandFailures int
+	Conflicts    int
 	// Running is true while a session of the item runs.
 	Running bool
 }
@@ -143,6 +154,7 @@ type Querier interface {
 const itemColumns = `number, workspace_id, kind, title, text, state, hold, owner_id, package, package_number, branch,
 	fork_url, plan_approval, issue, COALESCE(source_task, 0), COALESCE(parent, 0), mode, failed_step, step_due,
 	waits_noticed, review_round, findings_count, change, base_sha, deps_checked_at_sha, deps_waiting, created_at, updated_at,
+	COALESCE(landing_at, ''), landed_sha, COALESCE(repair_of, 0), COALESCE(reverted_at, ''), land_failures, conflicts,
 	EXISTS(SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -155,6 +167,7 @@ func scanItem(row scanner) (Item, error) {
 		&it.PackageNumber, &it.Branch, &it.ForkURL, &it.PlanApproval, &issue, &it.SourceTask, &it.Parent, &it.Mode,
 		&failed, &due, &it.WaitsNoticed, &it.ReviewRound, &it.FindingsCount, &change, &it.BaseSHA, &it.DepsCheckedAt, &it.DepsWaiting,
 		&it.CreatedAt, &it.UpdatedAt,
+		&it.LandingAt, &it.LandedSHA, &it.RepairOf, &it.RevertedAt, &it.LandFailures, &it.Conflicts,
 		&it.Running); err != nil {
 		return Item{}, err
 	}
@@ -293,7 +306,10 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/notes", h.write(h.postNote))
 	g.GET("/:n/thread", h.read(h.thread))
 	g.GET("/:n/versions", h.read(h.listVersions))
+	g.GET("/:n/lands", h.read(h.listLands))
+	g.POST("/:n/land", h.write(h.landNow))
 	h.registerPromote(api)
+	h.registerDone(api)
 }
 
 // scope wraps a handler with the check of the scope items:<action>.
@@ -700,6 +716,11 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 		}
 		ctx := c.Request().Context()
 		err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+			if event == EventAbandon {
+				if err := landedOrLanding(ctx, tx, it.Number); err != nil {
+					return err
+				}
+			}
 			if err := Move(ctx, tx, it.Number, event); err != nil {
 				return err
 			}

@@ -143,7 +143,12 @@ type claudeLine struct {
 	SessionID string  `json:"session_id"`
 	IsError   bool    `json:"is_error"`
 	Duration  float64 `json:"duration_ms"`
-	Message   *struct {
+	// Usage is a result's token usage.
+	Usage *struct {
+		InputTokens  int64 `json:"input_tokens"`
+		OutputTokens int64 `json:"output_tokens"`
+	} `json:"usage"`
+	Message *struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
@@ -189,9 +194,11 @@ func (r *claudeRun) mapLine(raw []byte) []Event {
 	case "system", "rate_limit_event", "stream_event":
 		return nil
 	case "result":
-		return []Event{event(KindResult, map[string]any{
-			"is_error": ln.IsError, "subtype": ln.Subtype, "duration_ms": int64(ln.Duration),
-		})}
+		data := map[string]any{"is_error": ln.IsError, "subtype": ln.Subtype, "duration_ms": int64(ln.Duration)}
+		if ln.Usage != nil {
+			data["usage"] = map[string]any{"input_tokens": ln.Usage.InputTokens, "output_tokens": ln.Usage.OutputTokens}
+		}
+		return []Event{event(KindResult, data)}
 	case "assistant", "user":
 		var blocks []claudeBlock
 		if ln.Message == nil || json.Unmarshal(ln.Message.Content, &blocks) != nil {

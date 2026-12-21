@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // parley is a workspace on a Parley hub, called through Parley's REST API
@@ -29,9 +30,10 @@ type parley struct {
 func newParley(spec Spec) *parley {
 	p := &parley{spec: spec, base: strings.TrimRight(spec.HubURL, "/")}
 	p.call = caller{
-		name:    spec.HubURL,
-		header:  http.Header{"Authorization": {"Bearer " + string(spec.Credential)}, "Accept": {"application/json"}},
-		message: parleyMessage,
+		name:      spec.HubURL,
+		header:    http.Header{"Authorization": {"Bearer " + string(spec.Credential)}, "Accept": {"application/json"}},
+		message:   parleyMessage,
+		errorType: parleyErrorType,
 	}
 	return p
 }
@@ -48,6 +50,17 @@ func parleyMessage(body []byte) string {
 		return envelope.Error.Message
 	}
 	return string(body)
+}
+
+// parleyErrorType reads the error_type of Parley's error envelope.
+func parleyErrorType(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Type string `json:"error_type"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &envelope)
+	return envelope.Error.Type
 }
 
 func (p *parley) url(path string) string {
@@ -74,18 +87,11 @@ var syncFollows = []string{"created", "up_to_date", "fast_forward", "ahead"}
 // FollowsOrigin syncs the workspace from origin and reads the branch's
 // result.
 func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
-	ctx, cancel := withDeadline(ctx, syncTimeout)
-	defer cancel()
-	var res struct {
-		Branches []struct {
-			Name   string `json:"name"`
-			Result string `json:"result"`
-		} `json:"branches"`
-	}
-	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
+	branches, err := p.sync(ctx)
+	if err != nil {
 		return err
 	}
-	for _, b := range res.Branches {
+	for _, b := range branches {
 		if b.Name != branch {
 			continue
 		}
@@ -100,6 +106,117 @@ func (p *parley) FollowsOrigin(ctx context.Context, branch string) error {
 		return fmt.Errorf("%s does not follow origin: the sync answered %s", branch, b.Result)
 	}
 	return fmt.Errorf("branch %s not found", branch)
+}
+
+// syncBranch is one branch of Parley's sync answer.
+type syncBranch struct {
+	Name     string `json:"name"`
+	Result   string `json:"result"`
+	LocalSHA string `json:"local_sha"`
+}
+
+// sync syncs the workspace from origin, under the sync deadline, and
+// answers its branches.
+func (p *parley) sync(ctx context.Context) ([]syncBranch, error) {
+	ctx, cancel := withDeadline(ctx, syncTimeout)
+	defer cancel()
+	var res struct {
+		Branches []syncBranch `json:"branches"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url("/sync"), nil, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Branches, nil
+}
+
+// Sync syncs the workspace from origin and answers the branch's result
+// and its local head.
+func (p *parley) Sync(ctx context.Context, branch string) (SyncResult, error) {
+	branches, err := p.sync(ctx)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	for _, b := range branches {
+		if b.Name == branch {
+			return SyncResult{Default: b.Result, Tip: b.LocalSHA}, nil
+		}
+	}
+	return SyncResult{}, fmt.Errorf("branch %s not found", branch)
+}
+
+// parleyLandError maps Parley's land_conflict to ErrConflict and its
+// policy_blocked to ErrPolicyBlocked, each with Parley's message.
+func parleyLandError(err error) error {
+	var se *StatusError
+	if errors.As(err, &se) {
+		switch se.Type {
+		case "land_conflict":
+			return fmt.Errorf("%w: %s", ErrConflict, se.Message)
+		case "policy_blocked":
+			return fmt.Errorf("%w: %s", ErrPolicyBlocked, se.Message)
+		}
+	}
+	return err
+}
+
+// landState is Parley's answer to a land and to a read of it.
+type landState struct {
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	LandedSHA string `json:"landed_sha"`
+	Reason    string `json:"reason"`
+}
+
+// Land lands the change's version, which Parley refuses when it is no
+// longer the change's current one, waiting up to 60 s in the request and
+// reading the landing until it ends, all under the land deadline.
+func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
+	ctx, cancel := withDeadline(ctx, landTimeout)
+	defer cancel()
+	var st landState
+	path := fmt.Sprintf("/changes/%d/land?wait=60", l.Change)
+	if _, err := p.call.json(ctx, http.MethodPost, p.url(path), map[string]any{"expected_version": l.HubVersion}, nil, &st); err != nil {
+		return Landed{}, parleyLandError(err)
+	}
+	for st.State == "running" {
+		select {
+		case <-ctx.Done():
+			return Landed{}, &UnreachableError{Name: p.Name(), Reason: noAnswer(ctx)}
+		case <-time.After(landPoll):
+		}
+		rctx, rcancel := withDeadline(ctx, callTimeout)
+		_, err := p.call.json(rctx, http.MethodGet, p.url("/lands/"+url.PathEscape(st.ID)), nil, nil, &st)
+		rcancel()
+		if err != nil {
+			return Landed{}, parleyLandError(err)
+		}
+	}
+	switch st.State {
+	case "landed":
+		return Landed{SHA: st.LandedSHA}, nil
+	case "conflict":
+		return Landed{}, fmt.Errorf("%w: %s", ErrConflict, st.Reason)
+	case "blocked":
+		return Landed{}, fmt.Errorf("%w: %s", ErrPolicyBlocked, st.Reason)
+	}
+	return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
+}
+
+// ChangeLanded reads the change: the commit its landing made, "" while
+// it has not landed.
+func (p *parley) ChangeLanded(ctx context.Context, change int) (string, error) {
+	var c struct {
+		Landed *struct {
+			SHA string `json:"sha"`
+		} `json:"landed"`
+	}
+	if _, err := p.call.json(ctx, http.MethodGet, p.url(fmt.Sprintf("/changes/%d", change)), nil, nil, &c); err != nil {
+		return "", err
+	}
+	if c.Landed == nil {
+		return "", nil
+	}
+	return c.Landed.SHA, nil
 }
 
 // CloneURL is <hub_url>/git/<org_slug>/<slug>.git, known once Reachable
@@ -683,4 +800,37 @@ func (p *parley) ReportCheck(ctx context.Context, c Check) error {
 	_, err := p.call.do(ctx, http.MethodPut, p.url("/changes/"+strconv.Itoa(c.Change)+"/checks/"+url.PathEscape(c.Name)),
 		map[string]any{"status": c.Status, "version": c.HubVersion, "summary": c.Summary}, nil)
 	return err
+}
+
+// Revert opens the change reverting the landed change's landing through
+// POST /changes/{n}/revert and answers it with its version and head.
+func (p *parley) Revert(ctx context.Context, change int) (Change, error) {
+	var c struct {
+		Number  int    `json:"number"`
+		URL     string `json:"url"`
+		Version int    `json:"version"`
+		HeadSHA string `json:"head_sha"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url(fmt.Sprintf("/changes/%d/revert", change)), map[string]any{}, nil, &c); err != nil {
+		return Change{}, err
+	}
+	if c.URL == "" {
+		c.URL = p.url("/changes/" + strconv.Itoa(c.Number))
+	}
+	return Change{Number: c.Number, URL: c.URL, HubVersion: c.Version, SHA: c.HeadSHA}, nil
+}
+
+// PushDefault pushes the branch to origin through POST
+// /branches/{branch}/push, with no force, under syncTimeout: Parley gives
+// its push of origin two minutes.
+func (p *parley) PushDefault(ctx context.Context, branch string) (string, error) {
+	ctx, cancel := withDeadline(ctx, syncTimeout)
+	defer cancel()
+	var pushed struct {
+		Result string `json:"result"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url("/branches/"+url.PathEscape(branch)+"/push"), map[string]any{}, nil, &pushed); err != nil {
+		return "", err
+	}
+	return pushed.Result, nil
 }

@@ -1100,3 +1100,168 @@ func TestGit_NoChangeVersionOrReady(t *testing.T) {
 		t.Fatalf("MarkReady on Git: %v", err)
 	}
 }
+
+func TestHub_Sync(t *testing.T) {
+	t.Parallel()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	tip := repo.Commit(t, "main", map[string]string{"a.txt": "a\n"}, "a")
+	ph := parleyHub(t, p, "web")
+	if got, err := ph.Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncUpToDate, Tip: tip}) {
+		t.Fatalf("parley Sync(main) = %+v, %v; want up_to_date at %s", got, err, tip)
+	}
+	p.SetSync("web", fakeparley.SyncBranch{Name: "main", Result: "fast_forward", LocalSHA: "abc123", OriginSHA: "abc123"})
+	if got, err := ph.Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncFastForward, Tip: "abc123"}) {
+		t.Fatalf("parley Sync(main) = %+v, %v; want the branch's result and local head", got, err)
+	}
+	if _, err := ph.Sync(ctx(), "develop"); err == nil || err.Error() != "branch develop not found" {
+		t.Fatalf("parley Sync(develop): %v", err)
+	}
+
+	g := fakegithub.New(t)
+	grepo := g.AddRepo(t, "acme/web")
+	if got, err := githubHub(t, g, "acme/web").Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncUpToDate, Tip: grepo.Head("main")}) {
+		t.Fatalf("github Sync(main) = %+v, %v; want up_to_date at the branch's head", got, err)
+	}
+
+	r := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", r)
+	gh := open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()})
+	if got, err := gh.Sync(ctx(), "main"); err != nil || got != (hub.SyncResult{Default: hub.SyncUpToDate, Tip: r.Head("main")}) {
+		t.Fatalf("git Sync(main) = %+v, %v; want up_to_date at the branch's head", got, err)
+	}
+	if _, err := gh.Land(ctx(), hub.Land{SHA: r.Head("main")}); !errors.Is(err, hub.ErrLandHere) {
+		t.Fatalf("git Land: %v, want ErrLandHere", err)
+	}
+}
+
+// TestHub_Land runs serially: it shortens the package's land timeouts.
+func TestHub_Land(t *testing.T) {
+	defer hub.SetLandTimeouts(5*time.Second, 10*time.Millisecond)()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	head := repo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	p.AddChange("web", fakeparley.Change{Number: 5, State: "open", SourceWorkspace: "web", SourceBranch: "item-1", Version: 1, HeadSHA: head})
+	ph := parleyHub(t, p, "web")
+	p.QueueLand("web", fakeparley.LandAnswer{Kind: fakeparley.LandConflict, Message: "main moved"},
+		fakeparley.LandAnswer{Kind: fakeparley.LandBlocked, Message: "a rule blocks it"},
+		fakeparley.LandAnswer{Kind: fakeparley.LandFailed},
+		fakeparley.LandAnswer{Kind: fakeparley.LandRunningConflict, Message: "main moved meanwhile"},
+		fakeparley.LandAnswer{Kind: fakeparley.LandRunningBlocked, Message: "a rule blocks it now"},
+		fakeparley.LandAnswer{Kind: fakeparley.LandRunning})
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.Is(err, hub.ErrConflict) || !strings.Contains(err.Error(), "main moved") {
+		t.Fatalf("land_conflict: %v, want ErrConflict with the hub's message", err)
+	}
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.Is(err, hub.ErrPolicyBlocked) || !strings.Contains(err.Error(), "a rule blocks it") {
+		t.Fatalf("policy_blocked: %v, want ErrPolicyBlocked with the hub's message", err)
+	}
+	var se *hub.StatusError
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.As(err, &se) || se.Status != 503 || se.Type != "land_failed" ||
+		errors.Is(err, hub.ErrConflict) {
+		t.Fatalf("land_failed: %v, want a 503 StatusError of type land_failed", err)
+	}
+	// A running landing that ends in a conflict or a block is one.
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.Is(err, hub.ErrConflict) ||
+		!strings.Contains(err.Error(), "main moved meanwhile") {
+		t.Fatalf("a running landing that conflicts: %v, want ErrConflict with the landing's reason", err)
+	}
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.Is(err, hub.ErrPolicyBlocked) ||
+		!strings.Contains(err.Error(), "a rule blocks it now") {
+		t.Fatalf("a running landing that is blocked: %v, want ErrPolicyBlocked with the landing's reason", err)
+	}
+	landed, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1})
+	if err != nil || landed.SHA != repo.Head("main") {
+		t.Fatalf("a running landing: %+v, %v; want main's head %s", landed, err, repo.Head("main"))
+	}
+
+	g := fakegithub.New(t)
+	grepo := g.AddRepo(t, "acme/web")
+	sha := grepo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	g.AddPull("acme/web", fakegithub.Pull{Number: 3, Head: "item-1", Base: "main"})
+	gh := githubHub(t, g, "acme/web")
+	if _, err := gh.Land(ctx(), hub.Land{Change: 3, SHA: "0000000"}); !errors.Is(err, hub.ErrConflict) {
+		t.Fatalf("a head that moved: %v, want ErrConflict", err)
+	}
+	landed, err = gh.Land(ctx(), hub.Land{Change: 3, SHA: sha})
+	if err != nil || landed.SHA != grepo.Head("main") {
+		t.Fatalf("github land: %+v, %v; want main's head", landed, err)
+	}
+	if _, err := gh.Land(ctx(), hub.Land{Change: 3, SHA: sha}); !errors.Is(err, hub.ErrConflict) {
+		t.Fatalf("a merged pull request: %v, want ErrConflict (405)", err)
+	}
+}
+
+func TestHub_ChangeLanded(t *testing.T) {
+	t.Parallel()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	head := repo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	p.AddChange("web", fakeparley.Change{Number: 5, State: "open", SourceWorkspace: "web", SourceBranch: "item-1", Version: 1, HeadSHA: head})
+	ph := parleyHub(t, p, "web")
+	if sha, err := ph.ChangeLanded(ctx(), 5); err != nil || sha != "" {
+		t.Fatalf("parley ChangeLanded of an open change = %q, %v; want none", sha, err)
+	}
+	// The answer to the landing is lost; the change has landed.
+	p.QueueLand("web", fakeparley.LandAnswer{Kind: fakeparley.LandLost})
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); err == nil {
+		t.Fatal("a landing whose answer is lost: no error")
+	}
+	if sha, err := ph.ChangeLanded(ctx(), 5); err != nil || sha != repo.Head("main") {
+		t.Fatalf("parley ChangeLanded of a landed change = %q, %v; want main's head %s", sha, err, repo.Head("main"))
+	}
+
+	g := fakegithub.New(t)
+	grepo := g.AddRepo(t, "acme/web")
+	sha := grepo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	g.AddPull("acme/web", fakegithub.Pull{Number: 3, Head: "item-1", Base: "main"})
+	gh := githubHub(t, g, "acme/web")
+	if got, err := gh.ChangeLanded(ctx(), 3); err != nil || got != "" {
+		t.Fatalf("github ChangeLanded of an open pull request = %q, %v; want none", got, err)
+	}
+	if _, err := gh.Land(ctx(), hub.Land{Change: 3, SHA: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gh.ChangeLanded(ctx(), 3); err != nil || got != grepo.Head("main") {
+		t.Fatalf("github ChangeLanded of a merged pull request = %q, %v; want main's head %s", got, err, grepo.Head("main"))
+	}
+
+	r := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", r)
+	if got, err := open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}).ChangeLanded(ctx(), 0); err != nil || got != "" {
+		t.Fatalf("git ChangeLanded = %q, %v; want none: Outpost merges there itself", got, err)
+	}
+}
+
+func TestHub_Revert(t *testing.T) {
+	t.Parallel()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	head := repo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	p.AddChange("web", fakeparley.Change{Number: 5, State: "open", SourceWorkspace: "web", SourceBranch: "item-1", Version: 1, HeadSHA: head})
+	ph := parleyHub(t, p, "web")
+	if _, err := ph.Revert(ctx(), 5); err == nil {
+		t.Fatal("parley Revert of a change that has not landed: no error")
+	}
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ph.Revert(ctx(), 5)
+	if err != nil || c.Number != 6 || c.HubVersion != 1 || c.SHA != repo.Head("revert-5") {
+		t.Fatalf("parley Revert(5) = %+v, %v; want change 6 at version 1, its head %s", c, err, repo.Head("revert-5"))
+	}
+	reqs := p.RequestsTo(fakeparley.RouteRevert)
+	if last := reqs[len(reqs)-1]; !strings.HasSuffix(last.Path, "/workspaces/web/changes/5/revert") {
+		t.Fatalf("revert request %s", last.Path)
+	}
+
+	g := fakegithub.New(t)
+	g.AddRepo(t, "acme/web")
+	if _, err := githubHub(t, g, "acme/web").Revert(ctx(), 3); !errors.Is(err, hub.ErrRevertHere) {
+		t.Fatalf("github Revert: %v, want ErrRevertHere", err)
+	}
+	r := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", r)
+	if _, err := open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}).Revert(ctx(), 0); !errors.Is(err, hub.ErrRevertHere) {
+		t.Fatalf("git Revert: %v, want ErrRevertHere", err)
+	}
+}

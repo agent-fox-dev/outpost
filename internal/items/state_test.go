@@ -9,7 +9,7 @@ import (
 )
 
 var itemEvents = []string{"plan", "planned", "approved", "revised", "refused", "abandon", "pause", "resume", "take_over", "give_back",
-	"implement", "counted", "rework", "rereview", "passed", "accepted"}
+	"implement", "counted", "rework", "rereview", "passed", "accepted", "landed", "healthy", "published", "reverted"}
 
 // transition is the move the table allows from state and hold by the
 // event, and whether it allows one.
@@ -39,11 +39,19 @@ func transition(state, hold, event string) (string, string, bool) {
 	case "counted":
 		return "reviewing", hold, state == "ready" || state == "implementing" || state == "reviewing"
 	case "rework":
-		return "implementing", hold, state == "reviewing"
+		return "implementing", hold, state == "reviewing" || state == "landing" || state == "planning"
 	case "rereview":
 		return "reviewing", hold, state == "implementing"
 	case "passed", "accepted":
 		return "landing", hold, state == "reviewing"
+	case "landed":
+		return "verifying", hold, state == "landing"
+	case "healthy":
+		return "publishing", hold, state == "verifying"
+	case "reverted":
+		return "planning", hold, state == "verifying"
+	case "published":
+		return "done", "", state == "publishing"
 	}
 	return "", "", false
 }
@@ -81,7 +89,8 @@ func TestNext_Transitions(t *testing.T) {
 	})
 	// Every state, done included, held or not, by every event.
 	rapid.Check(t, func(t *rapid.T) {
-		state := rapid.SampledFrom([]string{"new", "planning", "ready", "implementing", "reviewing", "landing", "done", "abandoned"}).Draw(t, "state")
+		state := rapid.SampledFrom([]string{"new", "planning", "ready", "implementing", "reviewing", "landing",
+			"verifying", "publishing", "done", "abandoned"}).Draw(t, "state")
 		hold := ""
 		if state != "done" && state != "abandoned" {
 			hold = rapid.SampledFrom([]string{"", "paused", "taken_over"}).Draw(t, "hold")

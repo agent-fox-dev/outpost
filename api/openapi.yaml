@@ -1604,9 +1604,11 @@ paths:
         first (then by id). `mentions` is the caller's mentions, oldest
         first: a message, note or comment of a task that named
         @<username> of the caller while the caller had a role on it, or
-        after its owner granted the caller watch access. Packages may add
-        sections of their own, each under its name; a section that fails
-        answers 500.
+        after its owner granted the caller watch access. `done` is the
+        caller's finished items, oldest first: an entry is added when an
+        item of theirs is published, and stays until they remove it.
+        Packages may add sections of their own, each under its name; a
+        section that fails answers 500.
       responses:
         "200":
           description: The inbox
@@ -1619,6 +1621,7 @@ paths:
                   needs_you: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
                   waiting_on: { type: array, items: { $ref: "#/components/schemas/InboxAsk" } }
                   mentions: { type: array, items: { $ref: "#/components/schemas/Mention" } }
+                  done: { type: array, items: { $ref: "#/components/schemas/DoneEntry" } }
                 additionalProperties: true
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1638,6 +1641,25 @@ paths:
         `tasks:read`. Only the inbox entry goes: the task's thread keeps
         the mention. Another member's entry answers 404 "mention not
         found".
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me/done/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: removeDoneEntry
+      summary: Remove a finished item from the caller's inbox
+      description: |
+        Members with a person's credential; a personal access token needs
+        `items:read`. Only the inbox entry goes: the item keeps its
+        thread. Another member's entry answers 404 "entry not found".
       responses:
         "204": { description: Removed }
         "401": { $ref: "#/components/responses/Error" }
@@ -2995,7 +3017,9 @@ paths:
         its running session is stopped and its container removed, and its
         open requests and decisions are cancelled. Its volume is kept
         until 30 days after the abandon, when it is deleted. A done item answers 409
-        "item is done", an abandoned one 409 "item is abandoned".
+        "item is done", an abandoned one 409 "item is abandoned". A verifying
+        or publishing item answers 409 "item is <state>", and a landing item
+        whose land call is under way 409 "item <n>'s landing is under way".
       responses:
         "200": { $ref: "#/components/responses/Item" }
         "401": { $ref: "#/components/responses/Error" }
@@ -3146,6 +3170,68 @@ paths:
                     gate_summary: { type: string }
                     review: { type: string, enum: [pending, passed, failed, skipped] }
                     review_summary: { type: string }
+                    created_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /items/{n}/land:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: landItem
+      summary: Land the item now
+      description: >
+        The item's owner or an Admin. The route reads the workspace's
+        policy and syncs its default branch, then answers 202 with the
+        item when it may land, the loop woken to land it within a tick;
+        otherwise 409 with the first condition it does not meet: "item
+        is <state or hold>", "workspace <name> is paused", "workspace
+        <name> is <state>", "policy no longer requires <check>", "item
+        <m> is landing", "item <m> lands first", "waiting for approval
+        by <username>", "waiting for the <kind> decision", "origin has
+        diverged", "the sync of <branch> answered <result>" or "the
+        health command has not passed on <sha7>". A hub that does not
+        answer is 502.
+      responses:
+        "202":
+          description: The item, whose landing starts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /items/{n}/lands:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    get:
+      operationId: listItemLands
+      summary: List the item's land attempts
+      description: >
+        Every attempt to land a version of the item, the first first:
+        `attempt` counts the item's attempts, `result` is landed,
+        conflict, failed or policy_blocked, and `reason` is the hub's or
+        the merge's message ('' for a landing). An item is attempted at
+        most once a tick; three failures in a row ask every Admin about
+        origin, and a second conflict in a row asks the owner.
+      responses:
+        "200":
+          description: The land attempts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [item_number, version, attempt, result, reason, created_at]
+                  properties:
+                    item_number: { type: integer, minimum: 1 }
+                    version: { type: integer, minimum: 1 }
+                    attempt: { type: integer, minimum: 1 }
+                    result: { type: string, enum: [landed, conflict, failed, policy_blocked] }
+                    reason: { type: string }
                     created_at: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -3951,6 +4037,29 @@ components:
           description: The text from 100 characters before the '@' to 100 after the mention, with '…' where it was cut.
         created_at: { type: string, format: date-time }
 
+    DoneEntry:
+      type: object
+      required: [id, item_number, change, commit, tokens, created_at]
+      description: |
+        An item of the member's that was published: its change (null
+        without one), the commit its landing made, and the tokens its
+        sessions spent (input and output, cache tokens left out). The
+        owner is notified with type item_done, "Item <n> is done", the
+        body "change <c>, commit <sha7>, <t> tokens" and the link
+        /items/<n>.
+      properties:
+        id: { type: string, description: The inbox entry's id. }
+        item_number: { type: integer }
+        change:
+          type: [object, "null"]
+          required: [number, url]
+          properties:
+            number: { type: integer }
+            url: { type: string }
+        commit: { type: string }
+        tokens: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+
     UserRef:
       type: object
       required: [id, username]
@@ -4169,7 +4278,7 @@ components:
 
     NotificationType:
       type: string
-      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention]
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done]
 
     NotificationSettings:
       type: object
