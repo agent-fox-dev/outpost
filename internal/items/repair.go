@@ -105,53 +105,106 @@ func numbersOf(ctx context.Context, q Querier, query string, args ...any) ([]int
 // a new plan decision whose body holds the health command's failure. The
 // health command then runs on the default branch after the revert: when
 // it passes the workspace is green; when it fails every Admin is asked
-// main_red and the workspace stays red.
+// main_red and the workspace stays red. The revert stays due until that
+// run is recorded, so a revert recorded and cut short before it runs the
+// health command at the next pass and reverts nothing again.
 func (h *Handlers) revertLanding(ctx context.Context, ws workspaces.Session, hb hub.Hub, n int64) error {
-	repairs, err := numbersOf(ctx, h.DB.SqlDB, `SELECT number FROM outpost_items WHERE repair_of = ? AND state = ?
-		AND landed_sha <> '' AND reverted_at IS NULL ORDER BY number DESC`, n, StateAbandoned)
-	if err != nil {
-		return err
-	}
-	for _, r := range repairs {
-		it, err := Load(ctx, h.DB.SqlDB, r)
-		if err != nil {
-			return err
-		}
-		revert, tip, err := h.undo(ctx, ws, hb, it)
-		if err != nil {
-			return fmt.Errorf("reverting the landing of repair item %d: %w", r, err)
-		}
-		if err := events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET reverted_at = ?, revert_sha = ? WHERE number = ?`,
-				format(clock.From(ctx)()), revert, r); err != nil {
-				return err
-			}
-			return addNotice(ctx, tx, r, fmt.Sprintf("its landing was reverted; %s is at %s", ws.DefaultBranch, short(tip)))
-		}); err != nil {
-			return err
-		}
-	}
 	it, err := Load(ctx, h.DB.SqlDB, n)
 	if err != nil {
 		return err
 	}
+	var tip string
+	if it.State == StateVerifying && it.RevertedAt == "" {
+		if tip, err = h.undoLanding(ctx, ws, hb, it); err != nil {
+			return err
+		}
+	} else {
+		sync, err := hb.Sync(ctx, ws.DefaultBranch)
+		if err != nil {
+			return fmt.Errorf("syncing %s after the revert of item %d: %w", ws.DefaultBranch, n, err)
+		}
+		tip = sync.Tip
+	}
+	ok, reason, err := workspaces.RunHealth(ctx, h.engine(), hb, ws, tip)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		reason = "the health command could not run: " + err.Error()
+	}
+	rec := context.WithoutCancel(ctx)
+	err = events.WithTx(rec, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(rec, `UPDATE outpost_items SET revert_due = 0 WHERE number = ?`, n); err != nil {
+			return err
+		}
+		if !ok {
+			w, err := readLandingWorkspace(rec, tx, ws.ID)
+			if err != nil {
+				return err
+			}
+			return h.askMainRed(rec, tx, w, n, tip, reason)
+		}
+		if err := workspaces.SetState(rec, tx, ws.ID, workspaces.StateGreen, ""); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(rec, `UPDATE outpost_workspaces SET healthy_sha = ? WHERE id = ?`, tip, ws.ID)
+		return err
+	})
+	if err == nil && ok {
+		h.Wake()
+	}
+	return err
+}
+
+// undoLanding reverts the landings of the verifying item's abandoned
+// repairs, then its own, and records each as it is done, the item back to
+// planning with a new plan decision; it answers the default branch's tip
+// after the revert. A revert is recorded even when a stop comes
+// meanwhile, so that it is never sent twice.
+func (h *Handlers) undoLanding(ctx context.Context, ws workspaces.Session, hb hub.Hub, it Item) (string, error) {
+	n := it.Number
+	rec := context.WithoutCancel(ctx)
+	repairs, err := numbersOf(ctx, h.DB.SqlDB, `SELECT number FROM outpost_items WHERE repair_of = ? AND state = ?
+		AND landed_sha <> '' AND reverted_at IS NULL ORDER BY number DESC`, n, StateAbandoned)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range repairs {
+		rit, err := Load(ctx, h.DB.SqlDB, r)
+		if err != nil {
+			return "", err
+		}
+		revert, tip, err := h.undo(ctx, ws, hb, rit)
+		if err != nil {
+			return "", fmt.Errorf("reverting the landing of repair item %d: %w", r, err)
+		}
+		if err := events.WithTx(rec, h.DB.SqlDB, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(rec, `UPDATE outpost_items SET reverted_at = ?, revert_sha = ? WHERE number = ?`,
+				format(clock.From(rec)()), revert, r); err != nil {
+				return err
+			}
+			return addNotice(rec, tx, r, fmt.Sprintf("its landing was reverted; %s is at %s", ws.DefaultBranch, short(tip)))
+		}); err != nil {
+			return "", err
+		}
+	}
 	revert, tip, err := h.undo(ctx, ws, hb, it)
 	if err != nil {
-		return fmt.Errorf("reverting the landing of item %d: %w", n, err)
+		return "", fmt.Errorf("reverting the landing of item %d: %w", n, err)
 	}
 	var output string
-	if err := h.DB.SqlDB.QueryRowContext(ctx, `SELECT health_output FROM outpost_items WHERE number = ?`, n).Scan(&output); err != nil {
-		return err
+	if err := h.DB.SqlDB.QueryRowContext(rec, `SELECT health_output FROM outpost_items WHERE number = ?`, n).Scan(&output); err != nil {
+		return "", err
 	}
-	if err := events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET reverted_at = ?, revert_sha = ?, revert_due = 0 WHERE number = ?`,
-			format(clock.From(ctx)()), revert, n); err != nil {
+	if err := events.WithTx(rec, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(rec, `UPDATE outpost_items SET reverted_at = ?, revert_sha = ? WHERE number = ?`,
+			format(clock.From(rec)()), revert, n); err != nil {
 			return err
 		}
-		if err := Move(ctx, tx, n, EventReverted); err != nil {
+		if err := Move(rec, tx, n, EventReverted); err != nil {
 			return err
 		}
-		if _, err := decisions.Create(ctx, tx, decisions.New{
+		if _, err := decisions.Create(rec, tx, decisions.New{
 			Kind: "plan", ItemRef: Ref(n), To: it.OwnerID,
 			Title: cut(fmt.Sprintf("Plan for item %d after its landing was reverted: %s", n, it.Title), maxDecisionTitle),
 			Body: fmt.Sprintf("The landing of item %d broke %s of workspace %s, and it was reverted. The health command failed:\n\n%s\n\n"+
@@ -160,34 +213,13 @@ func (h *Handlers) revertLanding(ctx context.Context, ws workspaces.Session, hb 
 		}); err != nil {
 			return err
 		}
-		return addNotice(ctx, tx, n, fmt.Sprintf("its landing was reverted; %s is at %s and the plan waits for its owner's decision",
+		return addNotice(rec, tx, n, fmt.Sprintf("its landing was reverted; %s is at %s and the plan waits for its owner's decision",
 			ws.DefaultBranch, short(tip)))
 	}); err != nil {
-		return err
+		return "", err
 	}
 	h.Wake()
-	ok, reason, err := workspaces.RunHealth(ctx, h.engine(), hb, ws, tip)
-	if err != nil {
-		reason = "the health command could not run: " + err.Error()
-	}
-	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		if !ok {
-			w, err := readLandingWorkspace(ctx, tx, ws.ID)
-			if err != nil {
-				return err
-			}
-			return h.askMainRed(ctx, tx, w, n, tip, reason)
-		}
-		if err := workspaces.SetState(ctx, tx, ws.ID, workspaces.StateGreen, ""); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET healthy_sha = ? WHERE id = ?`, tip, ws.ID)
-		return err
-	})
-	if err == nil && ok {
-		h.Wake()
-	}
-	return err
+	return tip, nil
 }
 
 // revertScript clones the default branch $0 of $1, reverts the merge $2
@@ -272,7 +304,7 @@ func (h *Handlers) undo(ctx context.Context, ws workspaces.Session, hb hub.Hub, 
 const reapplyScript = `mkdir -p "$HOME" && rm -rf repo && git clone --quiet --branch "$0" -- "$1" repo && cd repo &&
 git rev-parse HEAD && git checkout --quiet -B "$3" &&
 git -c user.name="$4" -c user.email="$5" revert --no-edit "$2" >/dev/null &&
-git push --quiet --force "$6" "HEAD:refs/heads/$3" && git rev-parse HEAD`
+git push --quiet --force -- "$6" "HEAD:refs/heads/$3" && git rev-parse HEAD`
 
 // reapply answers the approve of a reverted item's plan: its branch is
 // made again from the default branch with the change re-applied (a

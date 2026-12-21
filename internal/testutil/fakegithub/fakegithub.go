@@ -47,6 +47,8 @@ const (
 	RouteGit = "git"
 	// RouteMergePull merges a pull request.
 	RouteMergePull = "PUT /repos/{owner}/{repo}/pulls/{number}/merge"
+	// RouteGetPull reads a pull request.
+	RouteGetPull = "GET /repos/{owner}/{repo}/pulls/{number}"
 )
 
 // DefaultToken is the credential a new API accepts.
@@ -131,6 +133,8 @@ type Pull struct {
 	URL    string
 	// Merged is whether the pull request was merged, into Base.
 	Merged bool
+	// MergeSHA is the merge commit of a merged pull request.
+	MergeSHA string
 }
 
 // CheckRun is a check run of a commit; Conclusion is "" while it has none.
@@ -364,6 +368,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
 	mux.HandleFunc(RouteMergePull, h.route(RouteMergePull, h.mergePull))
+	mux.HandleFunc(RouteGetPull, h.route(RouteGetPull, h.getPull))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
 	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
 	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
@@ -946,6 +951,34 @@ func (h *Hub) AddPull(fullName string, p Pull) {
 // field or a merge_method other than merge, 404 for no such open pull
 // request, 405 for one already merged or that does not merge cleanly,
 // 409 when sha is not its head's head; it answers {sha, merged, message}.
+// getPull answers a pull request, {number, state, merged,
+// merge_commit_sha}; 404 for none.
+func (h *Hub) getPull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var out map[string]any
+	for _, p := range repo.pulls {
+		if p.Number == number {
+			state := "open"
+			var sha any
+			if p.Merged {
+				state, sha = "closed", p.MergeSHA
+			}
+			out = map[string]any{"number": p.Number, "state": state, "merged": p.Merged, "merge_commit_sha": sha}
+		}
+	}
+	h.mu.Unlock()
+	if out == nil {
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	answer(w, http.StatusOK, out)
+}
+
 func (h *Hub) mergePull(w http.ResponseWriter, r *http.Request) {
 	repo, ok := h.found(w, r)
 	if !ok {
@@ -1001,7 +1034,7 @@ func (h *Hub) mergePull(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	for i := range repo.pulls {
 		if repo.pulls[i].Number == number {
-			repo.pulls[i].Merged = true
+			repo.pulls[i].Merged, repo.pulls[i].MergeSHA = true, merged
 		}
 	}
 	h.mu.Unlock()

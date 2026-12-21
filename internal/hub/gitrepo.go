@@ -172,6 +172,10 @@ func (g *git) Sync(ctx context.Context, branch string) (SyncResult, error) {
 // Land lands nothing: Outpost merges and pushes on a plain repository.
 func (g *git) Land(context.Context, Land) (Landed, error) { return Landed{}, ErrLandHere }
 
+// ChangeLanded answers "": Git has no changes, and Outpost's own merge
+// there is idempotent.
+func (g *git) ChangeLanded(context.Context, int) (string, error) { return "", nil }
+
 // AdoptPolicy writes nothing: the policy is Outpost's own.
 func (g *git) AdoptPolicy(context.Context) error { return nil }
 

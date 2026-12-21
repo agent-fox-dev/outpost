@@ -3017,7 +3017,9 @@ paths:
         its running session is stopped and its container removed, and its
         open requests and decisions are cancelled. Its volume is kept
         until 30 days after the abandon, when it is deleted. A done item answers 409
-        "item is done", an abandoned one 409 "item is abandoned".
+        "item is done", an abandoned one 409 "item is abandoned". A verifying
+        or publishing item answers 409 "item is <state>", and a landing item
+        whose land call is under way 409 "item <n>'s landing is under way".
       responses:
         "200": { $ref: "#/components/responses/Item" }
         "401": { $ref: "#/components/responses/Error" }

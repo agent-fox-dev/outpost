@@ -81,6 +81,9 @@ func TestVerify_Fails(t *testing.T) {
 	n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 5, p: f.p})
 	f.landOnce()
 	landed := f.item(t, n).LandedSHA
+	// A ready item made before the repair item, which it must not start
+	// ahead of.
+	ready := f.readyItemOn(t, f.pID, f.pRepo)
 	f.pHealth.push(t, 1, "2 tests failed\n")
 	f.landOnce()
 
@@ -109,7 +112,9 @@ func TestVerify_Fails(t *testing.T) {
 	// Nothing else lands, is pushed or starts while the workspace is red;
 	// the repair item is planned.
 	third := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 6, p: f.p})
-	ready := f.readyItemOn(t, f.pID, f.pRepo)
+	if ready > repair {
+		t.Fatalf("the ready item %d was made after the repair item %d", ready, repair)
+	}
 	f.landOnce()
 	f.Items().RunOnce(context.Background())
 	eventually(t, 30*time.Second, "the repair item's planner starts", func() bool {
@@ -143,4 +148,11 @@ func TestVerify_Fails(t *testing.T) {
 	if reason != "workspace p is red" {
 		t.Fatalf("WhyNotLand(%d) = %q, want workspace p is red", third, reason)
 	}
+
+	// Once the workspace is green the ready item starts.
+	f.exec(t, `UPDATE outpost_workspaces SET state = 'green', state_reason = '' WHERE id = ?`, f.pID)
+	f.Items().RunOnce(context.Background())
+	eventually(t, 30*time.Second, "the ready item starts on the green workspace", func() bool {
+		return f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE item_number = ?`, ready) > 0
+	})
 }

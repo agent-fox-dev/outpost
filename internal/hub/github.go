@@ -135,6 +135,22 @@ func (g *gitHub) Land(ctx context.Context, l Land) (Landed, error) {
 	return Landed{SHA: res.SHA}, nil
 }
 
+// ChangeLanded reads the pull request: its merge commit once merged, ""
+// before.
+func (g *gitHub) ChangeLanded(ctx context.Context, change int) (string, error) {
+	var pr struct {
+		Merged   bool   `json:"merged"`
+		MergeSHA string `json:"merge_commit_sha"`
+	}
+	if _, err := g.call.json(ctx, http.MethodGet, g.url(fmt.Sprintf("/pulls/%d", change)), nil, nil, &pr); err != nil {
+		return "", err
+	}
+	if !pr.Merged {
+		return "", nil
+	}
+	return pr.MergeSHA, nil
+}
+
 // CreateFork fails with ErrNoForks: Outpost makes no forks on GitHub, and
 // a task works on a branch of the repository.
 func (g *gitHub) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }

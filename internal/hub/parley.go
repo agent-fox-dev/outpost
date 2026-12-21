@@ -191,10 +191,32 @@ func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
 			return Landed{}, parleyLandError(err)
 		}
 	}
-	if st.State != "landed" {
-		return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
+	switch st.State {
+	case "landed":
+		return Landed{SHA: st.LandedSHA}, nil
+	case "conflict":
+		return Landed{}, fmt.Errorf("%w: %s", ErrConflict, st.Reason)
+	case "blocked":
+		return Landed{}, fmt.Errorf("%w: %s", ErrPolicyBlocked, st.Reason)
 	}
-	return Landed{SHA: st.LandedSHA}, nil
+	return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
+}
+
+// ChangeLanded reads the change: the commit its landing made, "" while
+// it has not landed.
+func (p *parley) ChangeLanded(ctx context.Context, change int) (string, error) {
+	var c struct {
+		Landed *struct {
+			SHA string `json:"sha"`
+		} `json:"landed"`
+	}
+	if _, err := p.call.json(ctx, http.MethodGet, p.url(fmt.Sprintf("/changes/%d", change)), nil, nil, &c); err != nil {
+		return "", err
+	}
+	if c.Landed == nil {
+		return "", nil
+	}
+	return c.Landed.SHA, nil
 }
 
 // CloneURL is <hub_url>/git/<org_slug>/<slug>.git, known once Reachable

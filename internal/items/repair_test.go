@@ -266,9 +266,11 @@ func TestRepair_Fails(t *testing.T) {
 				t.Fatalf("item %d after approve: %s, reverted %q, change %+v, due %q; want a rework with no change", n, it.State, it.RevertedAt, it.Change, it.StepDue)
 			}
 			got := f.storedFindings(t, n)
+			// The output is the health check's failure reason: the exit code,
+			// then what the command printed.
 			if len(got) != 1 || got[0].ID != "H1" || got[0].Source != "health" || got[0].Text != "the landing broke main" ||
-				!strings.Contains(got[0].Output, breakOutput) {
-				t.Fatalf("findings %+v, want H1 of the health with the output", got)
+				got[0].Output != "exit code 1\n"+breakOutput {
+				t.Fatalf("findings %+v, want H1 of the health with the output %q", got, "exit code 1\n"+breakOutput)
 			}
 		})
 	}
@@ -388,5 +390,25 @@ func TestRepair_RevertDoesNotHeal(t *testing.T) {
 	}
 	if w := f.workspaceRow(t, f.pID); w.State != "green" {
 		t.Fatalf("the workspace is %s after a passing resume, want green", w.State)
+	}
+
+	// A revert whose health run was cut short, the item planning and its
+	// revert still due, runs the health command at the next pass and
+	// reverts nothing again.
+	reverts := len(f.p.RequestsTo(fakeparley.RouteRevert))
+	f.exec(t, `UPDATE outpost_workspaces SET state = 'red', state_reason = 'health failed' WHERE id = ?`, f.pID)
+	f.exec(t, `UPDATE outpost_items SET revert_due = 1 WHERE number = ?`, n)
+	f.landOnce()
+	if w := f.workspaceRow(t, f.pID); w.State != "green" {
+		t.Fatalf("the workspace is %s after the cut-short revert's health run, want green", w.State)
+	}
+	if got := len(f.p.RequestsTo(fakeparley.RouteRevert)); got != reverts {
+		t.Fatalf("%d revert requests after the cut-short revert, want %d", got, reverts)
+	}
+	if due := f.count(t, `SELECT COUNT(*) FROM outpost_items WHERE number = ? AND revert_due = 1`, n); due != 0 {
+		t.Fatalf("item %d's revert is still due", n)
+	}
+	if it := f.item(t, n); it.State != items.StatePlanning {
+		t.Fatalf("item %d is %s, want planning", n, it.State)
 	}
 }

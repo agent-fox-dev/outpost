@@ -716,6 +716,11 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 		}
 		ctx := c.Request().Context()
 		err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+			if event == EventAbandon {
+				if err := landedOrLanding(ctx, tx, it.Number); err != nil {
+					return err
+				}
+			}
 			if err := Move(ctx, tx, it.Number, event); err != nil {
 				return err
 			}

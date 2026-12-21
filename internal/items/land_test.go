@@ -327,6 +327,22 @@ func TestLand_FastForwardedTip(t *testing.T) {
 		t.Fatalf("main_red decisions still open after X's answer: %v", open)
 	}
 	eventually(t, 30*time.Second, "the third item lands", func() bool { return slices.Equal(landRequests(f.p), []int{2, 2, 4}) })
+	eventually(t, 30*time.Second, "the third item is done", func() bool { return f.item(t, third).State == items.StateDone })
+
+	// A tip another sync fast-forwarded to, which this sync finds up to
+	// date, is checked all the same.
+	t4 := f.pRepo.Commit(t, "main", map[string]string{"t4.txt": "t4\n"}, "t4")
+	f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "up_to_date", LocalSHA: t4, OriginSHA: t4})
+	f.pHealth.push(t, 1, "t4 broke\n")
+	fourth := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 8, p: f.p})
+	eventually(t, 30*time.Second, "the workspace is red for t4", func() bool { return f.workspaceRow(t, f.pID).State == "red" })
+	if w := f.workspaceRow(t, f.pID); !strings.HasPrefix(w.Reason, "health failed on "+sha7(t4)) {
+		t.Fatalf("the workspace is red for %q, want t4's failure", w.Reason)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := landRequests(f.p); !slices.Equal(got, []int{2, 2, 4}) {
+		t.Fatalf("land requests %v, want none of item %d on an unchecked tip", got, fourth)
+	}
 }
 
 // occurrences counts s in list.
@@ -884,6 +900,32 @@ func TestLand_Failed(t *testing.T) {
 	}
 	f.finish(t, n)
 
+	// A landing whose answer is lost has landed: the attempt finds the
+	// change landed and records it.
+	n = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 8, p: f.p})
+	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandLost})
+	f.clock.Advance(items.ItemTick)
+	f.landOnce()
+	if it := f.item(t, n); it.State != items.StateVerifying || it.LandedSHA != f.pRepo.Head("main") {
+		t.Fatalf("item %d is %s at %q after a lost answer, want verifying at main's head %s", n, it.State, it.LandedSHA, f.pRepo.Head("main"))
+	}
+	if got := f.lands(t, n); len(got) != 1 || got[0].Result != "landed" {
+		t.Fatalf("attempts %+v after a lost answer, want one landed", got)
+	}
+	f.finish(t, n)
+
+	// A conflict ends a row of failures.
+	n = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 9, p: f.p})
+	f.p.QueueLand("p", failed, failed, fakeparley.LandAnswer{Kind: fakeparley.LandConflict})
+	for range 3 {
+		f.clock.Advance(items.ItemTick)
+		f.landOnce()
+	}
+	if it := f.item(t, n); it.State != items.StateImplementing || it.LandFailures != 0 || it.Conflicts != 1 {
+		t.Fatalf("item %d is %s with %d failures and %d conflicts, want implementing with none and one", n, it.State,
+			it.LandFailures, it.Conflicts)
+	}
+
 	// A policy the hub says blocks the landing holds the workspace.
 	n = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 7, p: f.p})
 	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandBlocked})
@@ -984,4 +1026,20 @@ func TestLand_Now(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantError(t, f.landNow(t, f.a, other), http.StatusConflict, "waiting for the origin decision")
+
+	// A landed item, and one whose landing is under way, cannot be
+	// abandoned.
+	abandon := func() *servertest.Response {
+		return f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(other, 10)+"/abandon", f.a.Key, nil)
+	}
+	f.exec(t, `UPDATE outpost_items SET state = 'verifying' WHERE number = ?`, other)
+	wantError(t, abandon(), http.StatusConflict, "item is verifying")
+	f.exec(t, `UPDATE outpost_items SET state = 'publishing' WHERE number = ?`, other)
+	wantError(t, abandon(), http.StatusConflict, "item is publishing")
+	f.exec(t, `UPDATE outpost_items SET state = 'landing' WHERE number = ?`, other)
+	f.exec(t, `UPDATE outpost_workspaces SET landing_item = ? WHERE id = ?`, other, f.pID)
+	wantError(t, abandon(), http.StatusConflict, fmt.Sprintf("item %d's landing is under way", other))
+	if it := f.item(t, other); it.State != items.StateLanding {
+		t.Fatalf("item %d is %s after the refused abandons, want landing", other, it.State)
+	}
 }

@@ -72,13 +72,13 @@ func readLandingWorkspace(ctx context.Context, q Querier, id string) (landingWor
 
 // tipUnchecked reports whether the landing waits for the health command
 // on the tip the sync left: a fast-forward to a tip it has not passed on,
-// and on a hub that follows no origin, of a green workspace, any head it
-// has not passed on.
+// and on a green workspace any tip it has not passed on, whichever sync
+// moved it there.
 func tipUnchecked(w landingWorkspace, sync hub.SyncResult) bool {
 	if sync.Tip == w.healthySHA {
 		return false
 	}
-	return sync.Default == hub.SyncFastForward || w.hub != hub.KindParley && w.state == workspaces.StateGreen
+	return sync.Default == hub.SyncFastForward || w.state == workspaces.StateGreen
 }
 
 // policyLacks names the check of Outpost's the workspace's policy no
@@ -145,8 +145,14 @@ func whyNot(ctx context.Context, q Querier, n int64, sync *hub.SyncResult, polic
 	if err != nil {
 		return "", err
 	}
-	if first != 0 && first != n && before(ctx, q, first, it) {
-		return fmt.Sprintf("item %d lands first", first), nil
+	if first != 0 && first != n {
+		earlier, err := before(ctx, q, first, it)
+		if err != nil {
+			return "", err
+		}
+		if earlier {
+			return fmt.Sprintf("item %d lands first", first), nil
+		}
 	}
 	var approver string
 	err = q.QueryRowContext(ctx, `SELECT COALESCE(u.username, a.to_id) FROM outpost_asks a LEFT JOIN users u ON u.id = a.to_id
@@ -178,6 +184,31 @@ func whyNot(ctx context.Context, q Querier, n int64, sync *hub.SyncResult, polic
 		}
 	}
 	return "", nil
+}
+
+// landedOrLanding refuses a person's abandon of item n whose change is on
+// the default branch, verifying or publishing (409 item is <state>), or
+// whose land call is under way, the item holding its workspace's landing:
+// Outpost reverts a landing only when its repair fails.
+func landedOrLanding(ctx context.Context, q Querier, n int64) error {
+	it, err := Load(ctx, q, n)
+	if err != nil {
+		return err
+	}
+	switch it.State {
+	case StateVerifying, StatePublishing:
+		return &StateError{Is: it.State}
+	case StateLanding:
+		var holds int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM outpost_workspaces WHERE id = ? AND landing_item = ?`,
+			it.WorkspaceID, n).Scan(&holds); err != nil {
+			return err
+		}
+		if holds > 0 {
+			return conflict(fmt.Sprintf("item %d's landing is under way", n))
+		}
+	}
+	return nil
 }
 
 // workspaceStops is why the workspace stops the item's landing before
@@ -273,18 +304,18 @@ func firstWaiting(ctx context.Context, q Querier, workspaceID string) (int64, er
 }
 
 // before reports whether item m comes before it in landing order.
-func before(ctx context.Context, q Querier, m int64, it Item) bool {
+func before(ctx context.Context, q Querier, m int64, it Item) (bool, error) {
 	other, err := Load(ctx, q, m)
 	if err != nil {
-		return false
+		return false, err
 	}
 	if (other.RepairOf != 0) != (it.RepairOf != 0) {
-		return other.RepairOf != 0
+		return other.RepairOf != 0, nil
 	}
 	if other.LandingAt != it.LandingAt {
-		return other.LandingAt < it.LandingAt
+		return other.LandingAt < it.LandingAt, nil
 	}
-	return other.Number < it.Number
+	return other.Number < it.Number, nil
 }
 
 // landPass verifies the landed items of each workspace that has some,
@@ -514,6 +545,18 @@ func (h *Handlers) land(ctx context.Context, w landingWorkspace, ws workspaces.S
 			l.HubVersion = *v.HubVersion
 		}
 		landed, err = hb.Land(ctx, l)
+		// An answer lost after the hub landed the change, or a landing
+		// tried again after one, is the landing.
+		if err != nil && l.Change != 0 {
+			if sha, lerr := hb.ChangeLanded(ctx, l.Change); lerr == nil && sha != "" {
+				landed, err = hub.Landed{SHA: sha}, nil
+			}
+		}
+	}
+	if err != nil && ctx.Err() != nil {
+		// A landing cut short by a stop records nothing: the next start
+		// tries again, and finds the change landed if it did.
+		return ctx.Err()
 	}
 	result, reason := landResultLanded, ""
 	switch {
@@ -524,8 +567,10 @@ func (h *Handlers) land(ctx context.Context, w landingWorkspace, ws workspaces.S
 	case err != nil:
 		result, reason = landResultFailed, err.Error()
 	}
-	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		return h.recordLanding(ctx, tx, w, n, v.Number, result, reason, landed.SHA)
+	// What the hub did is recorded even when a stop comes meanwhile.
+	rec := context.WithoutCancel(ctx)
+	err = events.WithTx(rec, h.DB.SqlDB, func(tx *sql.Tx) error {
+		return h.recordLanding(rec, tx, w, n, v.Number, result, reason, landed.SHA)
 	})
 	if err == nil {
 		h.Wake()
@@ -566,7 +611,8 @@ func (h *Handlers) recordLanding(ctx context.Context, tx *sql.Tx, w landingWorks
 	switch result {
 	case landResultConflict:
 		conflicts := it.Conflicts + 1
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET conflicts = ? WHERE number = ?`, conflicts, n); err != nil {
+		// A conflict ends a row of failures.
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET conflicts = ?, land_failures = 0 WHERE number = ?`, conflicts, n); err != nil {
 			return err
 		}
 		if conflicts >= 2 {
@@ -582,6 +628,9 @@ func (h *Handlers) recordLanding(ctx context.Context, tx *sql.Tx, w landingWorks
 			ID: fmt.Sprintf("C%d-1", conflicts), Source: SourceConflict, Text: msgConflictFinding, Output: reason,
 		}}, fmt.Sprintf("version %d conflicts with main; a rework answers it", version))
 	case landResultBlocked:
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET land_failures = 0 WHERE number = ?`, n); err != nil {
+			return err
+		}
 		if w.state != workspaces.StateGreen {
 			return nil
 		}
@@ -598,16 +647,21 @@ func (h *Handlers) recordLanding(ctx context.Context, tx *sql.Tx, w landingWorks
 	if err != nil {
 		return err
 	}
+	var open int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM outpost_asks WHERE type = 'decision' AND kind = ? AND item_ref = ?
+		AND state = 'open'`, kindOrigin, Ref(n)).Scan(&open); err != nil || open > 0 {
+		return err
+	}
 	return AskAdmins(ctx, tx, kindOrigin, Ref(n), fmt.Sprintf("Item %d fails to land on %s", n, w.name),
 		fmt.Sprintf("The last %d land attempts of item %d on workspace %s failed:\n\n%s\n\nRetry tries again.",
 			failures, n, w.name, strings.Join(reasons, "\n")), nil)
 }
 
-// lastReasons are the reasons of item n's last k land attempts, the
-// oldest first, each as a list line.
+// lastReasons are the reasons of item n's last k failed land attempts,
+// the oldest first, each as a list line.
 func lastReasons(ctx context.Context, q Querier, n int64, k int) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT reason FROM (SELECT attempt, reason FROM outpost_item_lands WHERE item_number = ?
-		ORDER BY attempt DESC LIMIT ?) ORDER BY attempt`, n, k)
+		AND result = 'failed' ORDER BY attempt DESC LIMIT ?) ORDER BY attempt`, n, k)
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +764,7 @@ func lastLineOf(out string) string {
 // branch $3 from $2 and lists the files the commit $4 changed since it
 // left the default branch.
 const touchedScript = `mkdir -p "$HOME" && rm -rf repo && git clone --quiet --branch "$0" -- "$1" repo && cd repo &&
-git fetch --quiet "$2" "+refs/heads/$3:refs/remotes/item/$3" && git diff --name-only "$(git merge-base "origin/$0" "$4")" "$4"`
+git fetch --quiet -- "$2" "+refs/heads/$3:refs/remotes/item/$3" && git diff --name-only "$(git merge-base "origin/$0" "$4")" "$4"`
 
 // approved reports whether the version may land as far as the protected
 // paths' approvers go: a workspace with no approver needs none; the

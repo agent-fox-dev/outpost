@@ -17,6 +17,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -59,6 +60,8 @@ const (
 	RoutePush = "POST /api/v1/workspaces/{slug}/branches/{name}/push"
 	// RouteRevert opens a change that reverts a landed change's landing.
 	RouteRevert = "POST /api/v1/workspaces/{slug}/changes/{number}/revert"
+	// RouteChange reads a change.
+	RouteChange = "GET /api/v1/workspaces/{slug}/changes/{number}"
 )
 
 // The answers QueueLand scripts for a land request.
@@ -75,6 +78,15 @@ const (
 	LandBlocked = "blocked"
 	// LandFailed answers 503 land_failed.
 	LandFailed = "failed"
+	// LandRunningConflict answers 202 running; the landing ends conflict
+	// at its first read, its reason the answer's message.
+	LandRunningConflict = "running_conflict"
+	// LandRunningBlocked answers 202 running; the landing ends blocked at
+	// its first read, its reason the answer's message.
+	LandRunningBlocked = "running_blocked"
+	// LandLost merges as LandLanded, then answers 503 land_failed: the
+	// answer to a landing that happened is lost.
+	LandLost = "lost"
 )
 
 // LandAnswer is a scripted answer to one land request: its kind, one of
@@ -176,6 +188,7 @@ type workspace struct {
 	reports   []CheckReport            // the checks reported through the API, in order
 	lands     []LandAnswer             // the next land requests' answers, first first
 	running   map[string]int           // the running landings' ids → their changes
+	ends      map[string]LandAnswer    // how running landings that do not land end
 }
 
 // Change is a change of a workspace: its number, state, source (the
@@ -485,6 +498,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteLand, h.route(RouteLand, h.land))
 	mux.HandleFunc(RouteLandStatus, h.route(RouteLandStatus, h.landStatus))
 	mux.HandleFunc(RouteRevert, h.route(RouteRevert, h.revert))
+	mux.HandleFunc(RouteChange, h.route(RouteChange, h.getChange))
 	mux.HandleFunc(RoutePush, h.route(RoutePush, h.push))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -1382,12 +1396,15 @@ func (h *Hub) land(w http.ResponseWriter, r *http.Request) {
 	if len(ws.lands) > 0 {
 		next, ws.lands = ws.lands[0], ws.lands[1:]
 	}
-	if next.Kind == LandRunning {
+	if next.Kind == LandRunning || next.Kind == LandRunningConflict || next.Kind == LandRunningBlocked {
 		id := fmt.Sprintf("land_%d_%d", number, len(h.requests))
 		if ws.running == nil {
-			ws.running = map[string]int{}
+			ws.running, ws.ends = map[string]int{}, map[string]LandAnswer{}
 		}
 		ws.running[id] = number
+		if next.Kind != LandRunning {
+			ws.ends[id] = next
+		}
 		h.mu.Unlock()
 		answer(w, http.StatusAccepted, map[string]any{"id": id, "state": "running"})
 		return
@@ -1403,11 +1420,43 @@ func (h *Hub) land(w http.ResponseWriter, r *http.Request) {
 	case LandFailed:
 		fail(w, http.StatusServiceUnavailable, "land_failed", cmp.Or(next.Message, "the landing failed"))
 		return
+	case LandLost:
+		h.merge(httptest.NewRecorder(), ws, number, fmt.Sprintf("land_%d_%d", number, *body.ExpectedVersion))
+		fail(w, http.StatusServiceUnavailable, "land_failed", cmp.Or(next.Message, "the answer was lost"))
+		return
 	}
 	h.merge(w, ws, number, fmt.Sprintf("land_%d_%d", number, *body.ExpectedVersion))
 }
 
-// landStatus reads a landing: a running one merges now.
+// getChange answers a change of the workspace, {number, state, version,
+// landed: {sha} or null}; 404 change_not_found for none.
+func (h *Hub) getChange(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	h.versions(ws)
+	c := ws.change(number)
+	var out map[string]any
+	if c != nil {
+		var landed any
+		if c.State == "landed" {
+			landed = map[string]any{"sha": c.landed}
+		}
+		out = map[string]any{"number": c.Number, "state": c.State, "version": c.Version, "landed": landed}
+	}
+	h.mu.Unlock()
+	if out == nil {
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	}
+	answer(w, http.StatusOK, out)
+}
+
+// landStatus reads a landing: a running one merges now, or ends as its
+// answer says.
 func (h *Hub) landStatus(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.found(w, r)
 	if !ok {
@@ -1416,10 +1465,20 @@ func (h *Hub) landStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	h.mu.Lock()
 	number, running := ws.running[id]
+	end, ends := ws.ends[id]
 	delete(ws.running, id)
+	delete(ws.ends, id)
 	h.mu.Unlock()
 	if !running {
 		fail(w, http.StatusNotFound, "land_not_found", "landing not found")
+		return
+	}
+	if ends {
+		state, reason := "conflict", cmp.Or(end.Message, "the change conflicts with main")
+		if end.Kind == LandRunningBlocked {
+			state, reason = "blocked", cmp.Or(end.Message, "the policy does not allow the landing")
+		}
+		answer(w, http.StatusOK, map[string]any{"id": id, "state": state, "reason": reason})
 		return
 	}
 	h.merge(w, ws, number, id)

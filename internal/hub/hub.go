@@ -373,6 +373,10 @@ type Hub interface {
 	// up_to_date); a refusal is its error. GitHub and Git, which are
 	// origin, answer PushNotNeeded.
 	PushDefault(ctx context.Context, branch string) (string, error)
+	// ChangeLanded answers the commit the landing of the change made, ""
+	// while it has not landed: Parley's change, GitHub's pull request; on
+	// Git, where Outpost merges itself, always "".
+	ChangeLanded(ctx context.Context, change int) (string, error)
 }
 
 // PushNotNeeded is PushDefault's result on a hub that is origin.

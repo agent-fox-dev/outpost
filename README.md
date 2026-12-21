@@ -748,7 +748,12 @@ found.
   and `/give-back` move it, by its owner or an Admin (403 `only the item's
   owner or an Admin can do this`); a move its state or hold does not allow
   answers 409 `item is <state or hold>`. Abandoning stops its session and
-  cancels its open requests and decisions. `PATCH /api/v1/items/{n}`
+  cancels its open requests and decisions, but for the `policy`,
+  `main_red` and `origin` decisions, which are about its workspace and
+  stay open. A `verifying` or `publishing` item, whose change is on the
+  default branch, is not abandoned (409 `item is <state>`), nor is a
+  `landing` item while its land call is under way (409 `item <n>'s
+  landing is under way`). `PATCH /api/v1/items/{n}`
   `{owner}` reassigns it, an Admin's only (403 `only an Admin can reassign
   an item`), while no session of it runs (409 `a session is running`);
   `mode` takes `full` alone. `POST /api/v1/items/{n}/notes` `{text}` leaves
@@ -916,8 +921,13 @@ first, then by when they moved into landing).
   `landing conflicts with main` (its output the hub's message); the
   second in a row asks the owner `conflict` (`retry`, `abandon`,
   `take_over`). The third failure in a row asks every Admin `origin`
-  (`retry`). A landing the policy blocks holds the workspace and asks
-  `policy`.
+  (`retry`), unless one is open; a conflict or a block ends the row. A
+  landing the policy blocks holds a green workspace and asks every Admin
+  `policy` (`adopt` and `recheck` on Parley, `recheck` on GitHub and
+  Git); a repair item blocked on a red workspace waits without asking.
+  A land call whose answer is lost is followed by a read of the change
+  (Parley's change, GitHub's pull request): a change that landed is the
+  landing.
 - **Verifying.** The health command runs on the landed commit. A pass
   moves the item to `publishing` and makes the commit the workspace's
   healthy head. A failure turns the workspace red, `health failed on
@@ -942,7 +952,7 @@ first, then by when they moved into landing).
   where the hub keeps a copy (Parley's `POST
   .../branches/{branch}/push`, without force; GitHub and Git are origin),
   and the item is `done`. Its owner gets an entry in the inbox section
-  `done` and an `item_done` notification. A refused push, a diverged
+  `done` and an `item_done` notification. A push that fails, a diverged
   origin or the third failed sync in a row asks every Admin `origin`
   (`retry`), the item staying `publishing` until the answer; a diverged
   origin at landing time asks once and keeps the item `landing`.
@@ -982,7 +992,7 @@ first, then by when they moved into landing).
   revise, abandon), `blocked` (revise, abandon, take_over),
   `review_disagreement` (side_with_reviewer, side_with_implementer,
   abandon, take_over), `approval` (approve, reject, abandon), `conflict`
-  (retry, abandon, take_over), `policy` (adopt, recheck), `main_red`
+  (retry, abandon, take_over), `policy` (adopt and recheck on Parley, recheck elsewhere), `main_red`
   (resume), `origin` (retry), `session_failed` and `session_limit` (retry,
   abandon, take_over), addressed to the task's owner, or to the member
   given for an approval or an item's decision. `GET
