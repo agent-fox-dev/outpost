@@ -509,8 +509,9 @@ var schema = []string{
 	// JSON {number, url} of an imported issue, source_task the promoted
 	// task's number, parent the item a split made this one from. mode is
 	// full. failed_step is the step a session_failed decision is about;
-	// step_due the step the loop starts next (planner, reviewer, revision
-	// or activation; '' for none). waits_noticed is 1 once the notice
+	// step_due the step the loop starts next (planner, reviewer, revision,
+	// activation, given_back, implementer, gate, code_review or rework;
+	// '' for none). waits_noticed is 1 once the notice
 	// that planning waits for an account was added. review_round counts
 	// the reviews since the last person's answer; findings_count the
 	// findings files written, findings the JSON findings the next
@@ -564,9 +565,9 @@ var schema = []string{
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_item_thread_item ON outpost_item_thread (item_number, id)`,
 	// outpost_item_sessions holds an item's one-shot sessions: the step
-	// (planner, reviewer, revision or activation; later packages add
-	// theirs), the state (running, ended or failed), the container it ran
-	// in, the JSON result it left, and when it started and ended.
+	// (one of those step_due names; later packages add theirs), the state
+	// (running, ended or failed), the container it ran in, the JSON result
+	// it left, and when it started and ended.
 	`CREATE TABLE IF NOT EXISTS outpost_item_sessions (
 	id TEXT NOT NULL PRIMARY KEY,
 	item_number INTEGER NOT NULL,
@@ -578,6 +579,27 @@ var schema = []string{
 	ended_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_item_sessions_item ON outpost_item_sessions (item_number, state)`,
+	// outpost_item_versions holds the versions Outpost counted of an
+	// item's branch, numbered from 1 per item: the head's sha, on Parley
+	// the change's version of it (NULL when the hub gave none),
+	// hub_version_asks how often the hub was asked again for a version it
+	// did not give (-1 when none is awaited: off Parley, without a change,
+	// or once the item was told it has none), the gate's state (pending,
+	// passed, failed or blocked) and the review's (pending, passed, failed
+	// or skipped), each with the summary reported with it.
+	`CREATE TABLE IF NOT EXISTS outpost_item_versions (
+	item_number INTEGER NOT NULL,
+	version INTEGER NOT NULL,
+	sha TEXT NOT NULL,
+	hub_version INTEGER,
+	hub_version_asks INTEGER NOT NULL DEFAULT -1,
+	gate TEXT NOT NULL DEFAULT 'pending',
+	gate_summary TEXT NOT NULL DEFAULT '',
+	review TEXT NOT NULL DEFAULT 'pending',
+	review_summary TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (item_number, version)
+)`,
 	// outpost_item_transcript holds the events of the items' sessions:
 	// type is the agent event's kind, data its JSON.
 	`CREATE TABLE IF NOT EXISTS outpost_item_transcript (
@@ -649,6 +671,22 @@ var columns = []struct{ table, column, decl string }{
 	// NULL before.
 	{"outpost_items", "ended_at", `TEXT`},
 	{"outpost_items", "files_deleted_at", `TEXT`},
+	// outpost_items.base_sha is the commit the item's work is counted
+	// from: the head its branch was made at, or had, when its first
+	// implementer started ('' before). deps_checked_at_sha is the default
+	// branch's head the item's dependencies were last checked at ('' for
+	// never), and deps_waiting the first of them that was not finished
+	// then, whose notice the item has ('' when every one was).
+	{"outpost_items", "base_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "deps_checked_at_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "deps_waiting", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_items.review_objections counts the reviewer's objections to
+	// the item's versions in a row, re-reviews included, since an
+	// agreement or a person's answer. review_replies is the JSON array of
+	// the replies {id, action, text} of a rework that changed nothing,
+	// which the next review is given (NULL for none).
+	{"outpost_items", "review_objections", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "review_replies", `TEXT`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

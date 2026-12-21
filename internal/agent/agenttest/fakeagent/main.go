@@ -575,9 +575,13 @@ func (a *claudeAgent) turn(text string) {
 	notePrompt(text)
 	answer := "echo: " + text
 	isError := false
+	errSubtype := ""
 	d := parse(text)
-	if planned, ok := planOrReview(text); ok {
+	if planned, subtype, ok := planOrReview(text); ok {
 		answer, d = planned, directive{}
+		if subtype != "" {
+			isError, errSubtype = true, subtype
+		}
 	}
 	parts := strings.Split(text, " ; ")
 	if _, _, ok := toolCall(parse(parts[0])); ok {
@@ -637,6 +641,9 @@ func (a *claudeAgent) turn(text string) {
 	subtype := "success"
 	if isError {
 		subtype = "error_during_execution"
+		if errSubtype != "" {
+			subtype = errSubtype
+		}
 	}
 	a.out.line(map[string]any{
 		"type": "result", "subtype": subtype, "is_error": isError, "duration_ms": time.Since(start).Milliseconds(),

@@ -46,7 +46,9 @@ func allows(state string, step Step) bool {
 
 // Due answers the step the loop starts next for the item: its step due,
 // when it has no hold, its state allows the step and no session of it
-// runs.
+// runs. A ready item's implementer is made due by the loop once its
+// dependencies are finished (startReady), and every later step of
+// implementing and reviewing by the step before it.
 func Due(it Item) (Step, bool) {
 	if it.StepDue == "" || it.Hold != "" || it.Running || !allows(it.State, it.StepDue) {
 		return "", false
@@ -84,6 +86,8 @@ type Options struct {
 	// proxy.
 	EgressPort func() string
 	SessionURL func() string
+	// GateTimeout bounds the gate of a version; zero means GateTimeout.
+	GateTimeout time.Duration
 }
 
 // Handlers serves the item routes and runs the items' sessions.
@@ -100,10 +104,13 @@ type Handlers struct {
 	sessions map[int64]*running
 	// starting are the items whose session the loop is starting.
 	starting map[int64]bool
-	closed   bool
-	wg       sync.WaitGroup
-	wake     chan struct{}
-	stop     chan struct{}
+	// probeFailed are the items whose dependency probe failed, with the
+	// head it read and when.
+	probeFailed map[int64]probeFailure
+	closed      bool
+	wg          sync.WaitGroup
+	wake        chan struct{}
+	stop        chan struct{}
 }
 
 // running is a session that runs: cancel ends it, and its agent's turn
@@ -205,9 +212,11 @@ func (h *Handlers) Stop(ctx context.Context) error {
 	}
 }
 
-// RunOnce starts the session of each item whose step is due, each in a
-// goroutine of its own.
+// RunOnce starts the implementer of each ready item whose dependencies
+// are finished, then the session of each item whose step is due, each in
+// a goroutine of its own.
 func (h *Handlers) RunOnce(ctx context.Context) {
+	h.startReady(ctx)
 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT number FROM outpost_items
 		WHERE step_due <> '' AND hold = '' AND state NOT IN ('done', 'abandoned') ORDER BY number`)
 	if err != nil {
@@ -234,6 +243,9 @@ func (h *Handlers) RunOnce(ctx context.Context) {
 		}
 		step, ok := Due(it)
 		if !ok {
+			continue
+		}
+		if step == StepGate && h.awaitHubVersion(ctx, it) {
 			continue
 		}
 		if steps[step].turn != nil {

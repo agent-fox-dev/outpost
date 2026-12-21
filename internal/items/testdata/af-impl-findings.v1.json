@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-fox.dev/schemas/af-impl-findings.v1.json",
+  "title": "af-impl findings",
+  "description": "Schema for the findings file af-impl <package> --rework <file> takes: the objections to finished work, from a gate, a reviewer, a person, a health command or a landing conflict, which the rework answers one by one, in the file's order, a finding of source conflict before every other. An id may not repeat; the schema cannot say so, and the skill checks it.",
+  "type": "array",
+  "minItems": 1,
+  "items": { "$ref": "#/$defs/finding" },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "description": "One objection to the finished work, answered by one reply.",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "The finding's id, unique in the file; the reply to it names it." },
+        "source": { "type": "string", "enum": ["gate", "review", "person", "health", "conflict"], "description": "Where it comes from: a gate, a reviewer, a person, a health command, or a conflict when the work was landed. A finding of a person cannot be declined." },
+        "text": { "type": "string", "minLength": 1, "description": "The objection." },
+        "file": { "type": "string", "minLength": 1, "description": "The file it is about, relative to the repository's root." },
+        "line": { "type": "integer", "minimum": 1, "description": "The line of file it is about, counted from one; given only with file." },
+        "criterion": { "type": "string", "pattern": "^REQ-[0-9]+\\.[0-9]+$", "description": "The criterion it is about, REQ-N.C." },
+        "output": { "type": "string", "description": "The output it was read from, such as the failing command's tail." },
+        "binding": { "type": "boolean", "description": "Whether it must be followed: a binding finding cannot be declined, whatever its source." }
+      },
+      "required": ["id", "source", "text"],
+      "additionalProperties": false,
+      "dependentRequired": { "line": ["file"] }
+    }
+  }
+}

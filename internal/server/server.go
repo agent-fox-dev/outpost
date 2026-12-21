@@ -153,6 +153,9 @@ type Options struct {
 	// ItemTick is how often the item loop starts the items' due steps;
 	// zero means items.ItemTick, and a negative one runs no loop.
 	ItemTick time.Duration
+	// GateTimeout bounds the gate of an item's version; zero means
+	// items.GateTimeout.
+	GateTimeout time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -354,6 +357,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 			ItemTick: opts.ItemTick, Now: opts.Now, Logger: opts.logger(),
 			CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, Network: opts.TaskNetwork,
 			ProxyCA: ca.CertPEM(), CABundlePaths: opts.CABundlePaths, SessionURL: sessionURL,
+			GateTimeout: opts.GateTimeout,
 		},
 	}
 	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL, itemHandlers)

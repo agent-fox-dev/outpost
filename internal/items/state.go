@@ -49,6 +49,13 @@ const (
 	EventResume   = "resume"
 	EventTakeOver = "take_over"
 	EventGiveBack = "give_back"
+	// The events of implementing and reviewing.
+	EventImplement = "implement" // the implementer starts
+	EventCounted   = "counted"   // a version of the item is counted
+	EventRework    = "rework"    // a rework answers the findings
+	EventRereview  = "rereview"  // a rework that changed nothing is reviewed again
+	EventPassed    = "passed"    // both checks of the version passed
+	EventAccepted  = "accepted"  // a person accepted the version over the reviewer
 )
 
 // StateError refuses a move the item's state or hold does not allow. Its
@@ -83,6 +90,12 @@ func refuse(state, hold string) error {
 //	no hold -pause-> paused, paused -resume-> no hold,
 //	no hold -take_over-> taken_over, taken_over -give_back-> no hold,
 //	in any state but done and abandoned
+//	ready -implement-> implementing (no hold)
+//	ready, implementing or reviewing -counted-> reviewing
+//	reviewing -rework-> implementing, implementing -rereview-> reviewing
+//	reviewing -passed-> landing, -accepted-> landing
+//
+// A session's events keep the item's hold, as planning's do.
 func Next(state, hold, event string) (string, string, error) {
 	switch event {
 	case EventPlan:
@@ -126,6 +139,34 @@ func Next(state, hold, event string) (string, string, error) {
 			return "", "", refuse(state, hold)
 		}
 		return state, "", nil
+	case EventImplement:
+		if hold != "" {
+			return "", "", refuse(state, hold)
+		}
+		if state != StateReady {
+			return "", "", refuse(state, "")
+		}
+		return StateImplementing, hold, nil
+	case EventCounted:
+		if state != StateReady && state != StateImplementing && state != StateReviewing {
+			return "", "", refuse(state, "")
+		}
+		return StateReviewing, hold, nil
+	case EventRework:
+		if state != StateReviewing {
+			return "", "", refuse(state, "")
+		}
+		return StateImplementing, hold, nil
+	case EventRereview:
+		if state != StateImplementing {
+			return "", "", refuse(state, "")
+		}
+		return StateReviewing, hold, nil
+	case EventPassed, EventAccepted:
+		if state != StateReviewing {
+			return "", "", refuse(state, "")
+		}
+		return StateLanding, hold, nil
 	}
 	return "", "", fmt.Errorf("unknown item event %s", event)
 }

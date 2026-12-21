@@ -1594,3 +1594,118 @@ func TestE2E_IssueReady(t *testing.T) {
 		t.Fatalf("the head of the item's branch is %q, want the activation commit", msg)
 	}
 }
+
+// writeScripts writes the fake agent's and the fake speca's scripts in
+// item n's HOME under the volumes, each a JSON value by file name.
+func writeScripts(t *testing.T, volumes string, n int, scripts map[string]any) {
+	t.Helper()
+	home := filepath.Join(volumes, "outpost-item-"+strconv.Itoa(n), "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range scripts {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// versionView is an element of `outpost items versions --json`.
+type versionView struct {
+	Version    int    `json:"version"`
+	SHA        string `json:"sha"`
+	HubVersion *int   `json:"hub_version"`
+	Gate       string `json:"gate"`
+	Review     string `json:"review"`
+}
+
+// itemVersions are item n's versions as `outpost items versions` lists
+// them.
+func itemVersions(t *testing.T, j *joinedTeam, n int) []versionView {
+	t.Helper()
+	var out []versionView
+	cliJSON(t, j, j.memberKey, "", &out, "items", "versions", strconv.Itoa(n))
+	return out
+}
+
+func TestE2E_ImplementAndReview(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "web").Commit(t, gitrepo.DefaultBranch, e2eSpecRoot, "add the spec root")
+	p.SetPolicy("web", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{Checks: outpostChecks, FreshChecks: true}})
+	var w workspaceView
+	cliJSON(t, j, adminKey, p.Token()+"\n", &w, "workspaces", "register", "web", "--hub", "parley", "--repo", "web",
+		"--hub-url", p.URL(), "--default-branch", "main", "--health", "test -f README.md", "--image", "outpost-test-git")
+	if !w.ItemsAllowed {
+		t.Fatalf("the workspace takes no items: %s", w.ItemsReason)
+	}
+	writeScripts(t, volumes, 1, map[string]any{
+		agenttest.AfImplFile: []agenttest.AfImpl{{Files: map[string]*string{"greeting.txt": agenttest.Text("hello\n")}, Done: true},
+			{Files: map[string]*string{"greeting.txt": agenttest.Text("hello, reader\n")}}},
+		agenttest.GateFile:   []agenttest.Gate{{Verdict: "pass"}, {Verdict: "pass"}},
+		agenttest.ReviewFile: []agenttest.ReviewAnswer{{Verdict: "object", Findings: []agenttest.ReviewFinding{{Text: "greet the reader"}}}, {Verdict: "agree"}},
+	})
+	var created itemView
+	cliJSON(t, j, j.memberKey, "", &created, "items", "create", "web", "--kind", "change", "--package", "01")
+	if created.Number != 1 || created.State != "ready" {
+		t.Fatalf("outpost items create answered %+v, want item 1 ready", created)
+	}
+
+	waitItem(t, j, 1, "landing")
+	versions := itemVersions(t, j, 1)
+	if len(versions) != 2 || versions[1].Gate != "passed" || versions[1].Review != "passed" || versions[1].HubVersion == nil {
+		t.Fatalf("outpost items versions listed %+v, want two, the second passing on a change version", versions)
+	}
+	passed := map[string]bool{}
+	for _, r := range p.CheckReports("web") {
+		if r.Version == *versions[1].HubVersion && r.Status == "passed" {
+			passed[r.Name] = true
+		}
+	}
+	if !passed["outpost-gate"] || !passed["outpost-review"] {
+		t.Fatalf("the hub holds the checks %+v, want outpost-gate and outpost-review passed on change version %d",
+			p.CheckReports("web"), *versions[1].HubVersion)
+	}
+}
+
+func TestE2E_Blocked(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	repo := gitrepo.New(t)
+	repo.Commit(t, "main", e2eSpecRoot, "add the spec root")
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+	var w workspaceView
+	cliJSON(t, j, adminKey, "", &w, "workspaces", "register", "w", "--hub", "git", "--repo", srv.RepoURL(),
+		"--default-branch", "main", "--health", "test -f README.md", "--image", "outpost-test-git", "--protect-block", "secrets/**")
+	if !w.ItemsAllowed {
+		t.Fatalf("the workspace takes no items: %s", w.ItemsReason)
+	}
+	writeScripts(t, volumes, 1, map[string]any{
+		agenttest.AfImplFile: []agenttest.AfImpl{{Files: map[string]*string{"secrets/k": agenttest.Text("k\n")}, Done: true},
+			{Files: map[string]*string{"secrets/k": nil, "greeting.txt": agenttest.Text("hello\n")}}},
+		agenttest.GateFile:   []agenttest.Gate{{Verdict: "pass"}},
+		agenttest.ReviewFile: []agenttest.ReviewAnswer{{Verdict: "agree"}},
+	})
+	cliJSON(t, j, j.memberKey, "", nil, "items", "create", "w", "--kind", "change", "--package", "01")
+
+	var decisions []string
+	awaitStored(t, "the blocked decision", func() bool { decisions = inboxDecisions(t, j); return len(decisions) == 1 })
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", decisions[0], "revise", "--comment", "drop it"); code != 0 {
+		t.Fatalf("outpost decide: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	var versions []versionView
+	awaitStored(t, "version 2's gate", func() bool {
+		versions = itemVersions(t, j, 1)
+		return len(versions) == 2 && versions[1].Gate != "pending"
+	})
+	if versions[0].Gate != "blocked" || versions[1].Gate != "passed" {
+		t.Fatalf("outpost items versions listed %+v, want version 1 blocked and version 2 gated", versions)
+	}
+	used, err := os.ReadFile(filepath.Join(volumes, "outpost-item-1", "home", agenttest.GateFile+".used"))
+	if err != nil || strings.TrimSpace(string(used)) != "1" {
+		t.Fatalf("the gate ran %q times, want once, on version 2 (%v)", used, err)
+	}
+}

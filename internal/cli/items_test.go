@@ -259,3 +259,63 @@ func TestItemCommands_Errors(t *testing.T) {
 		t.Fatalf("a refused command sent %d requests", sent)
 	}
 }
+
+// readyItem creates an item of mia on w from the package 01, ready, and
+// answers its number.
+func (f *itemFixture) readyItem(t *testing.T) string {
+	t.Helper()
+	r := f.s.Do(t, http.MethodPost, "/api/v1/items", f.miaKey, map[string]any{"workspace": "w", "kind": "change", "package": "01"})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("creating an item: %d %s", r.Status, r.Body)
+	}
+	var v struct{ Number int64 }
+	r.JSON(t, &v)
+	return strconv.FormatInt(v.Number, 10)
+}
+
+func TestImplementCommands(t *testing.T) {
+	f := newItemFixture(t)
+	f.s.LocalEngine().PathDirs(agenttest.Install(t))
+	var remote string
+	if err := f.s.DB().SqlDB.QueryRow(`SELECT repo FROM outpost_workspaces WHERE name = 'w'`).Scan(&remote); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) fixture
+	}{
+		{"implement", func(t *testing.T) fixture {
+			n := f.readyItem(t)
+			return fixture{args: []string{"items", "implement", n}, key: f.miaKey, method: http.MethodPost, path: itemPath(n, "/implement"),
+				names: "item " + n + " implementing"}
+		}},
+		{"versions", func(t *testing.T) fixture {
+			n, _ := f.item(t, "")
+			for i, sha := range []string{"0123456789abcdef", "fedcba9876543210"} {
+				if _, err := f.s.DB().SqlDB.Exec(`INSERT INTO outpost_item_versions (item_number, version, sha, gate, review, created_at)
+					VALUES (?, ?, ?, ?, 'pending', '2026-12-01T00:00:00.000Z')`, n, i+1, sha, []string{"failed", "passed"}[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return fixture{args: []string{"items", "versions", n}, key: f.miaKey, method: http.MethodGet, path: itemPath(n, "/versions"),
+				names: "1 0123456 gate failed review pending\n2 fedcba9 gate passed review pending\n"}
+		}},
+		{"takeover", func(t *testing.T) fixture {
+			n, _ := f.item(t, "")
+			return fixture{args: []string{"items", "takeover", n}, key: f.miaKey, method: http.MethodPost, path: itemPath(n, "/takeover"),
+				names: "git push " + remote + " HEAD:item-" + n}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { checkCommand(t, f.s, tc.setup) })
+	}
+}
+
+func TestImplementCommands_Errors(t *testing.T) {
+	f := newItemFixture(t)
+	n, _ := f.item(t, "")
+	code, stdout, _ := run(t, f.s.URL, f.miaKey, "items", "implement", n)
+	if code != 1 || !strings.Contains(stdout, "item is new") {
+		t.Fatalf("items implement %s: exit %d, stdout\n%s\nwant 1 and item is new", n, code, stdout)
+	}
+}

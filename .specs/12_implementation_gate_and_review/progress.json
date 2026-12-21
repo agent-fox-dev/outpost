@@ -3,7 +3,7 @@
   "spec_id": "12",
   "spec_name": "implementation_gate_and_review",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-21T21:06:46Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
@@ -15,31 +15,687 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "changed_after_red": "TestImplement_Starts waited for the fork's branch but not for the implementer's prompt on Parley, which the checkout pushes before the agent runs; it now waits for the prompt too",
+          "tests": [
+            {
+              "test": "./internal/items:TestStart_Dependencies",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/start_test.go",
+              "red": "866ca33d0afb32a565886b45a52fb81a0f94fc03ea23f5ef6e86aa0e0e929e5d"
+            },
+            {
+              "path": "internal/items/implement_test.go",
+              "red": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01",
+              "green": "4afb32d8c880280dff3df7d21f317832f1c3b97af92e1292c1902474a70fcf43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "changed_after_red": "TestImplement_Starts waited for the fork's branch but not for the implementer's prompt on Parley, which the checkout pushes before the agent runs; it now waits for the prompt too",
+          "tests": [
+            {
+              "test": "./internal/items:TestImplement_Starts",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            },
+            {
+              "test": "./internal/items:TestNext_Transitions",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/implement_test.go",
+              "red": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01",
+              "green": "4afb32d8c880280dff3df7d21f317832f1c3b97af92e1292c1902474a70fcf43"
+            },
+            {
+              "path": "internal/items/state_test.go",
+              "red": "b7f3c9404b548e52799936be13a89d7652ac5fc4da139866217c2b1efc530780"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "changed_after_red": "the shared file implement_test.go changed in TestImplement_Starts (a wait for the implementer's prompt on Parley); TestImplement_Rejects is as it failed",
+          "tests": [
+            {
+              "test": "./internal/items:TestImplement_Rejects",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/implement_test.go",
+              "red": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01",
+              "green": "4afb32d8c880280dff3df7d21f317832f1c3b97af92e1292c1902474a70fcf43"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "f13cf0935378b92ca88a251559e34552dc8228798f4c97e5fb930a627529a8b6"
+        },
+        {
+          "path": "internal/agent/agenttest/fakespeca/main.go",
+          "sha256": "10319627a9b0f57913ae747cb803dd009117f745361f81bb4b2c7c7233281cc9"
+        },
+        {
+          "path": "internal/items/implement.go",
+          "sha256": "a8c26c42b77034e3de4f258a3a66e9d12146a61facd20c65d8056533de48a396"
+        },
+        {
+          "path": "internal/items/implement_test.go",
+          "sha256": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01"
+        },
+        {
+          "path": "internal/items/loop.go",
+          "sha256": "f608ed6e5da4d84c7a434cf976ec51c95ac9f4f6b429ec251da24dedd515894e"
+        },
+        {
+          "path": "internal/items/specstate.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/specstate_realspec_test.go",
+          "sha256": "5cbeb142851158bfb205c3c2231e55735acd54a3a8cbd0a41b04fb7edd7ac673"
+        },
+        {
+          "path": "internal/items/start.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/start_test.go",
+          "sha256": "866ca33d0afb32a565886b45a52fb81a0f94fc03ea23f5ef6e86aa0e0e929e5d"
+        },
+        {
+          "path": "internal/items/state.go",
+          "sha256": "ca3a873c97989187d9449ed7dd0fa2650a6f6c04657df67188f5b50a98b115ac"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "e87f6004a96f14e32a5eb398a414e2d9a89c0c675a7d02f779bbcb6f2acb9c5b"
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "versions_test.go: TestVersions_None's retried rework entry now marks the tasks done, without which no version can count; TestVersions_Counted no longer asserts that the hub is not asked again after the notice, which the later check reports do",
+          "tests": [
+            {
+              "test": "./internal/items:TestVersions_Counted",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            },
+            {
+              "test": "./internal/hub:TestParley_ChangeVersionAndMarkReady",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            },
+            {
+              "test": "./internal/hub:TestGitHub_MarkReady",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            },
+            {
+              "test": "./internal/hub:TestGit_NoChangeVersionOrReady",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/versions_test.go",
+              "red": "bdb3931f1a115df859b5f6ef30b040458791acdcbef1c1b6dedfb64d3811a57b",
+              "green": "18b9d6d7ab8f4976b227c70c29e5b81397706935b024ae834521671a803a9dc3"
+            },
+            {
+              "path": "internal/hub/hub_test.go",
+              "red": "525a6a055b28709906f251cd526bfa525c64d22c035201a28c4b093638339793"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "TestVersions_None's retried rework entry now marks the tasks done, without which no version can count",
+          "tests": [
+            {
+              "test": "./internal/items:TestVersions_None",
+              "failed": {
+                "at": "2026-12-21T20:08:01Z",
+                "tree": "8d764536214ebc7d0187dc4b173fc0438e55ba1d",
+                "commit": "f0e71f683076d9c7a4e9cafbd3e121e4bf504e62",
+                "patch": "a7750e163fd6930c1e3ae364ca60a1de34d0e3cf0a934609dd53827539e61b95"
+              },
+              "passed": {
+                "at": "2026-12-21T20:15:43Z",
+                "tree": "e5a2da17d7305f61e1e65be7cdaf22c7ffcab373"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/versions_test.go",
+              "red": "bdb3931f1a115df859b5f6ef30b040458791acdcbef1c1b6dedfb64d3811a57b",
+              "green": "18b9d6d7ab8f4976b227c70c29e5b81397706935b024ae834521671a803a9dc3"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "15184b3b8c3ba7b14afdbd197fc06b01e39f09948520bb9264f34fdb8bbadb0e"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "e40ef189a7bb66dfebce75ef0b9b5539f501a927ac16bbfa3511008ca74d818a"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "58ee60aae9aa66e62e2ed7c92213a0e21c7256fb3b158438faeb9fb2da71c452"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "384db0f80fca6a5a774e7dc41ae9a0f2b369ca56ab258c26dc1ff4ae3127165d"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "ab3b0b35037575dbc58ec90e6a0a738c7944f5470fdea25a21bc815695e0ca92"
+        },
+        {
+          "path": "internal/items/versions.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/versions_test.go",
+          "sha256": "bdb3931f1a115df859b5f6ef30b040458791acdcbef1c1b6dedfb64d3811a57b"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "edb37d611d84e96883030cebba5020dcf6740ccadc96e3792e24f81d23676167"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "6c303d0cc59c75b0093f380bc831d505bd9487596d83ed186c5ac72abdae635b"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "5804e8c33e40a5777846a7029c7346173927e73f1c898e0898d8461b8b64601c"
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "gofmt aligned a struct literal's fields; the findings helper used by the other test now waits for a file that parses",
+          "tests": [
+            {
+              "test": "./internal/items:TestGate_Reports",
+              "failed": {
+                "at": "2026-12-21T20:21:56Z",
+                "tree": "f74296eda83ebd3ec8abc225ca3a512908e6bbb7",
+                "commit": "0437a577e0d3f5963e08f18a37b64141ad8156e9",
+                "patch": "26a3b7c0e233fb99d1294a569d2c40b6657bffba3656aefbf08487caa7d8e4b9"
+              },
+              "passed": {
+                "at": "2026-12-21T20:34:08Z",
+                "tree": "e5668fbfd9fcb7099147957a4cf6a1743a25e1a8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/gate_test.go",
+              "red": "c93ee24ccf579f39b4c2bf473a97baff0164fb2adb2c5cba626338e775e09825",
+              "green": "cb2231c9a1182df5374e3940fef5e2f7fc7c230f92f4f5e84a4246af06731637"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "the findings helper read the rework's findings file while it was being written; it now waits until the file parses",
+          "tests": [
+            {
+              "test": "./internal/items:TestGate_Blocked",
+              "failed": {
+                "at": "2026-12-21T20:21:56Z",
+                "tree": "f74296eda83ebd3ec8abc225ca3a512908e6bbb7",
+                "commit": "0437a577e0d3f5963e08f18a37b64141ad8156e9",
+                "patch": "26a3b7c0e233fb99d1294a569d2c40b6657bffba3656aefbf08487caa7d8e4b9"
+              },
+              "passed": {
+                "at": "2026-12-21T20:34:08Z",
+                "tree": "e5668fbfd9fcb7099147957a4cf6a1743a25e1a8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/gate_test.go",
+              "red": "c93ee24ccf579f39b4c2bf473a97baff0164fb2adb2c5cba626338e775e09825",
+              "green": "cb2231c9a1182df5374e3940fef5e2f7fc7c230f92f4f5e84a4246af06731637"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/agent/agenttest/fakespeca/main.go",
+          "sha256": "cbe2f01d7fa48da6d83feaf98176cfed14c37a6e2c3308ce4599c780b128437b"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "b9286cbd9b5f69dfc11c8860ef6c0e3d40ccb98adbe7b54da25cf00aa2417fda"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "e70be98334eea3c756e748fc903a3921dc6cf02e5106aec24f4dfd3701d77b7f"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "ce6fa27d79166e22dcb18a30ce1ec556e7c71025e3c03bd2cd039ce7a3dd560e"
+        },
+        {
+          "path": "internal/items/gate.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/gate_test.go",
+          "sha256": "c93ee24ccf579f39b4c2bf473a97baff0164fb2adb2c5cba626338e775e09825"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "899d48e0c48acb4843bad8b05de489fe8716fef36c5d95539eea1b47fb56d951"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "42847453004977eca8915d5de82d3532d70eb27a04f0b68abf0353dc46bf059d"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "ebe8edde7a75efba6cff103b593184c9cebd836185f77a2bb1f9226d5c8d0fa7"
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_Version",
+              "failed": {
+                "at": "2026-12-21T20:39:14Z",
+                "tree": "0eac8d45dd9a0e2957ff1d4b30a71ff663c1b6ed",
+                "commit": "1e878a848248b6cd4f5312dddf59513577d2cbe0",
+                "patch": "a14f6be93737be1489c088f90f92b0481c640f5553db42a97a3544229393ba6e"
+              },
+              "passed": {
+                "at": "2026-12-21T20:46:52Z",
+                "tree": "f38512471969245f146db605379b45ee375e3a70"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_impl_test.go",
+              "red": "13a43c0b865853cedd57f9633cc655a8b07970b6ab8bb8b6a4b6aecb403779f3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/items:TestRework",
+              "failed": {
+                "at": "2026-12-21T20:39:14Z",
+                "tree": "0eac8d45dd9a0e2957ff1d4b30a71ff663c1b6ed",
+                "commit": "1e878a848248b6cd4f5312dddf59513577d2cbe0",
+                "patch": "a14f6be93737be1489c088f90f92b0481c640f5553db42a97a3544229393ba6e"
+              },
+              "passed": {
+                "at": "2026-12-21T20:46:52Z",
+                "tree": "f38512471969245f146db605379b45ee375e3a70"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_impl_test.go",
+              "red": "13a43c0b865853cedd57f9633cc655a8b07970b6ab8bb8b6a4b6aecb403779f3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_BothPass",
+              "failed": {
+                "at": "2026-12-21T20:39:14Z",
+                "tree": "0eac8d45dd9a0e2957ff1d4b30a71ff663c1b6ed",
+                "commit": "1e878a848248b6cd4f5312dddf59513577d2cbe0",
+                "patch": "a14f6be93737be1489c088f90f92b0481c640f5553db42a97a3544229393ba6e"
+              },
+              "passed": {
+                "at": "2026-12-21T20:46:52Z",
+                "tree": "f38512471969245f146db605379b45ee375e3a70"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_impl_test.go",
+              "red": "13a43c0b865853cedd57f9633cc655a8b07970b6ab8bb8b6a4b6aecb403779f3"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_Disagreement",
+              "failed": {
+                "at": "2026-12-21T20:39:14Z",
+                "tree": "0eac8d45dd9a0e2957ff1d4b30a71ff663c1b6ed",
+                "commit": "1e878a848248b6cd4f5312dddf59513577d2cbe0",
+                "patch": "a14f6be93737be1489c088f90f92b0481c640f5553db42a97a3544229393ba6e"
+              },
+              "passed": {
+                "at": "2026-12-21T20:46:52Z",
+                "tree": "f38512471969245f146db605379b45ee375e3a70"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_impl_test.go",
+              "red": "13a43c0b865853cedd57f9633cc655a8b07970b6ab8bb8b6a4b6aecb403779f3"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/items/review.go",
+          "sha256": "02e683d9a4a67ae5d469e82b5783e22932614ada6201d376001724ed256a9ea2"
+        },
+        {
+          "path": "internal/items/review_impl.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/review_impl_test.go",
+          "sha256": "13a43c0b865853cedd57f9633cc655a8b07970b6ab8bb8b6a4b6aecb403779f3"
+        },
+        {
+          "path": "internal/items/rework.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/state.go",
+          "sha256": "164047a489286158569ba0f2070dae074e03831df9e97f22ce2a9bd70e9e732e"
+        },
+        {
+          "path": "internal/items/testdata/af-impl-findings.v1.json",
+          "sha256": "b9fabccd1f377ca1e56d09b6236c2892126fdb5a1c12a490a195ef6eaa95d1ff"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "9d144375f56a11e4456d9b9b16a46b8864379978c444dc7d6a479c3d4fde81cc"
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "the Parley case now waits for the implementer's prompt before taking the item over: the fork it names is made at the first checkout",
+          "tests": [
+            {
+              "test": "./internal/items:TestItem_TakeOverAndGiveBack",
+              "failed": {
+                "at": "2026-12-21T20:48:48Z",
+                "tree": "19b761943d4ccf754c9e42b4d1ecef071f3a21d7",
+                "commit": "c7ceae1ca4cf16f17861c73baeb3a13a6c6152ee",
+                "patch": "d4ff7f43bad102713a182a8ff999e4be40e0c4be9d2a57db84ab947100e80706"
+              },
+              "passed": {
+                "at": "2026-12-21T20:53:01Z",
+                "tree": "8a5931090c51e2d02580e00672fe305a39647d24"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/takeover_test.go",
+              "red": "9553a0c64df468659c2f3b9122f9b7b55af4a7decc8826af5994d3f4f1b6478a",
+              "green": "0a800c0dd6a0765f819e22153b3e45b61983049da1b7a590436bb5911a490224"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "8792b192e9268e39847684deee8f731b07916bb1a8088c702dad5a9f458aa75f"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "sha256": "a5aebb367dd64015364baf0f9661ce4fca972e8a88806e04986929ff2d9a23b9"
+        },
+        {
+          "path": "internal/items/takeover.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/takeover_test.go",
+          "sha256": "9553a0c64df468659c2f3b9122f9b7b55af4a7decc8826af5994d3f4f1b6478a"
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestImplementCommands",
+              "failed": {
+                "at": "2026-12-21T20:53:54Z",
+                "tree": "9919648de28ebbb5ad8a72cc038e0354ebc8e0d6",
+                "commit": "d81f566371d0d0e9488e0d93e66032606fe1a382",
+                "patch": "9ed72fd91b453e72c008acc6db4fd126a25f828a80beb7f7933ca29382282a5b"
+              },
+              "passed": {
+                "at": "2026-12-21T20:59:05Z",
+                "tree": "7689f67c02bb095c35636ecd71b7a43d50a3acfb"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "c82f8468b356572ab6f8ab627c6a954cc27e1c54a51087b617464d8657756302"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestImplementCommands_Errors",
+              "failed": {
+                "at": "2026-12-21T20:53:54Z",
+                "tree": "9919648de28ebbb5ad8a72cc038e0354ebc8e0d6",
+                "commit": "d81f566371d0d0e9488e0d93e66032606fe1a382",
+                "patch": "9ed72fd91b453e72c008acc6db4fd126a25f828a80beb7f7933ca29382282a5b"
+              },
+              "passed": {
+                "at": "2026-12-21T20:59:05Z",
+                "tree": "7689f67c02bb095c35636ecd71b7a43d50a3acfb"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "c82f8468b356572ab6f8ab627c6a954cc27e1c54a51087b617464d8657756302"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "e8e7511926986fe57b7f1982ba1df0486d378d321c8d26cdd2a2772a193dc864"
+        },
+        {
+          "path": "internal/cli/items.go",
+          "sha256": "aed6b7ecd8f4fba30da397a022a33c5fc72d498fe7191f55d199dda04105080c"
+        },
+        {
+          "path": "internal/cli/items_test.go",
+          "sha256": "c82f8468b356572ab6f8ab627c6a954cc27e1c54a51087b617464d8657756302"
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "a smoke check of the finished path, written after tasks 1-6 delivered every step it runs",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_ImplementAndReview",
+              "passed": {
+                "at": "2026-12-21T21:06:39Z",
+                "tree": "4e8d7353b455ac6b74e3a6f87fa87f03158a30bf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "b28abd9ec8ffba7907edf71fd179189072f1ce72df6e347480467643290d3097"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "a smoke check of the finished path, written after tasks 1-6 delivered every step it runs",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_Blocked",
+              "passed": {
+                "at": "2026-12-21T21:06:39Z",
+                "tree": "4e8d7353b455ac6b74e3a6f87fa87f03158a30bf"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "b28abd9ec8ffba7907edf71fd179189072f1ce72df6e347480467643290d3097"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

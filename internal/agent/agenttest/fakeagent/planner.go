@@ -22,20 +22,28 @@ func notePrompt(text string) {
 	fmt.Fprintf(f, "%s\n\x1e\n", text)
 }
 
-// reviewFirstLine begins the prompt of a reviewer session.
-const reviewFirstLine = "Review the specification package"
+// reviewFirstLine begins the prompt of a reviewer session of a package,
+// and reviewVersionFirstLine that of a version of its implementation.
+const (
+	reviewFirstLine        = "Review the specification package"
+	reviewVersionFirstLine = "Review the implementation of the specification package"
+)
 
-// planOrReview answers a planner's or a reviewer's prompt, and reports
+// planOrReview answers a planner's, an implementer's or a reviewer's
+// prompt with the subtype of an error result ("" for none), and reports
 // whether the prompt was one.
-func planOrReview(text string) (answer string, ok bool) {
+func planOrReview(text string) (answer, subtype string, ok bool) {
 	first, _, _ := strings.Cut(text, "\n")
 	switch {
 	case strings.HasPrefix(text, "/af-spec "):
-		return plan(text), true
-	case strings.TrimSpace(first) == reviewFirstLine:
-		return reviewPackage(), true
+		return plan(text), "", true
+	case strings.HasPrefix(text, "/af-impl "):
+		answer, subtype := implement(text)
+		return answer, subtype, true
+	case strings.TrimSpace(first) == reviewFirstLine || strings.TrimSpace(first) == reviewVersionFirstLine:
+		return reviewPackage(), "", true
 	}
-	return "", false
+	return "", "", false
 }
 
 // plan is the fake af-spec: it follows the script in HOME, writing the

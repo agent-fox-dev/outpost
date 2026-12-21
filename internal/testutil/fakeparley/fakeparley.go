@@ -42,6 +42,12 @@ const (
 	RouteCreateChange = "POST /api/v1/workspaces/{slug}/changes"
 	RouteIssue        = "GET /api/v1/workspaces/{slug}/issues/{number}"
 	RouteChecks       = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
+	// RouteChangeByCommit finds the change and version of a commit.
+	RouteChangeByCommit = "GET /api/v1/workspaces/{slug}/changes/by-commit/{sha}"
+	// RouteUpdateChange changes a change's state, draft to open.
+	RouteUpdateChange = "PATCH /api/v1/workspaces/{slug}/changes/{number}"
+	// RoutePutCheck reports a check's result on a version of a change.
+	RoutePutCheck = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
 	// RouteGit is every request of git over HTTP, under /git/.
 	RouteGit = "git"
 )
@@ -134,6 +140,7 @@ type workspace struct {
 	puts      []PolicyPut
 	changes   []Change
 	checks    map[string][]CheckResult // "<number>/<version>" → its check results
+	reports   []CheckReport            // the checks reported through the API, in order
 }
 
 // Change is a change of a workspace: its number, state, source (the
@@ -147,12 +154,25 @@ type Change struct {
 	HeadSHA         string
 	Title           string
 	Intent          string
+
+	// shas are the heads of the change's versions, the first version's
+	// first.
+	shas []string
 }
 
 // CheckResult is a check's result on a version of a change.
 type CheckResult struct {
-	Name   string
-	Status string // pending, passed or failed
+	Name    string
+	Status  string // pending, passed or failed
+	Summary string
+}
+
+// CheckReport is a check result reported through the API, on the version
+// of the change.
+type CheckReport struct {
+	Change  int
+	Version int
+	CheckResult
 }
 
 // Hub is a running fake Parley hub.
@@ -408,7 +428,23 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteChanges, h.route(RouteChanges, h.listChanges))
 	mux.HandleFunc(RouteCreateChange, h.route(RouteCreateChange, h.createChange))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
-	mux.HandleFunc(RouteChecks, h.route(RouteChecks, h.listChecks))
+	// The checks of a change and the change of a commit share one
+	// pattern, which Go's mux could not tell apart.
+	mux.HandleFunc("GET /api/v1/workspaces/{slug}/changes/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.PathValue("a") == "by-commit":
+			r.SetPathValue("sha", r.PathValue("b"))
+			h.route(RouteChangeByCommit, h.changeByCommit)(w, r)
+		case r.PathValue("b") == "checks":
+			r.SetPathValue("number", r.PathValue("a"))
+			h.route(RouteChecks, h.listChecks)(w, r)
+		default:
+			h.record(r, "", nil, http.StatusNotFound)
+			fail(w, http.StatusNotFound, "not_found", "no such route")
+		}
+	})
+	mux.HandleFunc(RouteUpdateChange, h.route(RouteUpdateChange, h.updateChange))
+	mux.HandleFunc(RoutePutCheck, h.route(RoutePutCheck, h.putCheck))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -934,6 +970,7 @@ func (h *Hub) listChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	source := q.Get("source_workspace")
 	h.mu.Lock()
+	h.versions(ws)
 	changes := append([]Change(nil), ws.changes...)
 	h.mu.Unlock()
 	items := []map[string]any{}
@@ -1021,6 +1058,7 @@ func (h *Hub) Changes(slug string) []Change {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if ws := h.workspaces[slug]; ws != nil {
+		h.versions(ws)
 		return append([]Change(nil), ws.changes...)
 	}
 	return nil
@@ -1066,6 +1104,7 @@ func (h *Hub) createChange(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	c := Change{Number: len(ws.changes) + 1, State: state, SourceWorkspace: source, SourceBranch: body.Source.Branch,
 		Version: 1, HeadSHA: src.repo.Head(body.Source.Branch), Title: body.Title, Intent: body.Intent}
+	c.shas = []string{c.HeadSHA}
 	for _, old := range ws.changes {
 		c.Number = max(c.Number, old.Number+1)
 	}
@@ -1077,6 +1116,154 @@ func (h *Hub) createChange(w http.ResponseWriter, r *http.Request) {
 		"source":  map[string]any{"workspace_slug": c.SourceWorkspace, "branch": c.SourceBranch},
 		"version": c.Version, "head_sha": c.HeadSHA,
 	})
+}
+
+// versions moves each draft or open change of the workspace to a new
+// version when the head of its source branch moved, keeping the head of
+// every version. The hub's lock is held.
+func (h *Hub) versions(ws *workspace) {
+	for i := range ws.changes {
+		c := &ws.changes[i]
+		if len(c.shas) == 0 && c.HeadSHA != "" {
+			c.shas = []string{c.HeadSHA}
+		}
+		if c.State == "landed" {
+			continue
+		}
+		src := h.workspaces[c.SourceWorkspace]
+		if src == nil || src.repo == nil {
+			continue
+		}
+		if head := src.repo.Head(c.SourceBranch); head != "" && head != c.HeadSHA {
+			c.HeadSHA = head
+			c.shas = append(c.shas, head)
+			c.Version = len(c.shas)
+		}
+	}
+}
+
+// changeByCommit answers the change and version whose head is the commit
+// sha, {change, version, landed}; 404 change_not_found when no version of
+// a change of the workspace has it.
+func (h *Hub) changeByCommit(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	sha := r.PathValue("sha")
+	h.mu.Lock()
+	h.versions(ws)
+	var found map[string]any
+	for _, c := range ws.changes {
+		for i, head := range c.shas {
+			if head == sha {
+				found = map[string]any{"change": c.Number, "version": i + 1, "landed": c.State == "landed"}
+			}
+		}
+	}
+	h.mu.Unlock()
+	if found == nil {
+		fail(w, http.StatusNotFound, "change_not_found", "no change has the commit "+sha)
+		return
+	}
+	answer(w, http.StatusOK, found)
+}
+
+// updateChange changes the state of a change: {"state": "open"} makes a
+// draft open. 404 change_not_found for a change the workspace lacks.
+func (h *Hub) updateChange(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State != "open" {
+		fail(w, http.StatusBadRequest, "invalid_request", "state must be open")
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	h.versions(ws)
+	var c *Change
+	for i := range ws.changes {
+		if ws.changes[i].Number == number {
+			c = &ws.changes[i]
+		}
+	}
+	if c == nil {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	}
+	if c.State == "draft" {
+		c.State = "open"
+	}
+	out := map[string]any{"workspace_slug": ws.slug, "number": c.Number, "state": c.State, "version": c.Version, "head_sha": c.HeadSHA}
+	h.mu.Unlock()
+	answer(w, http.StatusOK, out)
+}
+
+// putCheck reports the check name's result on a version of the change,
+// {status, version, summary}: status pending, passed or failed, and
+// version a version the change has had; it replaces the check's earlier
+// result on that version.
+func (h *Hub) putCheck(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Status  string `json:"status"`
+		Version int    `json:"version"`
+		Summary string `json:"summary"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !slices.Contains([]string{"pending", "passed", "failed"}, body.Status) {
+		fail(w, http.StatusBadRequest, "invalid_request", "status must be pending, passed or failed")
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	name := r.PathValue("name")
+	h.mu.Lock()
+	h.versions(ws)
+	var c *Change
+	for i := range ws.changes {
+		if ws.changes[i].Number == number {
+			c = &ws.changes[i]
+		}
+	}
+	if c == nil {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	}
+	if body.Version < 1 || body.Version > c.Version {
+		h.mu.Unlock()
+		fail(w, http.StatusUnprocessableEntity, "invalid_version", fmt.Sprintf("change %d has no version %d", number, body.Version))
+		return
+	}
+	if ws.checks == nil {
+		ws.checks = map[string][]CheckResult{}
+	}
+	key := fmt.Sprintf("%d/%d", number, body.Version)
+	result := CheckResult{Name: name, Status: body.Status, Summary: body.Summary}
+	results := slices.DeleteFunc(ws.checks[key], func(c CheckResult) bool { return c.Name == name })
+	ws.checks[key] = append(results, result)
+	ws.reports = append(ws.reports, CheckReport{Change: number, Version: body.Version, CheckResult: result})
+	h.mu.Unlock()
+	answer(w, http.StatusOK, map[string]any{"name": name, "change": number, "version": body.Version, "status": body.Status, "summary": body.Summary})
+}
+
+// CheckReports are the checks reported on the changes of the workspace
+// slug through the API, in order.
+func (h *Hub) CheckReports(slug string) []CheckReport {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ws := h.workspaces[slug]; ws != nil {
+		return slices.Clone(ws.reports)
+	}
+	return nil
 }
 
 // getIssue answers the issue of the number, 404 for none.

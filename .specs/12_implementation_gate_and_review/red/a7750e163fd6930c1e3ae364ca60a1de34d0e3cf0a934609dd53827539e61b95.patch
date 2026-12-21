@@ -1,0 +1,1209 @@
+diff --git a/internal/agent/agenttest/agenttest.go b/internal/agent/agenttest/agenttest.go
+index 58374e5..e907aa7 100644
+--- a/internal/agent/agenttest/agenttest.go
++++ b/internal/agent/agenttest/agenttest.go
+@@ -377,14 +377,39 @@ const AfImplFile = ".fake-afimpl"
+ // queue.
+ const AfImplWait = 30 * time.Second
+ 
+-// AfImpl is one entry of the fake implementer's queue.
++// AfImpl is one entry of the fake implementer's queue: the fake waits
++// Sleep seconds, writes Files (a nil content deletes the file), marks the
++// package's tasks as Done says, commits, pushes unless its outcome does
++// not, and writes af-impl's result file.
++//
++// Outcome is af-impl's outcome, "" being complete (reworked in rework
++// mode): complete, complete_with_open_items, parked, gate_failed and
++// reworked push; push_failed, nothing_changed and rework_failed do not.
++// Three are the fake's own: push_stale commits the done marks apart and
++// pushes, and names as its head, the commit before them; no_result
++// pushes nothing and writes no result; max_turns does neither and ends
++// the agent's turn with the result subtype error_max_turns.
+ type AfImpl struct {
+-	// Outcome is the outcome the fake reports; "" is complete.
+-	Outcome string `json:"outcome,omitempty"`
+-	// Sleep is how long, in seconds, the fake works before it acts.
+-	Sleep float64 `json:"sleep,omitempty"`
++	Outcome string             `json:"outcome,omitempty"`
++	Files   map[string]*string `json:"files,omitempty"`
++	// Done is true to mark every task of the package done, "in_progress"
++	// to mark its first task in progress, false or absent to leave the
++	// tasks as they are.
++	Done    any           `json:"done,omitempty"`
++	Replies []AfImplReply `json:"replies,omitempty"`
++	Sleep   float64       `json:"sleep,omitempty"`
+ }
+ 
++// AfImplReply is a rework's reply to a finding.
++type AfImplReply struct {
++	ID     string `json:"id"`
++	Action string `json:"action"`
++	Text   string `json:"text"`
++}
++
++// Text is a pointer to s, for the files of an AfImpl.
++func Text(s string) *string { return &s }
++
+ // AfSpec is the fake planner's script, in AfSpecFile: what the fake does
+ // when its prompt starts with /af-spec. With no script it writes the
+ // fixture package and reports it written.
+diff --git a/internal/agent/agenttest/fakeagent/implementer.go b/internal/agent/agenttest/fakeagent/implementer.go
+index ca8d1b4..da7e6c2 100644
+--- a/internal/agent/agenttest/fakeagent/implementer.go
++++ b/internal/agent/agenttest/fakeagent/implementer.go
+@@ -2,8 +2,10 @@ package main
+ 
+ import (
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+ 	"strings"
+ 	"time"
+@@ -11,20 +13,207 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
+ )
+ 
++// The fake implementer's own outcomes, which af-impl does not have.
++const (
++	outcomePushStale = "push_stale"
++	outcomeNoResult  = "no_result"
++	outcomeMaxTurns  = "max_turns"
++)
++
++// subtypeMaxTurns is the result subtype of a turn that reached its limit.
++const subtypeMaxTurns = "error_max_turns"
++
+ // implement is the fake af-impl: it takes the next entry of the queue in
+-// HOME, waiting for one while the queue is used up, and reports its
+-// outcome.
+-func implement() string {
++// HOME, waiting for one while the queue is used up, and does what it
++// says in the package the prompt names. It answers its last text and the
++// subtype of an error result, "" for none.
++func implement(text string) (string, string) {
++	args := strings.Fields(strings.SplitN(text, "\n", 2)[0])
++	var dir, result string
++	mode := "no_merge"
++	if len(args) > 1 {
++		dir = args[1]
++	}
++	for i := 2; i < len(args); i++ {
++		switch args[i] {
++		case "--rework":
++			mode = "rework"
++			i++
++		case "--result":
++			if i+1 < len(args) {
++				result = onHost(args[i+1])
++				i++
++			}
++		}
++	}
+ 	entry, err := nextAfImpl()
+ 	if err != nil {
+-		return "af-impl: " + err.Error()
++		return "af-impl: " + err.Error(), ""
+ 	}
+ 	time.Sleep(time.Duration(entry.Sleep * float64(time.Second)))
+ 	outcome := entry.Outcome
+ 	if outcome == "" {
+ 		outcome = "complete"
++		if mode == "rework" {
++			outcome = "reworked"
++		}
++	}
++	if outcome == outcomeMaxTurns {
++		return "af-impl: the turn limit was reached", subtypeMaxTurns
++	}
++	if err := writeFiles(entry.Files); err != nil {
++		return "af-impl: " + err.Error(), ""
++	}
++	if outcome == outcomePushStale {
++		commitAll("feat: the work")
++	}
++	if err := markTasks(dir, entry.Done); err != nil {
++		return "af-impl: " + err.Error(), ""
++	}
++	commitAll("chore: record the tasks")
++	head := revParse("HEAD")
++	if outcome == outcomePushStale {
++		head = revParse("HEAD~1")
++	}
++	pushes := false
++	switch outcome {
++	case "complete", "complete_with_open_items", "parked", "gate_failed", "reworked", outcomePushStale:
++		pushes = true
++	}
++	if pushes {
++		// The agent may have no credential for the hub; Outpost pushes
++		// the head the result names.
++		_ = git("push", "--quiet", "origin", head+":refs/heads/"+revParseAbbrev())
++	}
++	if outcome == outcomeNoResult {
++		return "af-impl: " + outcome, ""
++	}
++	reported := outcome
++	if outcome == outcomePushStale {
++		reported = "complete"
++	}
++	res := map[string]any{"skill": "af-impl", "mode": mode, "outcome": reported, "pushed": pushes, "head": head,
++		"branch": revParseAbbrev(), "replies": replies(entry.Replies)}
++	if outcome == "push_failed" {
++		res["reason"] = "the push was refused"
++	}
++	if result != "" {
++		data, _ := json.Marshal(res)
++		if err := os.MkdirAll(filepath.Dir(result), 0o755); err != nil {
++			return "af-impl: " + err.Error(), ""
++		}
++		if err := os.WriteFile(result, data, 0o644); err != nil {
++			return "result file not written: " + err.Error(), ""
++		}
++	}
++	return "af-impl: " + reported, ""
++}
++
++func replies(r []agenttest.AfImplReply) []agenttest.AfImplReply {
++	if r == nil {
++		return []agenttest.AfImplReply{}
++	}
++	return r
++}
++
++// writeFiles writes each file under the working directory; a nil
++// content deletes it.
++func writeFiles(files map[string]*string) error {
++	for name, content := range files {
++		if content == nil {
++			if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
++				return err
++			}
++			continue
++		}
++		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
++			return err
++		}
++		if err := os.WriteFile(name, []byte(*content), 0o644); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// markTasks records the tasks of the package dir in its progress.json as
++// done says: true every task done, "in_progress" the first task in
++// progress, anything else nothing.
++func markTasks(dir string, done any) error {
++	if done != true && done != "in_progress" {
++		return nil
++	}
++	var tasks struct {
++		Tasks []struct {
++			ID int `json:"id"`
++		} `json:"tasks"`
++	}
++	data, err := os.ReadFile(filepath.Join(dir, "tasks.json"))
++	if err != nil {
++		return err
++	}
++	if err := json.Unmarshal(data, &tasks); err != nil {
++		return fmt.Errorf("%s/tasks.json: %w", dir, err)
++	}
++	progress := map[string]any{}
++	if data, err := os.ReadFile(filepath.Join(dir, "progress.json")); err == nil {
++		_ = json.Unmarshal(data, &progress)
++	}
++	states := map[int]string{}
++	if list, ok := progress["tasks"].([]any); ok {
++		for _, e := range list {
++			if m, ok := e.(map[string]any); ok {
++				id, _ := m["id"].(float64)
++				state, _ := m["state"].(string)
++				states[int(id)] = state
++			}
++		}
++	}
++	for i, t := range tasks.Tasks {
++		switch {
++		case done == true:
++			states[t.ID] = "done"
++		case i == 0:
++			states[t.ID] = "in_progress"
++		}
++	}
++	list := []map[string]any{}
++	for _, t := range tasks.Tasks {
++		if s := states[t.ID]; s != "" {
++			list = append(list, map[string]any{"id": t.ID, "state": s})
++		}
++	}
++	progress["tasks"] = list
++	out, err := json.Marshal(progress)
++	if err != nil {
++		return err
++	}
++	return os.WriteFile(filepath.Join(dir, "progress.json"), append(out, '\n'), 0o644)
++}
++
++// commitAll commits every change of the working tree, when there is one.
++func commitAll(message string) {
++	_ = git("add", "-A")
++	if exec.Command("git", "diff", "--cached", "--quiet").Run() == nil {
++		return
++	}
++	_ = git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", message)
++}
++
++func revParse(rev string) string {
++	out, err := exec.Command("git", "rev-parse", rev).Output()
++	if err != nil {
++		return ""
++	}
++	return strings.TrimSpace(string(out))
++}
++
++func revParseAbbrev() string {
++	out, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output()
++	if err != nil {
++		return ""
+ 	}
+-	return "af-impl: " + outcome
++	return strings.TrimSpace(string(out))
+ }
+ 
+ // nextAfImpl takes the next entry of the fake implementer's queue,
+diff --git a/internal/agent/agenttest/fakeagent/main.go b/internal/agent/agenttest/fakeagent/main.go
+index f5692aa..2f40ee1 100644
+--- a/internal/agent/agenttest/fakeagent/main.go
++++ b/internal/agent/agenttest/fakeagent/main.go
+@@ -575,9 +575,13 @@ func (a *claudeAgent) turn(text string) {
+ 	notePrompt(text)
+ 	answer := "echo: " + text
+ 	isError := false
++	errSubtype := ""
+ 	d := parse(text)
+-	if planned, ok := planOrReview(text); ok {
++	if planned, subtype, ok := planOrReview(text); ok {
+ 		answer, d = planned, directive{}
++		if subtype != "" {
++			isError, errSubtype = true, subtype
++		}
+ 	}
+ 	parts := strings.Split(text, " ; ")
+ 	if _, _, ok := toolCall(parse(parts[0])); ok {
+@@ -637,6 +641,9 @@ func (a *claudeAgent) turn(text string) {
+ 	subtype := "success"
+ 	if isError {
+ 		subtype = "error_during_execution"
++		if errSubtype != "" {
++			subtype = errSubtype
++		}
+ 	}
+ 	a.out.line(map[string]any{
+ 		"type": "result", "subtype": subtype, "is_error": isError, "duration_ms": time.Since(start).Milliseconds(),
+diff --git a/internal/agent/agenttest/fakeagent/planner.go b/internal/agent/agenttest/fakeagent/planner.go
+index 9b405da..4ba7f87 100644
+--- a/internal/agent/agenttest/fakeagent/planner.go
++++ b/internal/agent/agenttest/fakeagent/planner.go
+@@ -26,18 +26,20 @@ func notePrompt(text string) {
+ const reviewFirstLine = "Review the specification package"
+ 
+ // planOrReview answers a planner's, an implementer's or a reviewer's
+-// prompt, and reports whether the prompt was one.
+-func planOrReview(text string) (answer string, ok bool) {
++// prompt with the subtype of an error result ("" for none), and reports
++// whether the prompt was one.
++func planOrReview(text string) (answer, subtype string, ok bool) {
+ 	first, _, _ := strings.Cut(text, "\n")
+ 	switch {
+ 	case strings.HasPrefix(text, "/af-spec "):
+-		return plan(text), true
++		return plan(text), "", true
+ 	case strings.HasPrefix(text, "/af-impl "):
+-		return implement(), true
++		answer, subtype := implement(text)
++		return answer, subtype, true
+ 	case strings.TrimSpace(first) == reviewFirstLine:
+-		return reviewPackage(), true
++		return reviewPackage(), "", true
+ 	}
+-	return "", false
++	return "", "", false
+ }
+ 
+ // plan is the fake af-spec: it follows the script in HOME, writing the
+diff --git a/internal/hub/github.go b/internal/hub/github.go
+index 88899b4..dafca67 100644
+--- a/internal/hub/github.go
++++ b/internal/hub/github.go
+@@ -365,3 +365,11 @@ func (g *gitHub) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
+ 	}
+ 	return res, nil
+ }
++
++// ChangeVersion is not implemented yet.
++func (g *gitHub) ChangeVersion(context.Context, int, string) (*int, error) {
++	return nil, errors.New("not implemented")
++}
++
++// MarkReady is not implemented yet.
++func (g *gitHub) MarkReady(context.Context, Change) error { return errors.New("not implemented") }
+diff --git a/internal/hub/gitrepo.go b/internal/hub/gitrepo.go
+index 121ada3..1c23ad4 100644
+--- a/internal/hub/gitrepo.go
++++ b/internal/hub/gitrepo.go
+@@ -198,3 +198,11 @@ func (g *git) ResolveRef(context.Context, string, string) (string, error) {
+ func (g *git) CIStatus(context.Context, CIRef) (CIResult, error) {
+ 	return CIResult{}, &CapabilityError{Name: CapCI, Reason: ReasonNoCI}
+ }
++
++// ChangeVersion is not implemented yet.
++func (g *git) ChangeVersion(context.Context, int, string) (*int, error) {
++	return nil, errors.New("not implemented")
++}
++
++// MarkReady is not implemented yet.
++func (g *git) MarkReady(context.Context, Change) error { return errors.New("not implemented") }
+diff --git a/internal/hub/hub.go b/internal/hub/hub.go
+index 9813d89..4aa64cb 100644
+--- a/internal/hub/hub.go
++++ b/internal/hub/hub.go
+@@ -308,6 +308,16 @@ type Hub interface {
+ 	// with each check's name and conclusion. A hub without CI answers a
+ 	// *CapabilityError.
+ 	CIStatus(ctx context.Context, ref CIRef) (CIResult, error)
++	// ChangeVersion answers the version of the change whose head is the
++	// commit sha: on Parley the version the hub gave it, nil when no
++	// version of a change has that head; nil on GitHub and Git, whose
++	// changes have no versions.
++	ChangeVersion(ctx context.Context, change int, sha string) (*int, error)
++	// MarkReady marks the draft change c ready for review: on Parley its
++	// state becomes open, on GitHub the pull request of c.NodeID is
++	// marked ready through GraphQL, which REST cannot do. Git has no
++	// changes and does nothing.
++	MarkReady(ctx context.Context, c Change) error
+ }
+ 
+ // ErrRefNotFound is wrapped by ResolveRef's error for a ref the hub does
+diff --git a/internal/hub/hub_test.go b/internal/hub/hub_test.go
+index 756765c..e8a813e 100644
+--- a/internal/hub/hub_test.go
++++ b/internal/hub/hub_test.go
+@@ -983,3 +983,120 @@ func TestHub_CreateFork(t *testing.T) {
+ 		t.Errorf("CreateFork on github sent %d requests, want none", n)
+ 	}
+ }
++
++func TestParley_ChangeVersionAndMarkReady(t *testing.T) {
++	p := fakeparley.New(t)
++	repo := p.AddWorkspace(t, "web")
++	first := repo.Commit(t, "feature", map[string]string{"a.txt": "a\n"}, "first")
++	h := parleyHub(t, p, "web")
++	c, err := h.OpenDraftChange(ctx(), hub.DraftChange{Branch: "feature", Base: "main", Title: "Feature"})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	// Each head of the change's source branch is a version of its own.
++	wantVersion := func(sha string, want int) {
++		t.Helper()
++		v, err := h.ChangeVersion(ctx(), c.Number, sha)
++		if err != nil || v == nil || *v != want {
++			t.Fatalf("ChangeVersion(%d, %s) = %v, %v; want %d", c.Number, sha, v, err, want)
++		}
++	}
++	wantVersion(first, 1)
++	second := repo.Commit(t, "feature", map[string]string{"a.txt": "b\n"}, "second")
++	wantVersion(second, 2)
++	wantVersion(first, 1)
++	r := p.RequestsTo(fakeparley.RouteChangeByCommit)
++	if len(r) == 0 || r[0].Path != "/api/v1/workspaces/web/changes/by-commit/"+first {
++		t.Fatalf("by-commit requests %+v", r)
++	}
++	// A commit no version has: no version, and no error.
++	if v, err := h.ChangeVersion(ctx(), c.Number, strings.Repeat("0", 40)); err != nil || v != nil {
++		t.Fatalf("ChangeVersion of an unknown commit = %v, %v; want nil, nil", v, err)
++	}
++
++	if err := h.MarkReady(ctx(), c); err != nil {
++		t.Fatal(err)
++	}
++	if got := p.Changes("web")[0].State; got != "open" {
++		t.Fatalf("the change is %s after MarkReady, want open", got)
++	}
++	patches := p.RequestsTo(fakeparley.RouteUpdateChange)
++	if len(patches) != 1 || patches[0].Path != fmt.Sprintf("/api/v1/workspaces/web/changes/%d", c.Number) ||
++		strings.TrimSpace(string(patches[0].Body)) != `{"state":"open"}` {
++		t.Fatalf("PATCH requests %+v", patches)
++	}
++	var se *hub.StatusError
++	if err := h.MarkReady(ctx(), hub.Change{Number: 99}); !errors.As(err, &se) || se.Status != 404 {
++		t.Fatalf("MarkReady of an unknown change: %v, want a 404", err)
++	}
++}
++
++func TestGitHub_MarkReady(t *testing.T) {
++	g := fakegithub.New(t)
++	repo := g.AddRepo(t, "acme/api")
++	repo.Commit(t, "feature", map[string]string{"a.txt": "a\n"}, "first")
++	h := githubHub(t, g, "acme/api")
++	c, err := h.OpenDraftChange(ctx(), hub.DraftChange{Branch: "feature", Base: "main", Title: "Feature"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !g.Pulls("acme/api")[0].Draft {
++		t.Fatal("the pull request was not opened as a draft")
++	}
++
++	// A mutation GitHub answers with errors is a failure carrying the
++	// first error's message, and the pull request stays a draft.
++	g.SetGraphQLError("the pull request is locked")
++	err = h.MarkReady(ctx(), c)
++	if err == nil || !strings.Contains(err.Error(), "the pull request is locked") || !g.Pulls("acme/api")[0].Draft {
++		t.Fatalf("MarkReady answered with errors: %v, draft %v", err, g.Pulls("acme/api")[0].Draft)
++	}
++	g.SetGraphQLError("")
++
++	if err := h.MarkReady(ctx(), c); err != nil {
++		t.Fatal(err)
++	}
++	if g.Pulls("acme/api")[0].Draft {
++		t.Fatal("the pull request is still a draft after MarkReady")
++	}
++	r := g.RequestsTo(fakegithub.RouteGraphQL)
++	var body struct {
++		Query     string            `json:"query"`
++		Variables map[string]string `json:"variables"`
++	}
++	if len(r) != 2 || json.Unmarshal(r[1].Body, &body) != nil || body.Variables["id"] != c.NodeID ||
++		!strings.Contains(body.Query, "markPullRequestReadyForReview(input:{pullRequestId:$id})") ||
++		r[1].Header.Get("Authorization") != "Bearer "+g.Token() {
++		t.Fatalf("GraphQL requests %+v", r)
++	}
++
++	// On GitHub Enterprise, whose REST API is under /api/v3, GraphQL is at
++	// /api/graphql.
++	enterprise := open(t, hub.Spec{Kind: hub.KindGitHub, Repo: "acme/api", HubURL: g.URL() + "/api/v3", Credential: []byte(g.Token())})
++	if err := enterprise.MarkReady(ctx(), c); err != nil {
++		t.Fatal(err)
++	}
++	if n := len(g.RequestsTo(fakegithub.RouteEnterpriseGraphQL)); n != 1 {
++		t.Fatalf("%d requests to /api/graphql, want 1", n)
++	}
++
++	// GitHub's changes have no versions: nothing is asked.
++	before := len(g.Requests())
++	if v, err := h.ChangeVersion(ctx(), c.Number, repo.Head("feature")); v != nil || err != nil {
++		t.Fatalf("ChangeVersion on GitHub = %v, %v; want nil, nil", v, err)
++	}
++	if len(g.Requests()) != before {
++		t.Fatalf("ChangeVersion on GitHub sent %+v", g.Requests()[before:])
++	}
++}
++
++func TestGit_NoChangeVersionOrReady(t *testing.T) {
++	h := open(t, hub.Spec{Kind: hub.KindGit, Repo: closedPortURL(t) + "/repo.git"})
++	if v, err := h.ChangeVersion(ctx(), 1, strings.Repeat("a", 40)); v != nil || err != nil {
++		t.Fatalf("ChangeVersion on Git = %v, %v; want nil, nil", v, err)
++	}
++	if err := h.MarkReady(ctx(), hub.Change{Number: 1}); err != nil {
++		t.Fatalf("MarkReady on Git: %v", err)
++	}
++}
+diff --git a/internal/hub/parley.go b/internal/hub/parley.go
+index ab00399..3cb463f 100644
+--- a/internal/hub/parley.go
++++ b/internal/hub/parley.go
+@@ -646,3 +646,11 @@ func (p *parley) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
+ 	}
+ 	return res, nil
+ }
++
++// ChangeVersion is not implemented yet.
++func (p *parley) ChangeVersion(context.Context, int, string) (*int, error) {
++	return nil, errors.New("not implemented")
++}
++
++// MarkReady is not implemented yet.
++func (p *parley) MarkReady(context.Context, Change) error { return errors.New("not implemented") }
+diff --git a/internal/items/versions_test.go b/internal/items/versions_test.go
+new file mode 100644
+index 0000000..51fb28e
+--- /dev/null
++++ b/internal/items/versions_test.go
+@@ -0,0 +1,410 @@
++package items_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/items"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++)
++
++// versionView is an element of GET /api/v1/items/{n}/versions.
++type versionView struct {
++	Version    int    `json:"version"`
++	SHA        string `json:"sha"`
++	HubVersion *int   `json:"hub_version"`
++	Gate       string `json:"gate"`
++	Review     string `json:"review"`
++	CreatedAt  string `json:"created_at"`
++}
++
++// versions are item n's versions as A reads them.
++func (f *fixture) versions(t *testing.T, n int64) []versionView {
++	t.Helper()
++	r := f.Do(t, http.MethodGet, "/api/v1/items/"+strconv.FormatInt(n, 10)+"/versions", f.a.Key, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("versions of item %d: %d %s", n, r.Status, r.Body)
++	}
++	var out []versionView
++	r.JSON(t, &out)
++	return out
++}
++
++// afImpl writes the fake implementer's queue in item n's HOME.
++func (f *fixture) afImpl(t *testing.T, n int64, entries ...agenttest.AfImpl) {
++	t.Helper()
++	f.script(t, n, agenttest.AfImplFile, entries)
++}
++
++// greeting is a file of the implementer's work.
++func greeting(text string) map[string]*string {
++	return map[string]*string{"greeting.txt": agenttest.Text(text + "\n")}
++}
++
++// hasNotice reports whether item n's thread holds the notice want.
++func (f *fixture) hasNotice(t *testing.T, n int64, want string) bool {
++	t.Helper()
++	return slices.Contains(f.threadTexts(t, n), want)
++}
++
++// noticesContaining are item n's notices that contain s.
++func (f *fixture) noticesContaining(t *testing.T, n int64, s string) []string {
++	t.Helper()
++	var out []string
++	for _, text := range f.threadTexts(t, n) {
++		if strings.Contains(text, s) {
++			out = append(out, text)
++		}
++	}
++	return out
++}
++
++// openDecisions are the bodies of item n's open decisions of the kind to
++// the member, failing the test unless their options are retry, abandon
++// and take_over.
++func (f *fixture) openDecisions(t *testing.T, n int64, kind, to string) []string {
++	t.Helper()
++	rows, err := f.DB().SqlDB.Query(`SELECT body, options FROM outpost_asks WHERE type = 'decision' AND kind = ?
++		AND item_ref = ? AND state = 'open' AND to_id = ?`, kind, strconv.FormatInt(n, 10), to)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []string
++	for rows.Next() {
++		var body, options string
++		if err := rows.Scan(&body, &options); err != nil {
++			t.Fatal(err)
++		}
++		var opts []string
++		if err := json.Unmarshal([]byte(options), &opts); err != nil || !slices.Equal(opts, []string{"retry", "abandon", "take_over"}) {
++			t.Fatalf("a %s decision's options are %s, want retry, abandon, take_over", kind, options)
++		}
++		out = append(out, body)
++	}
++	return out
++}
++
++// answerDecision answers item n's open decision of the kind as A.
++func (f *fixture) answerDecision(t *testing.T, n int64, kind, option string) {
++	t.Helper()
++	var id string
++	if err := f.DB().SqlDB.QueryRow(`SELECT id FROM outpost_asks WHERE type = 'decision' AND kind = ?
++		AND item_ref = ? AND state = 'open'`, kind, strconv.FormatInt(n, 10)).Scan(&id); err != nil {
++		t.Fatalf("no open %s decision of item %d: %v", kind, n, err)
++	}
++	if r := f.Do(t, http.MethodPost, "/api/v1/decisions/"+id+"/answer", f.a.Key, map[string]any{"option": option}); r.Status != http.StatusOK {
++		t.Fatalf("answering %s: %d %s", option, r.Status, r.Body)
++	}
++}
++
++// reworkItem stores the next item of A on w implementing, its first
++// version counted at the head of its branch with the gate failed and the
++// review passed, the findings given, and its rework due, and answers its
++// number. Its branch holds the active package 02_greeting, task 1 pending.
++func (f *fixture) reworkItem(t *testing.T, findings []items.Finding) int64 {
++	t.Helper()
++	var n int64
++	if err := f.DB().SqlDB.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM outpost_items`).Scan(&n); err != nil {
++		t.Fatal(err)
++	}
++	head := f.repoW.Commit(t, items.Branch(n), specPackage(".specs", "02", "greeting", "active", []string{"01"}, ""), "specify 02_greeting")
++	pkg, _ := json.Marshal(items.Package{SpecID: "02", SpecName: "greeting", SpecDir: ".specs/02_greeting",
++		Title: "Package 02", Status: "active", Head: head})
++	raw, _ := json.Marshal(findings)
++	now := "2026-12-01T00:00:00.000Z"
++	f.exec(t, `INSERT INTO outpost_item_versions (item_number, version, sha, gate, review, created_at)
++		VALUES (?, 1, ?, 'failed', 'passed', ?)`, n, head, now)
++	f.exec(t, `INSERT INTO outpost_items (number, workspace_id, kind, title, text, state, owner_id, package, package_number,
++		branch, base_sha, findings, step_due, created_at, updated_at)
++		VALUES (?, ?, 'feature', ?, 'Build package 02', 'implementing', ?, ?, '02', ?, ?, ?, 'rework', ?, ?)`,
++		n, f.wID, "Item "+strconv.FormatInt(n, 10), f.a.ID, string(pkg), items.Branch(n), head, string(raw), now, now)
++	return n
++}
++
++// reworkPrompt is the rework's prompt of the package 02_greeting with
++// findings file k.
++func reworkPrompt(k int) string {
++	return fmt.Sprintf("/af-impl .specs/02_greeting --unattended --rework /outpost/home/.outpost/findings-%d.json --result /outpost/home/.outpost/af-impl-result.json", k)
++}
++
++func TestVersions_Counted(t *testing.T) {
++	t.Parallel()
++
++	t.Run("git", func(t *testing.T) {
++		t.Parallel()
++		f := newImplementFixture(t)
++		f.afImpl(t, 1, agenttest.AfImpl{Files: greeting("hello"), Done: true})
++		// A session's claim never counts: a complete outcome with the
++		// tasks not done, a task left in progress, or a push of the
++		// commit before the done marks gives no version.
++		claimed := f.readyItem(t, "", "01")
++		f.afImpl(t, claimed, agenttest.AfImpl{Files: greeting("claimed"), Done: false})
++		inProgress := f.readyItem(t, "", "01")
++		f.afImpl(t, inProgress, agenttest.AfImpl{Files: greeting("half"), Done: "in_progress"})
++		stale := f.readyItem(t, "", "01")
++		f.afImpl(t, stale, agenttest.AfImpl{Outcome: "push_stale", Files: greeting("stale"), Done: true})
++
++		eventually(t, 30*time.Second, "item 1 is counted", func() bool { return len(f.versions(t, 1)) == 1 })
++		v := f.versions(t, 1)[0]
++		if v.Version != 1 || v.SHA != f.repoW.Head("item-1") || v.HubVersion != nil || v.Gate != "pending" ||
++			v.Review != "pending" || v.CreatedAt == "" {
++			t.Fatalf("item 1's version %+v, want 1 at %s, no hub version, gate and review pending", v, f.repoW.Head("item-1"))
++		}
++		eventually(t, 20*time.Second, "item 1 is reviewing", func() bool { return f.item(t, 1).State == items.StateReviewing })
++		found := false
++		for _, e := range f.itemEvents(t, f.a.ID, items.EventTypeState, 1) {
++			found = found || (e["from"] == "implementing" && e["to"] == "reviewing" && e["event"] == "counted")
++		}
++		if !found {
++			t.Fatalf("no item.state event of the count: %v", f.itemEvents(t, f.a.ID, items.EventTypeState, 1))
++		}
++		// Git has no draft changes: the item has none, and no notice says so.
++		if c := f.item(t, 1).Change; c != nil {
++			t.Fatalf("item 1 on Git has the change %+v", c)
++		}
++		if got := f.noticesContaining(t, 1, "change"); len(got) != 0 {
++			t.Fatalf("item 1 on Git has the notices %q", got)
++		}
++
++		for _, n := range []int64{claimed, inProgress, stale} {
++			eventually(t, 30*time.Second, fmt.Sprintf("item %d's session ends", n), func() bool {
++				return len(f.openDecisions(t, n, "session_failed", f.a.ID)) == 1
++			})
++			if got := f.versions(t, n); len(got) != 0 {
++				t.Fatalf("item %d has the versions %+v, want none", n, got)
++			}
++			if got := f.openDecisions(t, n, "session_failed", f.a.ID); got[0] != "task 1 is not done" {
++				t.Fatalf("item %d failed with %q, want task 1 is not done", n, got[0])
++			}
++		}
++	})
++
++	t.Run("parley", func(t *testing.T) {
++		t.Parallel()
++		f := newImplementFixture(t)
++		p := f.parleyWorkspace(t)
++		web := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "web", "kind": "change", "package": "01"}))
++		n := web.Number
++		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true})
++		fork := "web--i" + strconv.FormatInt(n, 10)
++		branch := items.Branch(n)
++
++		eventually(t, 30*time.Second, "the item is counted", func() bool { return len(f.versions(t, n)) == 1 })
++		v := f.versions(t, n)[0]
++		head := p.Repo(fork).Head(branch)
++		changes := p.Changes("web")
++		if len(changes) != 1 || changes[0].SourceWorkspace != fork || changes[0].SourceBranch != branch {
++			t.Fatalf("the hub's changes %+v, want the draft change opened from %s's %s", changes, fork, branch)
++		}
++		if v.SHA != head || v.HubVersion == nil || *v.HubVersion != changes[0].Version {
++			t.Fatalf("the version %+v, want %s with the change's version %d", v, head, changes[0].Version)
++		}
++		if changes[0].State != "open" || len(p.RequestsTo(fakeparley.RouteUpdateChange)) != 1 {
++			t.Fatalf("the change is %s after %d PATCHes, want open after one", changes[0].State, len(p.RequestsTo(fakeparley.RouteUpdateChange)))
++		}
++		c := f.item(t, n).Change
++		if c == nil || c.Number != changes[0].Number || c.Draft {
++			t.Fatalf("the item's change %+v, want change %d, not a draft", c, changes[0].Number)
++		}
++
++		// A second version gets the change's next version, and the change
++		// is not marked ready again.
++		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true}, agenttest.AfImpl{Files: greeting("hello again")})
++		// The rework is made due by hand, once no gate of the version runs.
++		eventually(t, 20*time.Second, "the rework is due", func() bool {
++			res, err := f.DB().SqlDB.Exec(`UPDATE outpost_items SET state = 'implementing', step_due = 'rework', failed_step = '',
++				findings = ? WHERE number = ? AND state = 'reviewing' AND (step_due = 'gate' OR failed_step = 'gate')`,
++				`[{"id":"R1-1","source":"review","text":"say it again"}]`, n)
++			if err != nil {
++				t.Fatal(err)
++			}
++			changed, _ := res.RowsAffected()
++			return changed == 1
++		})
++		eventually(t, 30*time.Second, "the second version is counted", func() bool { return len(f.versions(t, n)) == 2 })
++		v2 := f.versions(t, n)[1]
++		if v2.Version != 2 || v2.SHA != p.Repo(fork).Head(branch) || v2.HubVersion == nil || *v2.HubVersion != 2 {
++			t.Fatalf("the second version %+v, want version 2 at %s with hub version 2", v2, p.Repo(fork).Head(branch))
++		}
++		if got := len(p.RequestsTo(fakeparley.RouteUpdateChange)); got != 1 {
++			t.Fatalf("%d PATCHes of the change, want 1", got)
++		}
++	})
++
++	t.Run("parley without a hub version", func(t *testing.T) {
++		t.Parallel()
++		f := newImplementFixture(t)
++		p := f.parleyWorkspace(t)
++		p.SetError(fakeparley.RouteChangeByCommit, http.StatusNotFound, "change not found")
++		web := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "web", "kind": "change", "package": "01"}))
++		n := web.Number
++		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true})
++
++		eventually(t, 30*time.Second, "the item is counted", func() bool { return len(f.versions(t, n)) == 1 })
++		v := f.versions(t, n)[0]
++		if v.HubVersion != nil {
++			t.Fatalf("the version %+v has a hub version, want none", v)
++		}
++		// The hub is asked again on each of the next ticks, three times,
++		// and then the version goes without one.
++		change := f.item(t, n).Change
++		if change == nil {
++			t.Fatal("the item has no change")
++		}
++		want := fmt.Sprintf("change %d has no version for %s", change.Number, v.SHA[:7])
++		eventually(t, 20*time.Second, "the notice "+want, func() bool { return f.hasNotice(t, n, want) })
++		if got := len(p.RequestsTo(fakeparley.RouteChangeByCommit)); got != 4 {
++			t.Fatalf("the hub was asked %d times for the version, want 4", got)
++		}
++		time.Sleep(300 * time.Millisecond)
++		if got := len(p.RequestsTo(fakeparley.RouteChangeByCommit)); got != 4 {
++			t.Fatalf("the hub was asked %d times for the version after the notice, want 4", got)
++		}
++		if c := len(f.noticesContaining(t, n, "has no version for")); c != 1 {
++			t.Fatalf("%d notices of the missing version, want 1", c)
++		}
++	})
++
++	t.Run("github", func(t *testing.T) {
++		t.Parallel()
++		f := newImplementFixture(t)
++		g := f.githubWorkspace(t)
++		gh := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "gh", "kind": "change", "package": "01"}))
++		f.afImpl(t, gh.Number, agenttest.AfImpl{Files: greeting("hello"), Done: true})
++		eventually(t, 30*time.Second, "the item is counted", func() bool { return len(f.versions(t, gh.Number)) == 1 })
++		pulls := g.Pulls("acme/gh")
++		if len(pulls) != 1 || pulls[0].Head != items.Branch(gh.Number) || pulls[0].Draft {
++			t.Fatalf("the pull requests %+v, want one from %s marked ready", pulls, items.Branch(gh.Number))
++		}
++		if len(g.RequestsTo(fakegithub.RouteGraphQL)) != 1 {
++			t.Fatalf("%d GraphQL requests, want 1", len(g.RequestsTo(fakegithub.RouteGraphQL)))
++		}
++		if v := f.versions(t, gh.Number)[0]; v.HubVersion != nil {
++			t.Fatalf("the version on GitHub %+v has a hub version", v)
++		}
++		if c := f.item(t, gh.Number).Change; c == nil || c.Draft || c.NodeID != pulls[0].NodeID {
++			t.Fatalf("the item's change %+v, want the pull request, not a draft", c)
++		}
++
++		// GitHub refusing the mutation leaves the change a draft, with a
++		// notice.
++		g.SetGraphQLError("the pull request is locked")
++		other := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "gh", "kind": "change", "package": "01"}))
++		f.afImpl(t, other.Number, agenttest.AfImpl{Files: greeting("locked"), Done: true})
++		eventually(t, 30*time.Second, "the other item is counted", func() bool { return len(f.versions(t, other.Number)) == 1 })
++		if c := f.item(t, other.Number).Change; c == nil || !c.Draft {
++			t.Fatalf("the other item's change %+v, want a draft", c)
++		}
++		if !f.hasNotice(t, other.Number, "could not mark the change ready: the pull request is locked") {
++			t.Fatalf("no notice of the refused mutation in %q", f.threadTexts(t, other.Number))
++		}
++	})
++}
++
++func TestVersions_None(t *testing.T) {
++	t.Parallel()
++	f := newImplementFixture(t)
++	findings := []items.Finding{{ID: "G1-1", Source: "gate", Text: "the gate failed"}}
++	twoTasks := map[string]*string{
++		".specs/02_greeting/tasks.json": agenttest.Text(`{"spec_id":"02","spec_name":"greeting","schema_version":3,"dependencies":[{"spec":"01","reason":"base"}],"tasks":[{"id":1,"title":"Task 1"},{"id":2,"title":"Task 2"}]}` + "\n"),
++		".specs/02_greeting/progress.json": agenttest.Text(`{"spec_id":"02","spec_name":"greeting","schema_version":3,"tasks":[{"id":1,"state":"done"}]}` + "\n"),
++		"greeting.txt": agenttest.Text("half\n"),
++	}
++	cases := []struct {
++		name   string
++		rework bool
++		entry  agenttest.AfImpl
++		kind   string
++		reason string
++	}{
++		{"no push and no result", false, agenttest.AfImpl{Outcome: "no_result", Files: greeting("lost")}, "session_failed", "the implementer left no result"},
++		{"no push with a result", false, agenttest.AfImpl{Outcome: "push_failed", Files: greeting("local"), Done: true}, "session_failed", "no new version on item-%d"},
++		{"parked with task 2 open", false, agenttest.AfImpl{Outcome: "parked", Files: twoTasks}, "session_failed", "task 2 is not done"},
++		{"the turn limit", false, agenttest.AfImpl{Outcome: "max_turns"}, "session_limit", "the implementer left no result"},
++		{"a rework that failed", true, agenttest.AfImpl{Outcome: "rework_failed", Files: greeting("tried")}, "session_failed", "no new version on item-%d"},
++		{"a rework with a task open", true, agenttest.AfImpl{Files: greeting("reworked"), Done: false}, "session_failed", "task 1 is not done"},
++	}
++	numbers := make([]int64, len(cases))
++	for i, tc := range cases {
++		if tc.rework {
++			numbers[i] = f.reworkItem(t, findings)
++		} else {
++			numbers[i] = f.readyItem(t, "", "01")
++		}
++		f.afImpl(t, numbers[i], tc.entry)
++	}
++	for i, tc := range cases {
++		n := numbers[i]
++		reason := tc.reason
++		if strings.Contains(reason, "%d") {
++			reason = fmt.Sprintf(reason, n)
++		}
++		eventually(t, 30*time.Second, fmt.Sprintf("%s: a %s decision", tc.name, tc.kind), func() bool {
++			return len(f.openDecisions(t, n, tc.kind, f.a.ID)) > 0
++		})
++		if got := f.openDecisions(t, n, tc.kind, f.a.ID); len(got) != 1 || got[0] != reason {
++			t.Errorf("%s: %s decisions %q, want one %q", tc.name, tc.kind, got, reason)
++		}
++		other := "session_limit"
++		if tc.kind == other {
++			other = "session_failed"
++		}
++		if got := f.openDecisions(t, n, other, f.a.ID); len(got) != 0 {
++			t.Errorf("%s: also %s decisions %q", tc.name, other, got)
++		}
++		want := 0
++		if tc.rework {
++			want = 1
++		}
++		if got := f.versions(t, n); len(got) != want || f.sessions(t, n, items.StepGate) != 0 {
++			t.Errorf("%s: versions %+v and %d gate sessions, want %d and none", tc.name, got, f.sessions(t, n, items.StepGate), want)
++		}
++	}
++
++	// Retried, an implementer starts a new implementer session, and a
++	// rework runs again with the same findings file.
++	retried, limited, rework := numbers[0], numbers[3], numbers[4]
++	f.afImpl(t, retried, cases[0].entry, agenttest.AfImpl{Files: greeting("found"), Done: true})
++	f.answerDecision(t, retried, "session_failed", "retry")
++	eventually(t, 30*time.Second, "the retried implementer counts a version", func() bool { return len(f.versions(t, retried)) == 1 })
++	if got := f.sessions(t, retried, items.StepImplementer); got != 2 {
++		t.Fatalf("the retried item ran %d implementer sessions, want 2", got)
++	}
++
++	f.afImpl(t, limited, cases[3].entry, agenttest.AfImpl{Files: greeting("again"), Done: true})
++	f.answerDecision(t, limited, "session_limit", "retry")
++	eventually(t, 30*time.Second, "the implementer retried after its limit counts a version", func() bool {
++		return len(f.versions(t, limited)) == 1
++	})
++
++	before, err := os.ReadFile(filepath.Join(f.home(rework), ".outpost", "findings-1.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	f.afImpl(t, rework, cases[4].entry, agenttest.AfImpl{Files: greeting("fixed")})
++	f.answerDecision(t, rework, "session_failed", "retry")
++	eventually(t, 30*time.Second, "the retried rework counts a version", func() bool { return len(f.versions(t, rework)) == 2 })
++	prompts := f.prompts(rework)
++	if len(prompts) != 2 || prompts[0] != reworkPrompt(1) || prompts[1] != reworkPrompt(1) {
++		t.Fatalf("the rework's prompts %q, want findings file 1 twice", prompts)
++	}
++	after, err := os.ReadFile(filepath.Join(f.home(rework), ".outpost", "findings-1.json"))
++	if err != nil || string(after) != string(before) {
++		t.Fatalf("findings file 1 changed on the retry: %s, then %s (%v)", before, after, err)
++	}
++	var file []items.Finding
++	if err := json.Unmarshal(after, &file); err != nil || len(file) != 1 || file[0] != findings[0] {
++		t.Fatalf("findings file 1 is %s, want %+v", after, findings)
++	}
++}
+diff --git a/internal/testutil/fakegithub/fakegithub.go b/internal/testutil/fakegithub/fakegithub.go
+index c2dfc26..d85925b 100644
+--- a/internal/testutil/fakegithub/fakegithub.go
++++ b/internal/testutil/fakegithub/fakegithub.go
+@@ -35,6 +35,11 @@ const (
+ 	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
+ 	RouteCreatePull     = "POST /repos/{owner}/{repo}/pulls"
+ 	RouteIssue          = "GET /repos/{owner}/{repo}/issues/{number}"
++	// RouteGraphQL is GraphQL at the API's root, as on github.com;
++	// RouteEnterpriseGraphQL at /api/graphql, as on GitHub Enterprise,
++	// whose REST API is under /api/v3.
++	RouteGraphQL           = "POST /graphql"
++	RouteEnterpriseGraphQL = "POST /api/graphql"
+ 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
+ 	RouteGit = "git"
+ )
+@@ -132,6 +137,9 @@ type Hub struct {
+ 	delays   map[string]time.Duration
+ 	requests []Request
+ 	pageSize int
++	// graphQLError is the message every GraphQL request answers in an
++	// errors array, with status 200, as GitHub does; "" for none.
++	graphQLError string
+ }
+ 
+ type scripted struct {
+@@ -336,6 +344,8 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
+ 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
+ 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
++	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
++	mux.HandleFunc(RouteEnterpriseGraphQL, h.route(RouteEnterpriseGraphQL, h.graphQL))
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
+ 			h.route(RouteGit, h.git)(w, r)
+@@ -677,6 +687,58 @@ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
+ 	repo.git.Handler("/"+full+".git", nil).ServeHTTP(w, r)
+ }
+ 
++// SetGraphQLError makes every later GraphQL request answer 200 with an
++// errors array holding message; "" clears it.
++func (h *Hub) SetGraphQLError(message string) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	h.graphQLError = message
++}
++
++// markReadyMutation is the one GraphQL document the API takes: the
++// mutation that marks a draft pull request, by node id, ready for review.
++const markReadyMutation = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}"
++
++// graphQL takes markReadyMutation with the variable id, a pull request's
++// node id, and marks that pull request ready. GitHub answers a request it
++// cannot do with status 200 and an errors array, as it does here for
++// another document, an unknown node id or a scripted error.
++func (h *Hub) graphQL(w http.ResponseWriter, r *http.Request) {
++	var body struct {
++		Query     string         `json:"query"`
++		Variables map[string]any `json:"variables"`
++	}
++	errorsOf := func(message string) map[string]any {
++		return map[string]any{"data": nil, "errors": []any{map[string]any{"message": message}}}
++	}
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++		fail(w, http.StatusBadRequest, "Problems parsing JSON")
++		return
++	}
++	if body.Query != markReadyMutation {
++		answer(w, http.StatusOK, errorsOf("the fake takes only markPullRequestReadyForReview"))
++		return
++	}
++	id, _ := body.Variables["id"].(string)
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if h.graphQLError != "" {
++		answer(w, http.StatusOK, errorsOf(h.graphQLError))
++		return
++	}
++	for _, repo := range h.repos {
++		for i := range repo.pulls {
++			if repo.pulls[i].NodeID == id {
++				repo.pulls[i].Draft = false
++				answer(w, http.StatusOK, map[string]any{"data": map[string]any{
++					"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
++				return
++			}
++		}
++	}
++	answer(w, http.StatusOK, errorsOf("Could not resolve to a node with the global id of '"+id+"'"))
++}
++
+ // Pulls are the pull requests opened on the repository, in order.
+ func (h *Hub) Pulls(fullName string) []Pull {
+ 	h.mu.Lock()
+diff --git a/internal/testutil/fakeparley/fakeparley.go b/internal/testutil/fakeparley/fakeparley.go
+index 45f67ca..c3ce971 100644
+--- a/internal/testutil/fakeparley/fakeparley.go
++++ b/internal/testutil/fakeparley/fakeparley.go
+@@ -42,6 +42,10 @@ const (
+ 	RouteCreateChange = "POST /api/v1/workspaces/{slug}/changes"
+ 	RouteIssue        = "GET /api/v1/workspaces/{slug}/issues/{number}"
+ 	RouteChecks       = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
++	// RouteChangeByCommit finds the change and version of a commit.
++	RouteChangeByCommit = "GET /api/v1/workspaces/{slug}/changes/by-commit/{sha}"
++	// RouteUpdateChange changes a change's state, draft to open.
++	RouteUpdateChange = "PATCH /api/v1/workspaces/{slug}/changes/{number}"
+ 	// RouteGit is every request of git over HTTP, under /git/.
+ 	RouteGit = "git"
+ )
+@@ -147,6 +151,10 @@ type Change struct {
+ 	HeadSHA         string
+ 	Title           string
+ 	Intent          string
++
++	// shas are the heads of the change's versions, the first version's
++	// first.
++	shas []string
+ }
+ 
+ // CheckResult is a check's result on a version of a change.
+@@ -408,7 +416,22 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RouteChanges, h.route(RouteChanges, h.listChanges))
+ 	mux.HandleFunc(RouteCreateChange, h.route(RouteCreateChange, h.createChange))
+ 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
+-	mux.HandleFunc(RouteChecks, h.route(RouteChecks, h.listChecks))
++	// The checks of a change and the change of a commit share one
++	// pattern, which Go's mux could not tell apart.
++	mux.HandleFunc("GET /api/v1/workspaces/{slug}/changes/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.PathValue("a") == "by-commit":
++			r.SetPathValue("sha", r.PathValue("b"))
++			h.route(RouteChangeByCommit, h.changeByCommit)(w, r)
++		case r.PathValue("b") == "checks":
++			r.SetPathValue("number", r.PathValue("a"))
++			h.route(RouteChecks, h.listChecks)(w, r)
++		default:
++			h.record(r, "", nil, http.StatusNotFound)
++			fail(w, http.StatusNotFound, "not_found", "no such route")
++		}
++	})
++	mux.HandleFunc(RouteUpdateChange, h.route(RouteUpdateChange, h.updateChange))
+ 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		h.record(r, "", nil, http.StatusNotFound)
+@@ -934,6 +957,7 @@ func (h *Hub) listChanges(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	source := q.Get("source_workspace")
+ 	h.mu.Lock()
++	h.versions(ws)
+ 	changes := append([]Change(nil), ws.changes...)
+ 	h.mu.Unlock()
+ 	items := []map[string]any{}
+@@ -1021,6 +1045,7 @@ func (h *Hub) Changes(slug string) []Change {
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
+ 	if ws := h.workspaces[slug]; ws != nil {
++		h.versions(ws)
+ 		return append([]Change(nil), ws.changes...)
+ 	}
+ 	return nil
+@@ -1066,6 +1091,7 @@ func (h *Hub) createChange(w http.ResponseWriter, r *http.Request) {
+ 	h.mu.Lock()
+ 	c := Change{Number: len(ws.changes) + 1, State: state, SourceWorkspace: source, SourceBranch: body.Source.Branch,
+ 		Version: 1, HeadSHA: src.repo.Head(body.Source.Branch), Title: body.Title, Intent: body.Intent}
++	c.shas = []string{c.HeadSHA}
+ 	for _, old := range ws.changes {
+ 		c.Number = max(c.Number, old.Number+1)
+ 	}
+@@ -1079,6 +1105,93 @@ func (h *Hub) createChange(w http.ResponseWriter, r *http.Request) {
+ 	})
+ }
+ 
++// versions moves each draft or open change of the workspace to a new
++// version when the head of its source branch moved, keeping the head of
++// every version. The hub's lock is held.
++func (h *Hub) versions(ws *workspace) {
++	for i := range ws.changes {
++		c := &ws.changes[i]
++		if len(c.shas) == 0 && c.HeadSHA != "" {
++			c.shas = []string{c.HeadSHA}
++		}
++		if c.State == "landed" {
++			continue
++		}
++		src := h.workspaces[c.SourceWorkspace]
++		if src == nil || src.repo == nil {
++			continue
++		}
++		if head := src.repo.Head(c.SourceBranch); head != "" && head != c.HeadSHA {
++			c.HeadSHA = head
++			c.shas = append(c.shas, head)
++			c.Version = len(c.shas)
++		}
++	}
++}
++
++// changeByCommit answers the change and version whose head is the commit
++// sha, {change, version, landed}; 404 change_not_found when no version of
++// a change of the workspace has it.
++func (h *Hub) changeByCommit(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	sha := r.PathValue("sha")
++	h.mu.Lock()
++	h.versions(ws)
++	var found map[string]any
++	for _, c := range ws.changes {
++		for i, head := range c.shas {
++			if head == sha {
++				found = map[string]any{"change": c.Number, "version": i + 1, "landed": c.State == "landed"}
++			}
++		}
++	}
++	h.mu.Unlock()
++	if found == nil {
++		fail(w, http.StatusNotFound, "change_not_found", "no change has the commit "+sha)
++		return
++	}
++	answer(w, http.StatusOK, found)
++}
++
++// updateChange changes the state of a change: {"state": "open"} makes a
++// draft open. 404 change_not_found for a change the workspace lacks.
++func (h *Hub) updateChange(w http.ResponseWriter, r *http.Request) {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return
++	}
++	var body struct {
++		State string `json:"state"`
++	}
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State != "open" {
++		fail(w, http.StatusBadRequest, "invalid_request", "state must be open")
++		return
++	}
++	number, _ := strconv.Atoi(r.PathValue("number"))
++	h.mu.Lock()
++	h.versions(ws)
++	var c *Change
++	for i := range ws.changes {
++		if ws.changes[i].Number == number {
++			c = &ws.changes[i]
++		}
++	}
++	if c == nil {
++		h.mu.Unlock()
++		fail(w, http.StatusNotFound, "change_not_found", "change not found")
++		return
++	}
++	if c.State == "draft" {
++		c.State = "open"
++	}
++	out := map[string]any{"workspace_slug": ws.slug, "number": c.Number, "state": c.State, "version": c.Version, "head_sha": c.HeadSHA}
++	h.mu.Unlock()
++	answer(w, http.StatusOK, out)
++}
++
+ // getIssue answers the issue of the number, 404 for none.
+ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
+ 	ws, ok := h.found(w, r)

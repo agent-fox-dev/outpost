@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -35,6 +36,13 @@ const (
 	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	RouteCreatePull     = "POST /repos/{owner}/{repo}/pulls"
 	RouteIssue          = "GET /repos/{owner}/{repo}/issues/{number}"
+	// RouteGraphQL is GraphQL at the API's root, as on github.com;
+	// RouteEnterpriseGraphQL at /api/graphql, as on GitHub Enterprise,
+	// whose REST API is under /api/v3.
+	RouteGraphQL           = "POST /graphql"
+	RouteEnterpriseGraphQL = "POST /api/graphql"
+	// RouteCreateStatus creates a commit status.
+	RouteCreateStatus = "POST /repos/{owner}/{repo}/statuses/{sha}"
 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
 	RouteGit = "git"
 )
@@ -94,7 +102,20 @@ type repository struct {
 	issues     []Issue
 	checkRuns  map[string][]CheckRun // commit → its check runs
 	pulls      []Pull
+	statuses   map[string][]Status // commit → its statuses, in order
 }
+
+// Status is a commit status created through the API.
+type Status struct {
+	State       string // error, failure, pending or success
+	Context     string
+	Description string
+	TargetURL   string
+}
+
+// MaxStatusDescription is the longest description of a commit status
+// GitHub takes, in characters.
+const MaxStatusDescription = 140
 
 // Pull is a pull request opened through the API.
 type Pull struct {
@@ -132,6 +153,9 @@ type Hub struct {
 	delays   map[string]time.Duration
 	requests []Request
 	pageSize int
+	// graphQLError is the message every GraphQL request answers in an
+	// errors array, with status 200, as GitHub does; "" for none.
+	graphQLError string
 }
 
 type scripted struct {
@@ -336,6 +360,9 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
+	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
+	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
+	mux.HandleFunc(RouteEnterpriseGraphQL, h.route(RouteEnterpriseGraphQL, h.graphQL))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
 			h.route(RouteGit, h.git)(w, r)
@@ -675,6 +702,123 @@ func (h *Hub) git(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo.git.Handler("/"+full+".git", nil).ServeHTTP(w, r)
+}
+
+// createStatus creates a status of the commit: its body holds state
+// (error, failure, pending or success), and optionally target_url,
+// description (at most MaxStatusDescription characters) and context. Any
+// other field, another state or a longer description is 422 Validation
+// Failed, as GitHub answers.
+func (h *Hub) createStatus(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, "Problems parsing JSON")
+		return
+	}
+	var st Status
+	for k, v := range body {
+		s, isString := v.(string)
+		switch {
+		case !isString:
+			fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+			return
+		case k == "state":
+			st.State = s
+		case k == "context":
+			st.Context = s
+		case k == "description":
+			st.Description = s
+		case k == "target_url":
+			st.TargetURL = s
+		default:
+			fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+			return
+		}
+	}
+	if !slices.Contains([]string{"error", "failure", "pending", "success"}, st.State) ||
+		utf8.RuneCountInString(st.Description) > MaxStatusDescription {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	if st.Context == "" {
+		st.Context = "default"
+	}
+	sha := r.PathValue("sha")
+	h.mu.Lock()
+	if repo.statuses == nil {
+		repo.statuses = map[string][]Status{}
+	}
+	repo.statuses[sha] = append(repo.statuses[sha], st)
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, map[string]any{"state": st.State, "context": st.Context, "description": st.Description,
+		"target_url": st.TargetURL})
+}
+
+// Statuses are the statuses created on the commit sha of the repository,
+// in order.
+func (h *Hub) Statuses(fullName, sha string) []Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if repo := h.repos[fullName]; repo != nil {
+		return slices.Clone(repo.statuses[sha])
+	}
+	return nil
+}
+
+// SetGraphQLError makes every later GraphQL request answer 200 with an
+// errors array holding message; "" clears it.
+func (h *Hub) SetGraphQLError(message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.graphQLError = message
+}
+
+// markReadyMutation is the one GraphQL document the API takes: the
+// mutation that marks a draft pull request, by node id, ready for review.
+const markReadyMutation = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}"
+
+// graphQL takes markReadyMutation with the variable id, a pull request's
+// node id, and marks that pull request ready. GitHub answers a request it
+// cannot do with status 200 and an errors array, as it does here for
+// another document, an unknown node id or a scripted error.
+func (h *Hub) graphQL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	errorsOf := func(message string) map[string]any {
+		return map[string]any{"data": nil, "errors": []any{map[string]any{"message": message}}}
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, "Problems parsing JSON")
+		return
+	}
+	if body.Query != markReadyMutation {
+		answer(w, http.StatusOK, errorsOf("the fake takes only markPullRequestReadyForReview"))
+		return
+	}
+	id, _ := body.Variables["id"].(string)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.graphQLError != "" {
+		answer(w, http.StatusOK, errorsOf(h.graphQLError))
+		return
+	}
+	for _, repo := range h.repos {
+		for i := range repo.pulls {
+			if repo.pulls[i].NodeID == id {
+				repo.pulls[i].Draft = false
+				answer(w, http.StatusOK, map[string]any{"data": map[string]any{
+					"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
+				return
+			}
+		}
+	}
+	answer(w, http.StatusOK, errorsOf("Could not resolve to a node with the global id of '"+id+"'"))
 }
 
 // Pulls are the pull requests opened on the repository, in order.

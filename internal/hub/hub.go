@@ -308,6 +308,55 @@ type Hub interface {
 	// with each check's name and conclusion. A hub without CI answers a
 	// *CapabilityError.
 	CIStatus(ctx context.Context, ref CIRef) (CIResult, error)
+	// ChangeVersion answers the version of the change whose head is the
+	// commit sha: on Parley the version the hub gave it, nil when no
+	// version of a change has that head; nil on GitHub and Git, whose
+	// changes have no versions.
+	ChangeVersion(ctx context.Context, change int, sha string) (*int, error)
+	// MarkReady marks the draft change c ready for review: on Parley its
+	// state becomes open, on GitHub the pull request of c.NodeID is
+	// marked ready through GraphQL, which REST cannot do. Git has no
+	// changes and does nothing.
+	MarkReady(ctx context.Context, c Change) error
+	// ReportCheck reports an Outpost check's state on a version: on
+	// Parley on the change's version c.HubVersion, on GitHub as a commit
+	// status of c.SHA whose context is the check's name and whose
+	// description is the summary's last MaxStatusDescription characters.
+	// Git has no checks and records nothing.
+	ReportCheck(ctx context.Context, c Check) error
+}
+
+// The states of a check Outpost reports.
+const (
+	CheckPending = "pending"
+	CheckPassed  = "passed"
+	CheckFailed  = "failed"
+)
+
+// Check is the state of an Outpost check on a version: the change and
+// its version on Parley, the version's head, the check's name (one of
+// Checks), its state (CheckPending, CheckPassed or CheckFailed) and a
+// summary.
+type Check struct {
+	Change     int
+	HubVersion int
+	SHA        string
+	Name       string
+	Status     string
+	Summary    string
+}
+
+// MaxStatusDescription is the longest description GitHub takes on a
+// commit status, in characters.
+const MaxStatusDescription = 140
+
+// lastRunes is the last n characters of s, cut on a character boundary.
+func lastRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[len(r)-n:])
 }
 
 // ErrRefNotFound is wrapped by ResolveRef's error for a ref the hub does

@@ -2917,6 +2917,41 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /items/{n}/implement:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: implementItem
+      summary: Start implementing a work item
+      description: |
+        The owner or an Admin (else 403 "only the item's owner or an Admin
+        can do this") starts the implementer of a ready item whose
+        package's dependencies are finished on the workspace's default
+        branch, as speca counts them: sealed, under .specs/archive/, or
+        with no task pending or in_progress. They are read at once, in a
+        probe container. The item is implementing, and its implementer
+        session follows at once: claude-code on the owner's account with
+        the workspace's implementer model, in mode full, on the prompt
+        /af-impl <package dir> --unattended --no-merge --result <file>,
+        followed by the item's pending notes. An item without a branch
+        gets item-<n> at the default branch's head (on Parley in its
+        fork). The loop starts a ready item the same way once its
+        dependencies are finished, and otherwise notes "waiting for
+        package <id>" once. Refusals change nothing and come in this
+        order: a held item 409 "item is <hold>", a paused workspace 409
+        "workspace <name> is paused", an implementer that runs 409 "an
+        implementer session is already running", an item that is not
+        ready 409 "item is <state>", and unfinished dependencies 409
+        "waiting for package <id>", the first in the order tasks.json
+        lists them. A probe that cannot read the dependencies answers 502.
+      responses:
+        "202": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+
   /items/{n}/pause:
     parameters:
       - $ref: "#/components/parameters/ItemNumber"
@@ -2978,9 +3013,44 @@ paths:
         The owner or an Admin clears the hold taken_over; any other answers
         409 "item is <state or hold>". An item given back while it plans
         reads its pushed head: a package of the item that validates there
-        is reviewed, else the item plans again.
+        is reviewed, else the item plans again. A ready, implementing or
+        reviewing item reads the head of its branch on the hub: a head past
+        its last version (the commit its work started from before the
+        first) with no task of its package pending or in progress is
+        counted as its next version; the same head with every task done
+        has its last version gated and reviewed again; anything else starts
+        the implementer.
       responses:
         "200": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/takeover:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: takeOverItem
+      summary: Take a work item over
+      description: |
+        The owner or an Admin sets the hold taken_over and stops the item's
+        running session, which raises no decision. The answer names the
+        item's branch and where to push it: its fork's clone URL on Parley,
+        else the workspace's, without credentials. A done or abandoned item,
+        or one already held, answers 409 "item is <state or hold>". A
+        decision answered take_over does the same.
+      responses:
+        "200":
+          description: The item's branch and its remote
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [branch, remote]
+                properties:
+                  branch: { type: string }
+                  remote: { type: string }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -3040,6 +3110,43 @@ paths:
                         author: { $ref: "#/components/schemas/UserRef" }
                         state: { type: string, enum: [pending, delivered] }
                         created_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/versions:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    get:
+      operationId: listItemVersions
+      summary: List the item's versions
+      description: >
+        The versions Outpost counted of the item's branch, the first first:
+        a head of the branch on the hub that differs from the last version
+        (the commit the work started from before the first), on which
+        `speca` shows no task of the item's package pending or in progress.
+        `hub_version` is the change's version of the head on Parley, null
+        elsewhere and while the hub gives none. `gate` is pending, passed,
+        failed or blocked; `review` pending, passed, failed or skipped.
+      responses:
+        "200":
+          description: The versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [version, sha, hub_version, gate, gate_summary, review, review_summary, created_at]
+                  properties:
+                    version: { type: integer, minimum: 1 }
+                    sha: { type: string }
+                    hub_version: { type: [integer, "null"] }
+                    gate: { type: string, enum: [pending, passed, failed, blocked] }
+                    gate_summary: { type: string }
+                    review: { type: string, enum: [pending, passed, failed, skipped] }
+                    review_summary: { type: string }
+                    created_at: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }

@@ -367,6 +367,76 @@ const (
 	PromptsFile  = ".fake-prompts"
 )
 
+// AfImplFile is the fake implementer's queue in the agent's HOME: a JSON
+// array of AfImpl, taken in order, one per prompt starting /af-impl. A
+// prompt that finds the queue used up waits up to AfImplWait for an
+// entry.
+const AfImplFile = ".fake-afimpl"
+
+// AfImplWait is how long the fake implementer waits for an entry of its
+// queue.
+const AfImplWait = 30 * time.Second
+
+// AfImpl is one entry of the fake implementer's queue: the fake waits
+// Sleep seconds, writes Files (a nil content deletes the file), marks the
+// package's tasks as Done says, commits, pushes unless its outcome does
+// not, and writes af-impl's result file.
+//
+// Outcome is af-impl's outcome, "" being complete (reworked in rework
+// mode): complete, complete_with_open_items, parked, gate_failed and
+// reworked push; push_failed, nothing_changed and rework_failed do not.
+// Three are the fake's own: push_stale commits the done marks apart and
+// pushes, and names as its head, the commit before them; no_result
+// pushes nothing and writes no result; max_turns does neither and ends
+// the agent's turn with the result subtype error_max_turns.
+type AfImpl struct {
+	Outcome string             `json:"outcome,omitempty"`
+	Files   map[string]*string `json:"files,omitempty"`
+	// Done is true to mark every task of the package done, "in_progress"
+	// to mark its first task in progress, false or absent to leave the
+	// tasks as they are.
+	Done    any           `json:"done,omitempty"`
+	Replies []AfImplReply `json:"replies,omitempty"`
+	Sleep   float64       `json:"sleep,omitempty"`
+}
+
+// GateFile is the fake speca's gate queue in the agent's HOME: a JSON
+// array of Gate, taken in order, one per speca --gate full, which waits
+// up to 30 s for an entry when the queue is used up.
+const GateFile = ".fake-gate"
+
+// Gate is what the fake speca's --gate full answers: speca's result
+// {gate: {verdict, reason, commands}}, or, with Exit, speca's error
+// envelope with the message Error and that exit code.
+type Gate struct {
+	Verdict  string        `json:"verdict,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Commands []GateCommand `json:"commands,omitempty"`
+	Exit     int           `json:"exit,omitempty"`
+	Error    string        `json:"error,omitempty"`
+}
+
+// GateCommand is a command of the gate: its name, its exit code (nil for
+// one the timeout ended) and the last lines of its output.
+type GateCommand struct {
+	Name     string `json:"name"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Tail     string `json:"tail,omitempty"`
+}
+
+// Code is a pointer to the exit code c.
+func Code(c int) *int { return &c }
+
+// AfImplReply is a rework's reply to a finding.
+type AfImplReply struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Text   string `json:"text"`
+}
+
+// Text is a pointer to s, for the files of an AfImpl.
+func Text(s string) *string { return &s }
+
 // AfSpec is the fake planner's script, in AfSpecFile: what the fake does
 // when its prompt starts with /af-spec. With no script it writes the
 // fixture package and reports it written.
@@ -410,6 +480,8 @@ type ReviewAnswer struct {
 // ReviewFinding is a finding of the fake reviewer.
 type ReviewFinding struct {
 	Text      string `json:"text"`
+	File      string `json:"file,omitempty"`
+	Line      int    `json:"line,omitempty"`
 	Criterion string `json:"criterion,omitempty"`
 	Task      int    `json:"task,omitempty"`
 }

@@ -740,8 +740,8 @@ found.
   newest first (400 `unknown state <state>`); `GET /api/v1/items/{n}` one
   (404 `item not found`); `GET /api/v1/items/{n}/thread` its notices and
   notes in order, `{entries: [{type, id, text, author, created_at}]}`.
-- **States.** An item is `new`, `planning`, `ready`, then (with later
-  packages) `implementing`, `reviewing`, `landing`, `verifying`,
+- **States.** An item is `new`, `planning`, `ready`, `implementing`,
+  `reviewing`, `landing`, then (with later packages) `verifying`,
   `publishing` and `done`, or `abandoned`; it may be held `paused` or
   `taken_over`, and a held item starts no session. `POST
   /api/v1/items/{n}/plan` (a new item), `/pause`, `/resume`, `/abandon`
@@ -789,6 +789,88 @@ found.
   item is `ready` with its package `active` at that head. It runs no
   agent and needs no account; run again on a branch whose package is
   already active, it only records it.
+
+### Implementation, gate and review
+
+- **Start.** A loop starts a `ready` item once every package its package
+  depends on is finished on the default branch (archived under
+  `.specs/archive`, sealed, or with no task `pending` or `in_progress`),
+  read with `speca` in a container of the workspace's image; a check that
+  fails runs again when the default branch moves, or after a minute; an
+  item that waits gets the notice `waiting for package <id>` once per id,
+  and `implementation started: every package it depends on is finished`
+  when it starts. `POST /api/v1/items/{n}/implement` starts it at once, by
+  its owner or an Admin, and answers 202 with the item; refused, changing
+  nothing: 409 `item is <hold>` for a held item, `workspace <name> is
+  paused`, `an implementer session is already running`, `item is <state>`
+  for an item that is not `ready`, and `waiting for package <id>`.
+- **Implementer.** The item is `implementing` and its implementer runs
+  `/af-impl <spec dir> --unattended --no-merge --result <file>` on the
+  branch `item-<n>`. When the result says it pushed, Outpost pushes the
+  result's `head` with the hub's credential, then counts only what the hub
+  holds: a head past the last version, with no task of the package
+  `pending` or `in_progress`, is the next version (notice `version <v>
+  counted at <sha7>`), and the item is `reviewing`, whether or not the
+  agent left a result. A head that did not move fails the session (`the
+  implementer left no result` when there is no result, else `no new
+  version on item-<n>`), and so does an open task (`task <id> is not
+  done`); a session that ran out of
+  turns and left no version raises `session_limit` (retry, abandon,
+  take_over). At the first version the item gets its draft change, which
+  is then marked ready (a refusal leaves the notice `could not mark the
+  change ready: <reason>`); on Parley the version is the change's version
+  of that head, asked again before each check report while the hub has
+  none.
+- **Versions.** `GET /api/v1/items/{n}/versions` answers the versions in
+  order, `[{version, sha, hub_version, gate, gate_summary, review,
+  review_summary, created_at}]`; `gate` and `review` are `pending`,
+  `passed`, `failed`, or `blocked` and `skipped` for a blocked version.
+- **Blocked paths.** A version that touches a path a protected path
+  blocks is neither gated nor reviewed: the owner gets the decision
+  `blocked` (`Version <v> of item <n> touches a blocked path`), its body
+  one line `<file>: <glob>` per file. `revise` reworks the item with the
+  comment as the finding, `abandon` abandons it, `take_over` hands it to
+  its owner.
+- **Files touched** are those that differ between the version and its
+  merge base with the default branch of the workspace's own repository
+  (on Parley, not the fork's).
+- **Gate.** Every other version is checked out on the volume and gated
+  with `speca <NN> --gate full --timeout <minutes>m` (30 minutes) in a
+  fresh state directory. Outpost reports the check `outpost-gate`:
+  `pending` with `gate running`, then `passed` with `gate passed`, or
+  `failed` with the failing command's tail, `timed out: <tail>` or `gate
+  did not run: <reason>`, the last 2000 characters. On Parley it goes on
+  the change's version, on GitHub as a commit status on the head (its
+  description the summary's last 140 characters); plain Git takes none. A
+  hub that refuses a report leaves the notice `could not report <check>:
+  <reason>`.
+- **Review.** A reviewer session then reads the package and the diff from
+  the merge base, and answers `{verdict, findings: [{text, file, line,
+  criterion}]}`; an answer it cannot read is asked again once, then fails
+  the session. Its result is reported as `outpost-review`. When the gate
+  passed and the reviewer agrees, the item is `landing` (notice `both
+  checks of version <v> passed; the item lands`). Otherwise a rework is
+  due with the findings: the gate's (`G<v>-1`, its output the gate's
+  summary), the reviewer's (`R<v>-<i>`) and the pending notes (`N<k>`).
+  The third objection in a row raises `review_disagreement` (`The reviewer
+  objected to item <n> 3 times in a row`): `side_with_reviewer` reworks
+  with the version's findings, the gate's among them when it failed, `side_with_implementer` passes the review
+  as `accepted by <username>` and lands the item, or reworks the gate's
+  findings when the gate failed.
+- **Rework.** The item is `implementing` again and runs `/af-impl <spec
+  dir> --unattended --rework <findings file> --result <file>`, then is
+  counted as above. A rework that changed nothing has the last version
+  reviewed again with its replies (`the rework changed nothing; version
+  <v> is reviewed again`), unless the gate still fails or the version is
+  still blocked, which fails the session.
+- **Take over.** `POST /api/v1/items/{n}/takeover`, by its owner or an
+  Admin, stops its session, cancels its open decisions, holds it
+  `taken_over` and answers `{branch, remote}`, the remote without
+  credentials (the fork on Parley).
+  `/give-back` then counts what the branch holds: a new head with every
+  task done is the next version; the same head is gated and reviewed
+  again, or, blocked, asks its owner again; anything else starts the
+  implementer.
 
 ## Requests, decisions and notifications
 
@@ -993,6 +1075,9 @@ outpost items pause <n>
 outpost items resume <n>
 outpost items abandon <n>
 outpost items give-back <n>
+outpost items implement <n>
+outpost items versions <n>
+outpost items takeover <n>
 outpost items reassign <n> <member>
 outpost items note <n> <text>
 outpost items thread <n>
@@ -1010,7 +1095,10 @@ per request or decision under `Needs you` and `Waiting on`, a waited-on
 line ending `(waiting on <username>)`. The `items` commands and `tasks
 promote` print each item as `<n> <state> <title>`, a held one ending
 `(<hold>)`; `items note` prints `Noted on item <n>: <id> (<state>)` and
-`items thread` one entry a line. `items create` takes exactly one of
+`items thread` one entry a line. `items implement` prints `item <n>
+<state>`, `items versions` one line per version, `<version> <sha7> gate
+<gate> review <review>`, and `items takeover` the `git push <remote>
+HEAD:<branch>` that sends work to the item's branch. `items create` takes exactly one of
 `--text-file`, `--issue` and `--package`, else it exits 2 before sending
 anything; `--text-file` sends the file's content as the item's text. `notifications set` sends its flags in one request: `--types`
 alone changes the stored webhook's types. `notifications show` and `set`
