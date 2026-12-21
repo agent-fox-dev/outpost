@@ -406,24 +406,30 @@ func (r *Runner) Send(ctx context.Context, n int64, author, text, reason string)
 	return nil
 }
 
-// StartLoops delivers the check-ins that fell due while the server was
-// down, then runs the sleep check every Options.SleepCheckEvery, the
+// StartLoops runs the sleep check every Options.SleepCheckEvery, the
 // check-ins every Options.CheckinTick and the CI poll every
-// Options.CIPollEvery until Shutdown.
+// Options.CIPollEvery until Shutdown. The check-ins' loop first delivers
+// those that fell due while the server was down, in the background: a
+// delivery may start a turn, whose session waits for the server to listen,
+// which it does only once the server's start has returned.
 func (r *Runner) StartLoops() {
-	if err := r.RunCheckins(WithRunner(r.base, r)); err != nil && !errors.Is(err, errStopping) {
-		r.log.Warn("delivering the check-ins due while the server was down", "error", err)
-	}
-	r.every(r.opts.SleepCheckEvery, "the sleep check", r.RunSleepCheck)
-	r.every(r.opts.CheckinTick, "delivering the check-ins", r.RunCheckins)
-	r.every(r.opts.CIPollEvery, "polling CI", r.RunCIPoll)
+	r.every(r.opts.SleepCheckEvery, "the sleep check", nil, r.RunSleepCheck)
+	r.every(r.opts.CheckinTick, "delivering the check-ins", func(ctx context.Context) {
+		if err := r.RunCheckins(ctx); err != nil && !errors.Is(err, errStopping) {
+			r.log.Warn("delivering the check-ins due while the server was down", "error", err)
+		}
+	}, r.RunCheckins)
+	r.every(r.opts.CIPollEvery, "polling CI", nil, r.RunCIPoll)
 }
 
-// every runs fn every interval, with a context carrying the runner, until
-// Shutdown; a failure is logged.
-func (r *Runner) every(interval time.Duration, what string, fn func(ctx context.Context) error) {
+// every runs first, unless nil, then fn every interval, with a context
+// carrying the runner, until Shutdown; a failure of fn is logged.
+func (r *Runner) every(interval time.Duration, what string, first func(ctx context.Context), fn func(ctx context.Context) error) {
 	_ = r.goTask(func(base context.Context) {
 		ctx := WithRunner(base, r)
+		if first != nil {
+			first(ctx)
+		}
 		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		for {

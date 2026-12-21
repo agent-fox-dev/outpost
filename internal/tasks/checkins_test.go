@@ -423,9 +423,16 @@ func TestCheckins_MissedWhileDown(t *testing.T) {
 	every := f.scheduled(t, n, map[string]any{"in_minutes": 5, "every_minutes": 5, "until": rfc(t0.Add(time.Hour)), "note": "every"})
 
 	clock.Set(t0.Add(22 * time.Minute))
+	restarted := time.Now()
 	g := f.restart(t, configDir, dataDir, servertest.WithClock(clock), servertest.WithOptions(func(o *server.Options) {
 		o.SleepCheckEvery, o.CheckinTick, o.CIPollEvery = time.Hour, time.Hour, time.Hour
 	}))
+	// The start does not wait for the deliveries: each starts a turn, whose
+	// session waits for the server to listen, which it does only once the
+	// start has returned.
+	if took := time.Since(restarted); took > 5*time.Second {
+		t.Fatalf("the restart took %v: it waited for the missed check-ins' delivery", took.Round(time.Millisecond))
+	}
 	eventually(t, "the missed check-ins delivered", func() bool {
 		return len(g.checkinTurns(t, n)) == 2 && g.state(t, n) == "idle"
 	})

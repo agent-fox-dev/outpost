@@ -477,13 +477,15 @@ func TestProxy_CodexRefreshFails(t *testing.T) {
 		fails  bool
 	}{
 		{"the endpoint answers 400", http.StatusBadRequest, 0, true},
-		{"the endpoint answers too late", http.StatusOK, 110 * time.Millisecond, true},
-		{"the endpoint answers in time", http.StatusOK, 90 * time.Millisecond, false},
+		// An answer in time leaves the round trip most of the timeout, so a
+		// loaded machine does not turn it into a late one.
+		{"the endpoint answers too late", http.StatusOK, 1100 * time.Millisecond, true},
+		{"the endpoint answers in time", http.StatusOK, 100 * time.Millisecond, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			clock := servertest.NewClock()
-			p := newEgressed(t, nil, servertest.WithClock(clock), servertest.WithCodexRefreshTimeout(100*time.Millisecond))
+			p := newEgressed(t, nil, servertest.WithClock(clock), servertest.WithCodexRefreshTimeout(time.Second))
 			tokenEndpoint(p.u, clock.Now, tc.status, tc.delay)
 			original := servertest.CodexAuthJSON(t, clock.Now().Add(time.Minute))
 			n, login := p.codexTask(t, original, map[string]any{"mode": "full"})
