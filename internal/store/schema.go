@@ -680,6 +680,13 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_items", "base_sha", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_items", "deps_checked_at_sha", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_items", "deps_waiting", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_items.review_objections counts the reviewer's objections to
+	// the item's versions in a row, re-reviews included, since an
+	// agreement or a person's answer. review_replies is the JSON array of
+	// the replies {id, action, text} of a rework that changed nothing,
+	// which the next review is given (NULL for none).
+	{"outpost_items", "review_objections", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "review_replies", `TEXT`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

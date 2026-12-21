@@ -196,19 +196,26 @@ func TestVersions_Counted(t *testing.T) {
 		p := f.parleyWorkspace(t)
 		web := created(t, f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{"workspace": "web", "kind": "change", "package": "01"}))
 		n := web.Number
-		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true})
+		// The review objects to the first version, and the rework gives a
+		// second one.
+		f.gateQueue(t, n, agenttest.Gate{Verdict: "pass"}, agenttest.Gate{Verdict: "pass"})
+		f.reviewQueue(t, n, object("say it again"))
+		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true}, agenttest.AfImpl{Files: greeting("hello again")})
 		fork := "web--i" + strconv.FormatInt(n, 10)
 		branch := items.Branch(n)
 
-		eventually(t, 30*time.Second, "the item is counted", func() bool { return len(f.versions(t, n)) == 1 })
+		eventually(t, 30*time.Second, "the item is counted", func() bool { return len(f.versions(t, n)) >= 1 })
 		v := f.versions(t, n)[0]
-		head := p.Repo(fork).Head(branch)
+		head := gitOut(t, p.Repo(fork), "rev-parse", branch+"~1")
+		if len(f.versions(t, n)) == 1 {
+			head = p.Repo(fork).Head(branch)
+		}
 		changes := p.Changes("web")
 		if len(changes) != 1 || changes[0].SourceWorkspace != fork || changes[0].SourceBranch != branch {
 			t.Fatalf("the hub's changes %+v, want the draft change opened from %s's %s", changes, fork, branch)
 		}
-		if v.SHA != head || v.HubVersion == nil || *v.HubVersion != changes[0].Version {
-			t.Fatalf("the version %+v, want %s with the change's version %d", v, head, changes[0].Version)
+		if v.SHA != head || v.HubVersion == nil || *v.HubVersion != 1 {
+			t.Fatalf("the version %+v, want %s with the change's version 1", v, head)
 		}
 		if changes[0].State != "open" || len(p.RequestsTo(fakeparley.RouteUpdateChange)) != 1 {
 			t.Fatalf("the change is %s after %d PATCHes, want open after one", changes[0].State, len(p.RequestsTo(fakeparley.RouteUpdateChange)))
@@ -220,9 +227,6 @@ func TestVersions_Counted(t *testing.T) {
 
 		// A second version gets the change's next version, and the change
 		// is not marked ready again.
-		f.gateQueue(t, n, agenttest.Gate{Verdict: "pass"}, agenttest.Gate{Verdict: "pass"})
-		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true}, agenttest.AfImpl{Files: greeting("hello again")})
-		f.makeReworkDue(t, n, `[{"id":"R1-1","source":"review","text":"say it again"}]`)
 		eventually(t, 30*time.Second, "the second version is counted", func() bool { return len(f.versions(t, n)) == 2 })
 		v2 := f.versions(t, n)[1]
 		if v2.Version != 2 || v2.SHA != p.Repo(fork).Head(branch) || v2.HubVersion == nil || *v2.HubVersion != 2 {

@@ -79,6 +79,18 @@ func (f *fixture) gateExecs(n int64) []enginetest.ExecRecord {
 	return out
 }
 
+// gateCheckouts are item n's execs that check a version out for its
+// gate, in order.
+func (f *fixture) gateCheckouts(n int64) []enginetest.ExecRecord {
+	var out []enginetest.ExecRecord
+	for _, e := range f.execsOf(n) {
+		if len(e.Cmd) > 2 && strings.Contains(e.Cmd[2], "git worktree add") && slices.Contains(e.Cmd, "/outpost/gate") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // worktreeHead is the commit checked out in the directory dir of item
 // n's volume.
 func (f *fixture) worktreeHead(t *testing.T, n int64, dir string) string {
@@ -90,21 +102,6 @@ func (f *fixture) worktreeHead(t *testing.T, n int64, dir string) string {
 		t.Fatalf("reading the head of %s: %v", dir, err)
 	}
 	return strings.TrimSpace(string(out))
-}
-
-// makeReworkDue moves item n, once its code review failed for want of a
-// session, to its rework with the findings, as the review's answer will.
-func (f *fixture) makeReworkDue(t *testing.T, n int64, findings string) {
-	t.Helper()
-	eventually(t, 20*time.Second, "the rework is due", func() bool {
-		res, err := f.DB().SqlDB.Exec(`UPDATE outpost_items SET state = 'implementing', step_due = 'rework', failed_step = '',
-			findings = ? WHERE number = ? AND state = 'reviewing' AND failed_step = 'code_review'`, findings, n)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changed, _ := res.RowsAffected()
-		return changed == 1
-	})
 }
 
 // repeat is s repeated to n characters.
@@ -151,6 +148,11 @@ func TestGate_Reports(t *testing.T) {
 			f.gateQueue(t, n, tc.gate)
 			f.afImpl(t, n, agenttest.AfImpl{Files: greeting(tc.name), Done: true})
 		}
+		// The first item's review objects, and its rework gives it a
+		// second version.
+		f.gateQueue(t, 1, cases[0].gate, cases[0].gate)
+		f.reviewQueue(t, 1, object("say it again"))
+		f.afImpl(t, 1, agenttest.AfImpl{Files: greeting("pass"), Done: true}, agenttest.AfImpl{Files: greeting("again")})
 		for i, tc := range cases {
 			n := numbers[i]
 			g := f.gated(t, n, 1)
@@ -166,11 +168,12 @@ func TestGate_Reports(t *testing.T) {
 		// empty state directory and the gate's timeout in whole minutes.
 		n := numbers[0]
 		gx := f.gateExecs(n)
-		if len(gx) != 1 {
-			t.Fatalf("item %d ran %d gate execs, want 1", n, len(gx))
+		if len(gx) == 0 {
+			t.Fatalf("item %d ran no gate exec", n)
 		}
+		// The item's first agent is its implementer.
 		impl := f.claudeExecs(n)
-		if len(impl) != 1 || impl[0].ContainerID == gx[0].ContainerID {
+		if len(impl) == 0 || impl[0].ContainerID == gx[0].ContainerID {
 			t.Fatalf("the gate ran in the implementer's container %s", gx[0].ContainerID)
 		}
 		e := gx[0]
@@ -178,15 +181,12 @@ func TestGate_Reports(t *testing.T) {
 			!slices.Equal(e.Cmd, []string{"speca", "02", "--gate", "full", "--timeout", "30m"}) {
 			t.Fatalf("the gate ran %q in %s with XDG_STATE_HOME %q", e.Cmd, e.Workdir, e.Env["XDG_STATE_HOME"])
 		}
-		if head, v := f.worktreeHead(t, n, "gate"), f.gates(t, n)[0].SHA; head != v {
-			t.Fatalf("the gate's checkout is at %s, want the version %s", head, v)
+		if gw := f.gateCheckouts(n); len(gw) == 0 || !slices.Contains(gw[0].Cmd, f.gates(t, n)[0].SHA) {
+			t.Fatalf("the gate's checkout %v is not at the version %s", gw, f.gates(t, n)[0].SHA)
 		}
 
 		// A second version's gate finds the state directory empty again,
 		// and the checkout recreated at its head.
-		f.gateQueue(t, n, cases[0].gate, cases[0].gate)
-		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("pass"), Done: true}, agenttest.AfImpl{Files: greeting("again")})
-		f.makeReworkDue(t, n, `[{"id":"R1-1","source":"review","text":"say it again"}]`)
 		g := f.gated(t, n, 2)
 		if g.Gate != "passed" || g.GateSummary != "gate passed" {
 			t.Fatalf("the second version's gate is %s with %q, want passed", g.Gate, g.GateSummary)

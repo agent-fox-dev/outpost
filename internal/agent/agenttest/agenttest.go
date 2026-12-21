@@ -480,6 +480,8 @@ type ReviewAnswer struct {
 // ReviewFinding is a finding of the fake reviewer.
 type ReviewFinding struct {
 	Text      string `json:"text"`
+	File      string `json:"file,omitempty"`
+	Line      int    `json:"line,omitempty"`
 	Criterion string `json:"criterion,omitempty"`
 	Task      int    `json:"task,omitempty"`
 }

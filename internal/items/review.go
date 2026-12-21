@@ -41,15 +41,20 @@ func init() {
 	steps[StepRevision] = stepRun{turn: revisionTurn, after: revisionAfter}
 }
 
-// Finding is a finding of a findings file, af-spec's
-// af-spec-findings.v1: an id, its source, review or person, its text, and
-// at most one of the criterion and the task it concerns.
+// Finding is a finding of a findings file: an id, its source, its text,
+// and what it concerns. A package's findings (af-spec's
+// af-spec-findings.v1) have at most one of the criterion and the task; a
+// version's (af-impl's af-impl-findings.v1) may have a file with a line,
+// a criterion, and the output it was read from, never a task.
 type Finding struct {
 	ID        string `json:"id,omitempty"`
 	Source    string `json:"source,omitempty"`
 	Text      string `json:"text"`
+	File      string `json:"file,omitempty"`
+	Line      int    `json:"line,omitempty"`
 	Criterion string `json:"criterion,omitempty"`
 	Task      int    `json:"task,omitempty"`
+	Output    string `json:"output,omitempty"`
 }
 
 // Verdict is a reviewer's answer: agree or object, with its findings.
@@ -170,9 +175,10 @@ func setRound(ctx context.Context, tx *sql.Tx, n int64, round int) error {
 	return err
 }
 
-// reviewFindings are a review's findings as a findings file holds them:
-// ids R<round>-<i>, source review, a finding's criterion kept and its task
-// dropped when it names both. An objection without findings gets one.
+// reviewFindings are a review's findings as a package's findings file
+// holds them: ids R<round>-<i>, source review, a finding's criterion kept
+// and its task dropped when it names both, no file, line or output. An
+// objection without findings gets one.
 func reviewFindings(round int, found []Finding) []Finding {
 	if len(found) == 0 {
 		found = []Finding{{Text: msgObjectedNoWhy}}
@@ -183,6 +189,7 @@ func reviewFindings(round int, found []Finding) []Finding {
 		if f.Criterion != "" {
 			f.Task = 0
 		}
+		f.File, f.Line, f.Output = "", 0, ""
 		out = append(out, f)
 	}
 	return out

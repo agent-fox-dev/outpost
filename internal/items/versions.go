@@ -136,46 +136,21 @@ func (h *Handlers) listVersions(c echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
-// reworkTurn writes the item's findings as its next findings file and has
-// the implementer answer them with af-impl's rework, unattended. A rework
-// run again after it failed is given the same file: the count of files
-// written moves only when a rework is counted.
-func reworkTurn(ctx context.Context, h *Handlers, s *session) (Turn, error) {
-	pkg := s.item.Package
-	if pkg == nil || pkg.SpecDir == "" {
-		return Turn{}, errors.New(msgNoPackage)
-	}
-	var raw sql.NullString
-	var count int
-	if err := h.DB.SqlDB.QueryRowContext(ctx, `SELECT findings, findings_count FROM outpost_items WHERE number = ?`,
-		s.item.Number).Scan(&raw, &count); err != nil {
-		return Turn{}, err
-	}
-	var findings []Finding
-	if !raw.Valid || json.Unmarshal([]byte(raw.String), &findings) != nil || len(findings) == 0 {
-		return Turn{}, errors.New(msgNoReworkFindings)
-	}
-	s.findings = count + 1
-	name := fmt.Sprintf("findings-%d.json", s.findings)
-	data, err := json.MarshalIndent(findings, "", "  ")
-	if err != nil {
-		return Turn{}, err
-	}
-	if err := h.must(ctx, s, "clearing the last result", engine.ExecSpec{
-		Cmd: []string{"rm", "-f", implResultFile}, Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User,
-	}); err != nil {
-		return Turn{}, err
-	}
-	prompt := fmt.Sprintf("/af-impl %s --unattended --rework %s/%s --result %s", pkg.SpecDir, FilesDir, name, implResultFile)
-	return Turn{Prompt: prompt, Files: map[string]string{name: string(data) + "\n"}, Role: "implementer"}, nil
-}
-
 // afImplResult is what af-impl's result file says, as far as Outpost
 // reads it.
 type afImplResult struct {
-	Outcome string `json:"outcome"`
-	Pushed  bool   `json:"pushed"`
-	Head    string `json:"head"`
+	Outcome string  `json:"outcome"`
+	Pushed  bool    `json:"pushed"`
+	Head    string  `json:"head"`
+	Replies []Reply `json:"replies"`
+}
+
+// Reply is a rework's answer to a finding: its id, what was done
+// (fixed, declined, not_reproduced, ...) and why.
+type Reply struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Text   string `json:"text"`
 }
 
 // limitReached is an implementer or rework session that reached the
@@ -228,7 +203,7 @@ func countEnded(ctx context.Context, h *Handlers, s *session, _ string, turnErr 
 	var reason string
 	switch {
 	case head == from && s.step == StepRework && hasResult && res.Outcome == outcomeNothingChanged && last != nil && !maxTurns:
-		return h.unchangedRework(ctx, s, last)
+		return h.unchangedRework(ctx, s, last, res.Replies)
 	case head == from && !hasResult:
 		reason = msgImplNoResult
 	case head == from:
@@ -321,10 +296,10 @@ func (h *Handlers) openTask(ctx context.Context, s *session, sha string) (int, e
 }
 
 // unchangedRework answers a rework that changed nothing: the last
-// version is reviewed again when its gate passed; with its gate failed or
-// blocked the rework fails, so that a failing gate cannot loop without a
-// person.
-func (h *Handlers) unchangedRework(ctx context.Context, s *session, last *Version) error {
+// version is reviewed again, with the rework's replies, when its gate
+// passed; with its gate failed or blocked the rework fails, so that a
+// failing gate cannot loop without a person.
+func (h *Handlers) unchangedRework(ctx context.Context, s *session, last *Version, replies []Reply) error {
 	switch last.Gate {
 	case CheckFailed:
 		return errors.New(msgReworkGateFails)
@@ -338,8 +313,8 @@ func (h *Handlers) unchangedRework(ctx context.Context, s *session, last *Versio
 		if ok, err := live(ctx, tx, s.item.Number); err != nil || !ok {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET findings_count = ?, findings = NULL, failed_step = '' WHERE number = ?`,
-			s.findings, s.item.Number); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET findings_count = ?, findings = NULL, failed_step = '',
+			review_replies = ? WHERE number = ?`, s.findings, jsonColumn(replies), s.item.Number); err != nil {
 			return err
 		}
 		if err := Move(ctx, tx, s.item.Number, EventRereview); err != nil {
