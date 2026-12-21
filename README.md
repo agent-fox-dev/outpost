@@ -883,7 +883,8 @@ found.
   to}`, `task.transcript` `{seq, kind, author, data}`, `task.message` `{id,
   state}` and `task.archived` `{number, from}`, and every workspace's
   `workspace.state` `{workspace_id, from, to, reason}`, and the caller's
-  own `notification.<type>` events. Each event is sent
+  own `notification.<type>` events. A credential without the PAT scope
+  `tasks:read` gets no task event and no notification. Each event is sent
   as `id`, `event` (its type) and one `data` line holding `{id, at, type,
   task_number | workspace_id, data}`. It starts after `Last-Event-ID`, else
   after `?after=<id>`, else with new events only, sending its start first

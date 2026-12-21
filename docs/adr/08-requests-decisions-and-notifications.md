@@ -51,6 +51,14 @@ where it lives.
 
 ## Notifications
 
+- A notification event needs `tasks:read` on the stream, whatever its
+  type: a credential without it gets none. Most types carry a task's or a
+  decision's text (a request's question, a decision's title and body, an
+  answer, a check-in's note, a mention's excerpt), all read elsewhere
+  under `tasks:read`; the workspace types are held to the same rule, so
+  that no type, nor a later one, leaks. The spec said only that a
+  notification is an event on the member's own stream. (`notify.go`,
+  `init`; `internal/events/stream.go`, `RequireTasksRead`)
 - Notifications follow the server's clock: `internal/clock` carries
   `Options.Now` in each request's context (through the runner's middleware)
   and in the loops' contexts.

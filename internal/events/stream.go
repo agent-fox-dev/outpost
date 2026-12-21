@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,7 +38,8 @@ const (
 )
 
 // Filter narrows a stream: to one task's events when Task is not 0, and
-// to no task event when TaskEvents is false.
+// to no task event, nor any event RequireTasksRead names, when TaskEvents
+// is false.
 type Filter struct {
 	Task       int64
 	TaskEvents bool
@@ -45,9 +48,31 @@ type Filter struct {
 // keeps reports whether the filter lets the event through.
 func (f Filter) keeps(e Event) bool {
 	if e.TaskNumber == nil {
-		return f.Task == 0
+		return f.Task == 0 && (f.TaskEvents || !needsTasksRead(e.Type))
 	}
 	return f.TaskEvents && (f.Task == 0 || *e.TaskNumber == f.Task)
+}
+
+var (
+	tasksReadMu sync.RWMutex
+	tasksRead   []string
+)
+
+// RequireTasksRead makes the events whose type starts with typePrefix
+// need tasks:read on a stream, as a task's events do, though they carry
+// no task number.
+func RequireTasksRead(typePrefix string) {
+	tasksReadMu.Lock()
+	defer tasksReadMu.Unlock()
+	tasksRead = append(tasksRead, typePrefix)
+}
+
+// needsTasksRead reports whether a stream sends an event of the type only
+// to a credential with tasks:read.
+func needsTasksRead(typ string) bool {
+	tasksReadMu.RLock()
+	defer tasksReadMu.RUnlock()
+	return slices.ContainsFunc(tasksRead, func(p string) bool { return strings.HasPrefix(typ, p) })
 }
 
 // CountVisible counts the events after the id the user may see and the
