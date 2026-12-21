@@ -227,9 +227,26 @@ func (h *Handlers) RunOnce(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if step, ok := Due(it); ok {
-			h.launch(ctx, n, step)
+		step, ok := Due(it)
+		if !ok {
+			continue
 		}
+		if step != StepGivenBack {
+			// A session's agent runs on the owner's account; without one,
+			// the item waits.
+			has, err := h.hasAccount(ctx, it.OwnerID)
+			if err != nil {
+				h.log().Warn("items: reading an owner's account", "item", n, "error", err)
+				continue
+			}
+			if !has {
+				if err := h.waits(ctx, n); err != nil {
+					h.log().Warn("items: noting that planning waits", "item", n, "error", err)
+				}
+				continue
+			}
+		}
+		h.launch(ctx, n, step)
 	}
 }
 

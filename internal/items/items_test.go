@@ -34,9 +34,11 @@ type member struct {
 // (login a) and B (login b), and an Admin.
 type fixture struct {
 	*servertest.Server
-	local         *enginetest.Local
-	clock         *servertest.Clock
-	speca         *agenttest.Speca
+	local *enginetest.Local
+	clock *servertest.Clock
+	speca *agenttest.Speca
+	// volumes holds the local engine's volumes by name.
+	volumes       string
 	admin, a, b   member
 	repoW, repoV  *gitrepo.Repo
 	wID, vID      string
@@ -45,12 +47,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
 	t.Helper()
-	local := enginetest.New()
+	volumes := t.TempDir()
+	local := enginetest.New(enginetest.WithVolumeRoot(volumes))
 	t.Cleanup(func() { _ = local.Close() })
 	speca := agenttest.InstallSpeca(t)
 	local.PathDirs(speca.Dir)
 	clock := servertest.NewClock()
-	f := &fixture{local: local, clock: clock, speca: speca}
+	f := &fixture{local: local, clock: clock, speca: speca, volumes: volumes}
 	// No loop runs unless a test asks for one: the tests start the
 	// sessions they look at.
 	noLoop := servertest.WithOptions(func(o *server.Options) { o.ItemTick = -1 })
@@ -66,11 +69,13 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
 	return f
 }
 
-// register registers a Git workspace served by gitrepo and gives it a spec
-// root, and answers its repository and id.
+// register registers a Git workspace served by gitrepo whose main branch
+// holds a spec root with the active package 01_base, and answers its
+// repository and id.
 func (f *fixture) register(t *testing.T, name string) (*gitrepo.Repo, string) {
 	t.Helper()
 	repo := gitrepo.New(t)
+	repo.Commit(t, "main", basePackage, "add the spec root")
 	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
 	r := f.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
 		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
@@ -83,7 +88,6 @@ func (f *fixture) register(t *testing.T, name string) (*gitrepo.Repo, string) {
 		ID string `json:"id"`
 	}
 	r.JSON(t, &v)
-	f.exec(t, `UPDATE outpost_workspaces SET spec_root = 1 WHERE id = ?`, v.ID)
 	return repo, v.ID
 }
 

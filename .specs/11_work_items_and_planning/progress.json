@@ -3,7 +3,7 @@
   "spec_id": "11",
   "spec_name": "work_items_and_planning",
   "schema_version": 3,
-  "updated_at": "2026-12-21T07:35:51Z",
+  "updated_at": "2026-12-21T07:58:07Z",
   "activation": {
     "profile": "full",
     "intent_hash": "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad",
@@ -379,7 +379,197 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestReserve",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            },
+            {
+              "test": "./internal/items:TestReserve_Concurrent",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/numbers_test.go",
+              "red": "ec1981d00b47e934ec76bab16db0988dc477d2d09320fd2fff990fb042a45917"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_Starts",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            },
+            {
+              "test": "./internal/items:TestPlan_Parley",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_Written",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_NoPackage",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestSessionFailed_Answers",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "10c76c6955e7dbf4845d8c6c28630a41bcdee1149c7e730a5c3f0b82bec9a142"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "2fd71231a039055c36a3c4855263c52e651966a3108b15b5f4d53ef65046d937"
+        },
+        {
+          "path": "internal/items/numbers.go",
+          "sha256": "141bfec9270fb22644886e71ff4cb1a0c88207db14978504bb540e7cd5023ccd"
+        },
+        {
+          "path": "internal/items/numbers_test.go",
+          "sha256": "ec1981d00b47e934ec76bab16db0988dc477d2d09320fd2fff990fb042a45917"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/planning_test.go",
+          "sha256": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "f3d48b2cfb4967c14bf5a3f182f6cfbd2dea9ae8aa1fd73067b97288e2444c97"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "deb8b80b7907e0105732459142c82791db8a5c7cd322a42c64d0b8f322bdeddc"
+        }
+      ]
     },
     {
       "id": 4,

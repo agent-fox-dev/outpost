@@ -339,3 +339,11 @@ func RecordSpecProblem(ctx context.Context, q execer, id, version, problem strin
 		version, problem, id)
 	return err
 }
+
+// RecordSpecVersion records on workspace id the supported version of
+// speca an item session found, clearing the problem one found before.
+func RecordSpecVersion(ctx context.Context, q execer, id, version string) error {
+	_, err := q.ExecContext(ctx, `UPDATE outpost_workspaces SET spec_version = ?, spec_supported = 1, spec_problem = ''
+		WHERE id = ? AND (spec_version <> ? OR spec_supported = 0 OR spec_problem <> '')`, version, id, version)
+	return err
+}

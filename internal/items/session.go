@@ -41,10 +41,6 @@ const (
 // Volume is item n's volume, which every session of the item mounts.
 func Volume(n int64) string { return fmt.Sprintf("outpost-item-%d", n) }
 
-// MsgNoAccount is the failure of a session whose owner has no claude-code
-// account.
-const MsgNoAccount = "the item's owner has no claude-code account; connect one and retry"
-
 // errStopping ends a session the server's shutdown stopped.
 var errStopping = errors.New("the item loop is shutting down")
 
@@ -83,10 +79,12 @@ type Turn struct {
 
 // stepRun is what a step does in its session: the turn it gives the
 // agent, and what it does with the agent's last text once the branch is
-// pushed.
+// pushed; or, for a step that runs no agent, check, which runs once the
+// item's branch is checked out.
 type stepRun struct {
 	turn  func(ctx context.Context, h *Handlers, s *session) (Turn, error)
 	after func(ctx context.Context, h *Handlers, s *session, text string) error
+	check func(ctx context.Context, h *Handlers, s *session) error
 }
 
 // steps are the steps' runs, by step; packages of a later step add
@@ -158,7 +156,7 @@ func (h *Handlers) begin(ctx context.Context, s *session) error {
 			VALUES (?, ?, ?, 'running', ?)`, s.id, s.item.Number, string(s.step), format(clock.From(ctx)())); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE outpost_items SET step_due = '',
+		_, err := tx.ExecContext(ctx, `UPDATE outpost_items SET step_due = '', waits_noticed = 0,
 			proxy_secret = CASE proxy_secret WHEN '' THEN ? ELSE proxy_secret END WHERE number = ?`,
 			hex.EncodeToString(secret), s.item.Number)
 		return err
@@ -203,6 +201,9 @@ func (h *Handlers) run(ctx context.Context, s *session) (string, error) {
 	if problem != "" {
 		return "", &refusal{version: version, problem: problem}
 	}
+	if err := workspaces.RecordSpecVersion(ctx, h.DB.SqlDB, s.item.WorkspaceID, version); err != nil {
+		return "", err
+	}
 	if s.hub, err = h.OpenHub(ws.Spec); err != nil {
 		return "", err
 	}
@@ -212,6 +213,9 @@ func (h *Handlers) run(ctx context.Context, s *session) (string, error) {
 	sr, ok := steps[s.step]
 	if !ok {
 		return "", fmt.Errorf("no session runs the step %s", s.step)
+	}
+	if sr.check != nil {
+		return "", sr.check(ctx, h, s)
 	}
 	turn, err := sr.turn(ctx, h, s)
 	if err != nil {
@@ -236,7 +240,7 @@ func (h *Handlers) run(ctx context.Context, s *session) (string, error) {
 // the egress proxy's CA.
 func (h *Handlers) prepare(ctx context.Context, s *session) error {
 	if err := h.must(ctx, s, "preparing the volume", engine.ExecSpec{Cmd: []string{"sh", "-c", tasks.RootPreparation},
-		Env: map[string]string{"PATH": agent.Path}, User: rootUser}); err != nil {
+		Env: baseEnv(nil), User: rootUser}); err != nil {
 		return err
 	}
 	if err := h.must(ctx, s, "making HOME", engine.ExecSpec{Cmd: []string{"mkdir", "-p", agent.Home},
@@ -268,7 +272,7 @@ func (h *Handlers) prepare(ctx context.Context, s *session) error {
 // first session clones the default branch, on Parley from the item's
 // fork, with the hub's credential and nothing else; every session then
 // checks out what was pushed to the item's branch, or, before anything
-// was, starts the branch where the repository stands.
+// was, starts the branch where the repository stands and pushes it.
 func (h *Handlers) checkout(ctx context.Context, s *session) error {
 	code, _, err := h.runExec(ctx, s.container, engine.ExecSpec{
 		Cmd: []string{"test", "-d", agent.Workdir}, Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User,
@@ -293,7 +297,7 @@ func (h *Handlers) checkout(ctx context.Context, s *session) error {
 		Cmd: []string{"sh", "-c", `if git ls-remote --exit-code --heads origin "$0" >/dev/null; then
   git fetch --quiet origin "+refs/heads/$0:refs/remotes/origin/$0" && git checkout --quiet -B "$0" "origin/$0"
 else
-  rc=$?; [ "$rc" -eq 2 ] || exit "$rc"; git checkout --quiet -B "$0"
+  rc=$?; [ "$rc" -eq 2 ] || exit "$rc"; git checkout --quiet -B "$0" && git push --quiet origin "$0"
 fi`, s.item.Branch},
 		Env: baseEnv(s.hub.CloneEnv()), Workdir: agent.Workdir, User: agent.User,
 	})
@@ -340,8 +344,8 @@ func (h *Handlers) push(ctx context.Context, s *session) error {
 // text once its result came. The run is closed after its result.
 func (h *Handlers) agentTurn(ctx context.Context, s *session, t Turn) (string, error) {
 	account, err := accounts.Resolve(ctx, h.DB.SqlDB, s.item.OwnerID, accounts.AgentClaudeCode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", errors.New(MsgNoAccount)
+	if errors.Is(err, accounts.ErrNoAccount) {
+		return "", errors.New(MsgConnectAccount)
 	}
 	if err != nil {
 		return "", err
@@ -414,8 +418,7 @@ func (h *Handlers) modelFor(ctx context.Context, s *session, role string) (strin
 		return m.Model, nil
 	}
 	return "", AddNotice(ctx, h.DB.SqlDB, s.item.Number, fmt.Sprintf(
-		"the %s model %s is of provider %s, which item sessions do not run; claude-code's default model runs instead",
-		role, m.Model, m.Provider))
+		"%s model %s of provider %s cannot run an item session; using the default", role, m.Model, m.Provider))
 }
 
 // writeFile writes a file of the turn under FilesDir.

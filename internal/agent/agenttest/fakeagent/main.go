@@ -450,8 +450,6 @@ func claude(args []string) int {
 		return usage("stream-json output needs -p and --verbose")
 	case values["--input-format"] != "stream-json" || values["--output-format"] != "stream-json":
 		return usage("want --input-format stream-json and --output-format stream-json")
-	case values["--model"] == "":
-		return usage("no --model")
 	case (values["--session-id"] == "") == (values["--resume"] == ""):
 		return usage("want one of --session-id and --resume")
 	}
@@ -574,9 +572,13 @@ func (a *claudeAgent) say(text string) {
 
 func (a *claudeAgent) turn(text string) {
 	start := time.Now()
+	notePrompt(text)
 	answer := "echo: " + text
 	isError := false
 	d := parse(text)
+	if planned, ok := planOrReview(text); ok {
+		answer, d = planned, directive{}
+	}
 	parts := strings.Split(text, " ; ")
 	if _, _, ok := toolCall(parse(parts[0])); ok {
 		// A prompt of tool calls is split into its commands at ' ; '.
@@ -929,8 +931,6 @@ func review(print bool, values map[string]string, positional []string) int {
 		return usage("--output-format json needs -p")
 	case len(positional) != 1:
 		return usage("want one prompt, got %d", len(positional))
-	case values["--model"] == "":
-		return usage("no --model")
 	}
 	start := time.Now()
 	wd, _ := os.Getwd()

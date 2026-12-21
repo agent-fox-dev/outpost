@@ -392,6 +392,9 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 // sessions a stopped server left running and starts the item loop, which
 // Shutdown, or the end of Start, stops.
 func startItems(ctx context.Context, api *apikit.Server, h *items.Handlers) {
+	// Every request's context carries the item handlers, which the answers
+	// of item decisions act through.
+	api.Echo().Use(h.Middleware)
 	h.Register(api.APIGroup())
 	h.RecoverAtStart(ctx)
 	h.StartLoop()

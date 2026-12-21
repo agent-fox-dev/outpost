@@ -2838,6 +2838,29 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /items/{n}/plan:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: planItem
+      summary: Start planning a work item
+      description: |
+        The owner or an Admin starts the planning of a new item: it is
+        planning, and its planner session waits for the item loop. The
+        planner runs claude-code on the owner's account with the prompt
+        /af-spec <the item's text> --unattended --number <NN> --no-activate
+        --result <file> (and --defect for a defect), followed by the item's
+        pending notes. A workspace whose speca cannot run item sessions
+        answers 409 with its spec problem, an owner without a claude-code
+        account 409 "connect an account for claude-code", and an item
+        that is not new, or is held, 409 "item is <state or hold>".
+      responses:
+        "202": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /items/{n}/pause:
     parameters:
       - $ref: "#/components/parameters/ItemNumber"
@@ -2894,7 +2917,11 @@ paths:
     post:
       operationId: giveBackItem
       summary: Give a taken-over work item back to Outpost
-      description: The owner or an Admin clears the hold taken_over; any other answers 409 "item is <state or hold>".
+      description: |
+        The owner or an Admin clears the hold taken_over; any other answers
+        409 "item is <state or hold>". An item given back while it plans
+        reads its pushed head: a package of the item that validates there
+        is reviewed, else the item plans again.
       responses:
         "200": { $ref: "#/components/responses/Item" }
         "401": { $ref: "#/components/responses/Error" }

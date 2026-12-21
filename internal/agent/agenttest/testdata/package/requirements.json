@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "00",
+  "spec_name": "greeting",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Greeting",
+      "rationale": "The reader is greeted by name.",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event",
+          "trigger": "the program is given a name",
+          "system": "the program",
+          "action": "print hello, <name>",
+          "check": {"kind": "unit", "pseudocode": "in internal/a/a_test.go, TestGreet: Greet(\"ada\") == \"hello, ada\""}
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A reader is greeted",
+      "steps": [{"actor": "reader", "action": "runs the program with a name"}, {"actor": "program", "action": "prints the greeting"}],
+      "smoke": {"kind": "e2e", "pseudocode": "run the program with ada; its output is hello, ada"}
+    }
+  ]
+}

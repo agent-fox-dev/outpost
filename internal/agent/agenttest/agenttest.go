@@ -69,6 +69,7 @@ package agenttest
 
 import (
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -177,11 +178,22 @@ func build() (string, error) {
 	src := filepath.Join(here, "fakeagent")
 	h := sha256.New()
 	fmt.Fprintln(h, runtime.Version(), os.Getenv("GOFLAGS"))
-	for _, f := range []string{file, filepath.Join(src, "main.go")} {
+	// The fake is built from its own files, this package's and the fixture
+	// package it embeds.
+	sources, err := filepath.Glob(filepath.Join(src, "*.go"))
+	if err != nil {
+		return "", err
+	}
+	fixtures, err := filepath.Glob(filepath.Join(here, "testdata", "package", "*"))
+	if err != nil {
+		return "", err
+	}
+	for _, f := range append(append([]string{file}, sources...), fixtures...) {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return "", err
 		}
+		fmt.Fprintln(h, filepath.Base(f))
 		h.Write(data)
 	}
 	dir := filepath.Join(os.TempDir(), "outpost-fakeagent-"+hex.EncodeToString(h.Sum(nil))[:16])
@@ -322,4 +334,80 @@ func buildSpeca() (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+//go:embed testdata/package
+var packageFS embed.FS
+
+// PackageFiles are the files of the fixture package the fake planner
+// writes, by name: a valid package, spec_id "00" and spec_name greeting,
+// whose task touches internal/a/a.go and docs/b.md.
+func PackageFiles() map[string]string {
+	out := map[string]string{}
+	entries, _ := packageFS.ReadDir("testdata/package")
+	for _, e := range entries {
+		data, err := packageFS.ReadFile("testdata/package/" + e.Name())
+		if err == nil {
+			out[e.Name()] = string(data)
+		}
+	}
+	return out
+}
+
+// PackageName is the spec_name of the fixture package.
+const PackageName = "greeting"
+
+// The files in the agent's HOME that script the fake planner, the fake
+// reviewer and the fake speca, and the one the fake agent appends every
+// prompt to.
+const (
+	AfSpecFile   = ".fake-afspec"
+	ReviewFile   = ".fake-review"
+	ValidateFile = ".fake-validate"
+	PromptsFile  = ".fake-prompts"
+)
+
+// AfSpec is the fake planner's script, in AfSpecFile: what the fake does
+// when its prompt starts with /af-spec. With no script it writes the
+// fixture package and reports it written.
+type AfSpec struct {
+	// Outcome is the result's outcome; "" is written. An outcome
+	// beginning refused_ writes nothing but the result.
+	Outcome string `json:"outcome,omitempty"`
+	// Reason is the result's reason.
+	Reason string `json:"reason,omitempty"`
+	// Fixture is "" for the fixture package, "none" for no package.
+	Fixture string `json:"fixture,omitempty"`
+	// RemainingScopes are the result's remaining_scopes.
+	RemainingScopes []Scope `json:"remaining_scopes,omitempty"`
+	// Dirty leaves the package uncommitted.
+	Dirty bool `json:"dirty,omitempty"`
+	// NoResult writes no result file.
+	NoResult bool `json:"no_result,omitempty"`
+	// Sleep is how long, in seconds, the fake works before it writes.
+	Sleep float64 `json:"sleep,omitempty"`
+}
+
+// Scope is a scope af-spec did not write.
+type Scope struct {
+	Name    string `json:"name"`
+	Summary string `json:"summary"`
+	Text    string `json:"text"`
+}
+
+// ReviewAnswer is one answer of the fake reviewer, in the JSON array of
+// ReviewFile, taken in order: Raw is answered as it is, else the verdict
+// and findings as JSON. When the file is absent or used up the fake
+// agrees.
+type ReviewAnswer struct {
+	Verdict  string          `json:"verdict,omitempty"`
+	Findings []ReviewFinding `json:"findings,omitempty"`
+	Raw      string          `json:"raw,omitempty"`
+}
+
+// ReviewFinding is a finding of the fake reviewer.
+type ReviewFinding struct {
+	Text      string `json:"text"`
+	Criterion string `json:"criterion,omitempty"`
+	Task      int    `json:"task,omitempty"`
 }

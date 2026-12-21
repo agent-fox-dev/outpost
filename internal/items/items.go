@@ -277,6 +277,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/resume", h.write(h.act(EventResume, "resumed")))
 	g.POST("/:n/abandon", h.write(h.act(EventAbandon, "abandoned")))
 	g.POST("/:n/give-back", h.write(h.act(EventGiveBack, "given back")))
+	g.POST("/:n/plan", h.write(h.plan))
 	g.POST("/:n/notes", h.write(h.postNote))
 	g.GET("/:n/thread", h.read(h.thread))
 }
@@ -702,12 +703,13 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 	}
 }
 
-// givenBack queues the planner of an item given back while it plans.
+// givenBack has an item given back while it plans read its pushed head,
+// which reviews a package that validates there, else plans again.
 func (h *Handlers) givenBack(ctx context.Context, tx *sql.Tx, it Item) error {
 	if it.State != StatePlanning {
 		return nil
 	}
-	return setDue(ctx, tx, it.Number, StepPlanner)
+	return setDue(ctx, tx, it.Number, StepGivenBack)
 }
 
 // patch serves PATCH /items/:n {owner, mode}: mode must be full; an Admin
