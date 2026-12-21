@@ -366,7 +366,6 @@ func (g *gitHub) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
 	return res, nil
 }
 
-
 // ChangeVersion answers nil: a pull request has no versions.
 func (g *gitHub) ChangeVersion(context.Context, int, string) (*int, error) { return nil, nil }
 
@@ -406,4 +405,21 @@ func (g *gitHub) MarkReady(ctx context.Context, c Change) error {
 		return errors.New(msg)
 	}
 	return nil
+}
+
+// statusStates are the commit status states of a check's states.
+var statusStates = map[string]string{CheckPending: "pending", CheckPassed: "success", CheckFailed: "failure"}
+
+// ReportCheck creates a commit status of c.SHA whose context is the
+// check's name and whose description is the summary's last
+// MaxStatusDescription characters: GitHub refuses a longer one.
+func (g *gitHub) ReportCheck(ctx context.Context, c Check) error {
+	state, ok := statusStates[c.Status]
+	if !ok {
+		return fmt.Errorf("no commit status state for the check state %q", c.Status)
+	}
+	_, err := g.call.json(ctx, http.MethodPost, g.url("/statuses/"+url.PathEscape(c.SHA)), map[string]string{
+		"state": state, "context": c.Name, "description": lastRunes(c.Summary, MaxStatusDescription),
+	}, nil, nil)
+	return err
 }

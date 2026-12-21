@@ -603,7 +603,8 @@ func (h *Handlers) must(ctx context.Context, s *session, what string, spec engin
 
 // runExec runs an exec to its end with stdin as its input, its standard
 // error merged into its output, and answers its exit code and the end of
-// its output.
+// its output. A session that stops, its context done, kills the exec and
+// answers the context's error.
 func (h *Handlers) runExec(ctx context.Context, id string, spec engine.ExecSpec, stdin []byte) (int, string, error) {
 	spec.MergeStderr = true
 	proc, err := h.engine().Exec(ctx, id, spec)
@@ -616,8 +617,20 @@ func (h *Handlers) runExec(ctx context.Context, id string, spec engine.ExecSpec,
 		}
 		_ = proc.Stdin().Close()
 	}()
+	ended := make(chan struct{})
+	defer close(ended)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = proc.Kill()
+		case <-ended:
+		}
+	}()
 	out, _ := io.ReadAll(proc.Stdout())
 	code, err := proc.Wait()
+	if ctx.Err() != nil {
+		return code, string(out), ctx.Err()
+	}
 	return code, string(out), err
 }
 

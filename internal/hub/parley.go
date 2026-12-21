@@ -647,7 +647,6 @@ func (p *parley) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
 	return res, nil
 }
 
-
 // ChangeVersion asks the hub which change and version have the commit
 // sha as their head, GET .../changes/by-commit/{sha} answering {change,
 // version, landed}; a 404 (change_not_found) is no version, as is an
@@ -676,5 +675,12 @@ func (p *parley) ChangeVersion(ctx context.Context, change int, sha string) (*in
 // {"state": "open"}.
 func (p *parley) MarkReady(ctx context.Context, c Change) error {
 	_, err := p.call.do(ctx, http.MethodPatch, p.url("/changes/"+strconv.Itoa(c.Number)), map[string]string{"state": "open"}, nil)
+	return err
+}
+
+// ReportCheck puts the check's state on the change's version.
+func (p *parley) ReportCheck(ctx context.Context, c Check) error {
+	_, err := p.call.do(ctx, http.MethodPut, p.url("/changes/"+strconv.Itoa(c.Change)+"/checks/"+url.PathEscape(c.Name)),
+		map[string]any{"status": c.Status, "version": c.HubVersion, "summary": c.Summary}, nil)
 	return err
 }

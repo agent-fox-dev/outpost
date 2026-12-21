@@ -357,7 +357,9 @@ func (h *Handlers) unchangedRework(ctx context.Context, s *session, last *Versio
 }
 
 // recordVersion records the head as the item's next version and moves
-// the item to reviewing, its gate due. At its first version an item with
+// the item to reviewing, its gate due; a version touching a path a
+// protected path blocks is neither gated nor reviewed, and its owner is
+// asked what to do with it. At its first version an item with
 // no change has its draft change opened (a hub without changes leaves it
 // none, with no notice); a draft change is then marked ready, once: a hub
 // refusing that leaves it a draft, with a notice. On Parley the version
@@ -383,6 +385,14 @@ func (h *Handlers) recordVersion(ctx context.Context, s *session, head string) e
 			change.Draft, store = false, true
 		}
 	}
+	blocked, err := h.blockingPaths(ctx, s, head)
+	if err != nil {
+		return err
+	}
+	gate, review := CheckPending, CheckPending
+	if len(blocked) > 0 {
+		gate, review = GateBlocked, ReviewSkipped
+	}
 	var hubVersion *int
 	asks := -1
 	if s.ws.Hub == hub.KindParley && change != nil {
@@ -394,7 +404,7 @@ func (h *Handlers) recordVersion(ctx context.Context, s *session, head string) e
 			asks = 0
 		}
 	}
-	err := events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		if ok, err := live(ctx, tx, it.Number); err != nil || !ok {
 			return err
 		}
@@ -404,7 +414,8 @@ func (h *Handlers) recordVersion(ctx context.Context, s *session, head string) e
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO outpost_item_versions (item_number, version, sha, hub_version, hub_version_asks,
-			created_at) VALUES (?, ?, ?, ?, ?, ?)`, it.Number, number, head, hubVersion, asks, format(clock.From(ctx)())); err != nil {
+			gate, review, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, it.Number, number, head, hubVersion, asks, gate, review,
+			format(clock.From(ctx)())); err != nil {
 			return err
 		}
 		if store {
@@ -424,7 +435,16 @@ func (h *Handlers) recordVersion(ctx context.Context, s *session, head string) e
 		if err := Move(ctx, tx, it.Number, EventCounted); err != nil {
 			return err
 		}
-		if err := setDue(ctx, tx, it.Number, StepGate); err != nil {
+		if len(blocked) > 0 {
+			if _, err := decisions.Create(ctx, tx, decisions.New{
+				Kind: "blocked", ItemRef: Ref(it.Number), To: it.OwnerID,
+				Title: fmt.Sprintf("Version %d of item %d touches a blocked path", number, it.Number),
+				Body:  blockedBody(blocked),
+			}); err != nil {
+				return err
+			}
+			notices = append(notices, fmt.Sprintf("version %d touches a blocked path; it is neither gated nor reviewed", number))
+		} else if err := setDue(ctx, tx, it.Number, StepGate); err != nil {
 			return err
 		}
 		for _, notice := range append([]string{fmt.Sprintf("version %d counted at %s", number, short(head))}, notices...) {

@@ -11,6 +11,13 @@
 //	                            tasks: [{id, title, state}]}}: depends_on the specs of tasks.json's
 //	                            dependencies, the tasks those of tasks.json with their states in
 //	                            progress.json's array {tasks: [{id, state}]}, pending when absent
+//	speca <NN> --gate full --timeout <d>
+//	                            {ok, result: {gate: {level, verdict, reason, commands: [{name, exit_code, tail}]}}}:
+//	                            the next entry of $HOME/.fake-gate, a JSON array of {verdict, reason,
+//	                            commands, exit, error} taken in order (counted in .fake-gate.used),
+//	                            waiting up to 30 s for one; an entry with exit answers {ok: false,
+//	                            error: {stage, message: error}} and exits with it. Each run writes a
+//	                            marker in $XDG_STATE_HOME and fails "state not empty" when it finds one.
 package main
 
 import (
@@ -54,6 +61,8 @@ func run(args []string) int {
 		return validate(dir)
 	case len(args) == 3 && args[1] == "--status" && args[2] == "active":
 		return activate(dir)
+	case len(args) == 5 && args[1] == "--gate" && args[2] == "full" && args[3] == "--timeout":
+		return gate()
 	}
 	return fail("speca: the fake does not take %q", strings.Join(args, " "))
 }
@@ -210,4 +219,96 @@ func activate(dir string) int {
 		return answerError("write", err.Error(), 1)
 	}
 	return answer(map[string]any{"spec_dir": dir, "status": "active", "intent_hash": hash})
+}
+
+// gateMarker is the file each gate run leaves in XDG_STATE_HOME, where
+// speca would record a pass it reuses.
+const gateMarker = "fake-speca-gate-ran"
+
+// gateWait is how long the gate waits for an entry of its queue.
+const gateWait = 30 * time.Second
+
+// gateEntry is an entry of the gate's queue in $HOME/.fake-gate.
+type gateEntry struct {
+	Verdict  string `json:"verdict"`
+	Reason   string `json:"reason,omitempty"`
+	Commands []struct {
+		Name     string `json:"name"`
+		ExitCode *int   `json:"exit_code,omitempty"`
+		Tail     string `json:"tail,omitempty"`
+	} `json:"commands,omitempty"`
+	Exit  int    `json:"exit,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// gate answers the next entry of the gate's queue, after checking that
+// XDG_STATE_HOME holds no earlier run's state.
+func gate() int {
+	state := os.Getenv("XDG_STATE_HOME")
+	if state == "" {
+		return gateResult(map[string]any{"verdict": "fail",
+			"commands": []any{map[string]any{"name": "all_tests", "exit_code": 1, "tail": "XDG_STATE_HOME is not set"}}})
+	}
+	marker := filepath.Join(state, gateMarker)
+	if _, err := os.Stat(marker); err == nil {
+		return gateResult(map[string]any{"verdict": "fail",
+			"commands": []any{map[string]any{"name": "all_tests", "exit_code": 1, "tail": "state not empty"}}})
+	}
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		return answerError("gate", err.Error(), 1)
+	}
+	if err := os.WriteFile(marker, []byte("ran\n"), 0o644); err != nil {
+		return answerError("gate", err.Error(), 1)
+	}
+	entry, err := nextGate()
+	if err != nil {
+		return answerError("gate", err.Error(), 1)
+	}
+	if entry.Exit != 0 {
+		return answerError("gate", entry.Error, entry.Exit)
+	}
+	g := map[string]any{"level": "full", "verdict": entry.Verdict}
+	if entry.Reason != "" {
+		g["reason"] = entry.Reason
+	}
+	if entry.Commands != nil {
+		g["commands"] = entry.Commands
+	} else {
+		g["commands"] = []any{}
+	}
+	return gateResult(g)
+}
+
+func gateResult(g map[string]any) int {
+	return answer(map[string]any{"gate": g})
+}
+
+// nextGate takes the next entry of the gate's queue in HOME, counting the
+// entries taken in a file beside it, and waits up to gateWait for one when
+// the queue is used up.
+func nextGate() (gateEntry, error) {
+	path := filepath.Join(os.Getenv("HOME"), ".fake-gate")
+	deadline := time.Now().Add(gateWait)
+	for {
+		var entries []gateEntry
+		if data, err := os.ReadFile(path); err == nil {
+			if err := json.Unmarshal(data, &entries); err != nil {
+				return gateEntry{}, fmt.Errorf("the gate's queue is not JSON: %w", err)
+			}
+		}
+		used := 0
+		if data, err := os.ReadFile(path + ".used"); err == nil {
+			fmt.Sscan(strings.TrimSpace(string(data)), &used)
+		}
+		if used < len(entries) {
+			if err := os.WriteFile(path+".used", []byte(fmt.Sprint(used+1)), 0o644); err != nil {
+				return gateEntry{}, err
+			}
+			return entries[used], nil
+		}
+		if time.Now().After(deadline) {
+			return gateEntry{}, fmt.Errorf("no entry in .fake-gate")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

@@ -220,18 +220,9 @@ func TestVersions_Counted(t *testing.T) {
 
 		// A second version gets the change's next version, and the change
 		// is not marked ready again.
+		f.gateQueue(t, n, agenttest.Gate{Verdict: "pass"}, agenttest.Gate{Verdict: "pass"})
 		f.afImpl(t, n, agenttest.AfImpl{Files: greeting("hello"), Done: true}, agenttest.AfImpl{Files: greeting("hello again")})
-		// The rework is made due by hand, once no gate of the version runs.
-		eventually(t, 20*time.Second, "the rework is due", func() bool {
-			res, err := f.DB().SqlDB.Exec(`UPDATE outpost_items SET state = 'implementing', step_due = 'rework', failed_step = '',
-				findings = ? WHERE number = ? AND state = 'reviewing' AND (step_due = 'gate' OR failed_step = 'gate')`,
-				`[{"id":"R1-1","source":"review","text":"say it again"}]`, n)
-			if err != nil {
-				t.Fatal(err)
-			}
-			changed, _ := res.RowsAffected()
-			return changed == 1
-		})
+		f.makeReworkDue(t, n, `[{"id":"R1-1","source":"review","text":"say it again"}]`)
 		eventually(t, 30*time.Second, "the second version is counted", func() bool { return len(f.versions(t, n)) == 2 })
 		v2 := f.versions(t, n)[1]
 		if v2.Version != 2 || v2.SHA != p.Repo(fork).Head(branch) || v2.HubVersion == nil || *v2.HubVersion != 2 {
@@ -313,9 +304,9 @@ func TestVersions_None(t *testing.T) {
 	f := newImplementFixture(t)
 	findings := []items.Finding{{ID: "G1-1", Source: "gate", Text: "the gate failed"}}
 	twoTasks := map[string]*string{
-		".specs/02_greeting/tasks.json": agenttest.Text(`{"spec_id":"02","spec_name":"greeting","schema_version":3,"dependencies":[{"spec":"01","reason":"base"}],"tasks":[{"id":1,"title":"Task 1"},{"id":2,"title":"Task 2"}]}` + "\n"),
+		".specs/02_greeting/tasks.json":    agenttest.Text(`{"spec_id":"02","spec_name":"greeting","schema_version":3,"dependencies":[{"spec":"01","reason":"base"}],"tasks":[{"id":1,"title":"Task 1"},{"id":2,"title":"Task 2"}]}` + "\n"),
 		".specs/02_greeting/progress.json": agenttest.Text(`{"spec_id":"02","spec_name":"greeting","schema_version":3,"tasks":[{"id":1,"state":"done"}]}` + "\n"),
-		"greeting.txt": agenttest.Text("half\n"),
+		"greeting.txt":                     agenttest.Text("half\n"),
 	}
 	cases := []struct {
 		name   string

@@ -400,6 +400,33 @@ type AfImpl struct {
 	Sleep   float64       `json:"sleep,omitempty"`
 }
 
+// GateFile is the fake speca's gate queue in the agent's HOME: a JSON
+// array of Gate, taken in order, one per speca --gate full, which waits
+// up to 30 s for an entry when the queue is used up.
+const GateFile = ".fake-gate"
+
+// Gate is what the fake speca's --gate full answers: speca's result
+// {gate: {verdict, reason, commands}}, or, with Exit, speca's error
+// envelope with the message Error and that exit code.
+type Gate struct {
+	Verdict  string        `json:"verdict,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Commands []GateCommand `json:"commands,omitempty"`
+	Exit     int           `json:"exit,omitempty"`
+	Error    string        `json:"error,omitempty"`
+}
+
+// GateCommand is a command of the gate: its name, its exit code (nil for
+// one the timeout ended) and the last lines of its output.
+type GateCommand struct {
+	Name     string `json:"name"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Tail     string `json:"tail,omitempty"`
+}
+
+// Code is a pointer to the exit code c.
+func Code(c int) *int { return &c }
+
 // AfImplReply is a rework's reply to a finding.
 type AfImplReply struct {
 	ID     string `json:"id"`

@@ -86,6 +86,8 @@ type Options struct {
 	// proxy.
 	EgressPort func() string
 	SessionURL func() string
+	// GateTimeout bounds the gate of a version; zero means GateTimeout.
+	GateTimeout time.Duration
 }
 
 // Handlers serves the item routes and runs the items' sessions.

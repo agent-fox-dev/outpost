@@ -3,7 +3,7 @@
   "spec_id": "12",
   "spec_name": "implementation_gate_and_review",
   "schema_version": 3,
-  "updated_at": "2026-12-21T20:15:51Z",
+  "updated_at": "2026-12-21T20:34:15Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
@@ -309,7 +309,99 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "changed_after_red": "gofmt aligned a struct literal's fields; the findings helper used by the other test now waits for a file that parses",
+          "tests": [
+            {
+              "test": "./internal/items:TestGate_Reports",
+              "failed": {
+                "at": "2026-12-21T20:21:56Z",
+                "tree": "f74296eda83ebd3ec8abc225ca3a512908e6bbb7",
+                "commit": "0437a577e0d3f5963e08f18a37b64141ad8156e9",
+                "patch": "26a3b7c0e233fb99d1294a569d2c40b6657bffba3656aefbf08487caa7d8e4b9"
+              },
+              "passed": {
+                "at": "2026-12-21T20:34:08Z",
+                "tree": "e5668fbfd9fcb7099147957a4cf6a1743a25e1a8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/gate_test.go",
+              "red": "c93ee24ccf579f39b4c2bf473a97baff0164fb2adb2c5cba626338e775e09825",
+              "green": "cb2231c9a1182df5374e3940fef5e2f7fc7c230f92f4f5e84a4246af06731637"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "the findings helper read the rework's findings file while it was being written; it now waits until the file parses",
+          "tests": [
+            {
+              "test": "./internal/items:TestGate_Blocked",
+              "failed": {
+                "at": "2026-12-21T20:21:56Z",
+                "tree": "f74296eda83ebd3ec8abc225ca3a512908e6bbb7",
+                "commit": "0437a577e0d3f5963e08f18a37b64141ad8156e9",
+                "patch": "26a3b7c0e233fb99d1294a569d2c40b6657bffba3656aefbf08487caa7d8e4b9"
+              },
+              "passed": {
+                "at": "2026-12-21T20:34:08Z",
+                "tree": "e5668fbfd9fcb7099147957a4cf6a1743a25e1a8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/gate_test.go",
+              "red": "c93ee24ccf579f39b4c2bf473a97baff0164fb2adb2c5cba626338e775e09825",
+              "green": "cb2231c9a1182df5374e3940fef5e2f7fc7c230f92f4f5e84a4246af06731637"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/agent/agenttest/fakespeca/main.go",
+          "sha256": "cbe2f01d7fa48da6d83feaf98176cfed14c37a6e2c3308ce4599c780b128437b"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "b9286cbd9b5f69dfc11c8860ef6c0e3d40ccb98adbe7b54da25cf00aa2417fda"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "e70be98334eea3c756e748fc903a3921dc6cf02e5106aec24f4dfd3701d77b7f"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "ce6fa27d79166e22dcb18a30ce1ec556e7c71025e3c03bd2cd039ce7a3dd560e"
+        },
+        {
+          "path": "internal/items/gate.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/gate_test.go",
+          "sha256": "c93ee24ccf579f39b4c2bf473a97baff0164fb2adb2c5cba626338e775e09825"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "899d48e0c48acb4843bad8b05de489fe8716fef36c5d95539eea1b47fb56d951"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "42847453004977eca8915d5de82d3532d70eb27a04f0b68abf0353dc46bf059d"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "ebe8edde7a75efba6cff103b593184c9cebd836185f77a2bb1f9226d5c8d0fa7"
+        }
+      ]
     },
     {
       "id": 4,
