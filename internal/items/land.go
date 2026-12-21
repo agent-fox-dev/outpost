@@ -221,12 +221,12 @@ func before(ctx context.Context, q Querier, m int64, it Item) bool {
 }
 
 // landPass verifies the landed items of each workspace that has some,
-// reverts the landings due to be, then attempts the landing of its first
-// waiting item, in a goroutine of
+// reverts the landings due to be, publishes the verified ones, then
+// attempts the landing of its first waiting item, in a goroutine of
 // the workspace's own unless one runs; with wait it waits for them.
 func (h *Handlers) landPass(ctx context.Context, wait bool) {
 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT DISTINCT workspace_id FROM outpost_items WHERE (`+waitsClause+`)
-		OR `+verifying+` OR revert_due = 1 ORDER BY workspace_id`)
+		OR `+verifying+` OR revert_due = 1 OR `+publishing+` ORDER BY workspace_id`)
 	if err != nil {
 		h.log().Warn("items: reading the landings", "error", err)
 		return
@@ -270,6 +270,9 @@ func (h *Handlers) landPass(ctx context.Context, wait bool) {
 			}
 			if err := h.revertWorkspace(wctx, id); err != nil {
 				h.log().Warn("items: reverting a landing", "workspace", id, "error", err)
+			}
+			if err := h.publishWorkspace(wctx, id); err != nil {
+				h.log().Warn("items: publishing", "workspace", id, "error", err)
 			}
 			if err := h.landWorkspace(wctx, id); err != nil {
 				h.log().Warn("items: a landing", "workspace", id, "error", err)
@@ -321,7 +324,14 @@ func (h *Handlers) landWorkspace(ctx context.Context, wsID string) error {
 	}
 	sync, err := hb.Sync(ctx, ws.DefaultBranch)
 	if err != nil {
-		return fmt.Errorf("syncing %s: %w", ws.DefaultBranch, err)
+		return h.syncFailed(ctx, ws.ID, n, err)
+	}
+	if err := h.syncWorked(ctx, ws.ID); err != nil {
+		return err
+	}
+	if sync.Default == hub.SyncDiverged {
+		// The item waits on the answer: whyNot finds the decision open.
+		return h.askOrigin(ctx, ws.ID, n, "origin has diverged from "+ws.DefaultBranch)
 	}
 	if slices.Contains(syncKept, sync.Default) && tipUnchecked(w, sync) {
 		ok, reason, err := workspaces.RunHealth(ctx, h.engine(), hb, ws, sync.Tip)

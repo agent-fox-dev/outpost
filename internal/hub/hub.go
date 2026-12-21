@@ -367,7 +367,16 @@ type Hub interface {
 	// with its version and head. GitHub and Git have none and answer
 	// ErrRevertHere.
 	Revert(ctx context.Context, change int) (Change, error)
+	// PushDefault pushes the branch, without force, to origin where the
+	// hub keeps a copy of it: on Parley POST /branches/{branch}/push
+	// under SyncTimeout, answering its result (pushed, forced or
+	// up_to_date); a refusal is its error. GitHub and Git, which are
+	// origin, answer PushNotNeeded.
+	PushDefault(ctx context.Context, branch string) (string, error)
 }
+
+// PushNotNeeded is PushDefault's result on a hub that is origin.
+const PushNotNeeded = "not_needed"
 
 // ErrRevertHere is Revert's error on a hub that reverts nothing: Outpost
 // makes the revert commit itself.

@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-12-21T22:52:57Z",
+  "updated_at": "2026-12-21T23:06:33Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -588,7 +588,116 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "the GitHub case now looks for pushes alone: the health run's clone is a git request too",
+          "tests": [
+            {
+              "test": "./internal/items:TestPublish",
+              "failed": {
+                "at": "2026-12-21T22:56:18Z",
+                "tree": "ed33d2d847167becae8fd15de9e5a899312fcb8d",
+                "commit": "3202de07265cd9db3108f353141151abc7a54f04",
+                "patch": "00a69fad9b38f467f5ad40c1bf5e3faacc93c5b3fbb236c3e36bae096747bbe4"
+              },
+              "passed": {
+                "at": "2026-12-21T23:06:29Z",
+                "tree": "7a31509f1a2807782db95e299a1c3143388e0098"
+              }
+            },
+            {
+              "test": "./internal/items:TestPublish_Tokens",
+              "failed": {
+                "at": "2026-12-21T22:56:18Z",
+                "tree": "ed33d2d847167becae8fd15de9e5a899312fcb8d",
+                "commit": "3202de07265cd9db3108f353141151abc7a54f04",
+                "patch": "00a69fad9b38f467f5ad40c1bf5e3faacc93c5b3fbb236c3e36bae096747bbe4"
+              },
+              "passed": {
+                "at": "2026-12-21T23:06:29Z",
+                "tree": "7a31509f1a2807782db95e299a1c3143388e0098"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/publish_test.go",
+              "red": "d113d79469a5c17aaf5e146d62ba0d56a205a3681b86ca689da45aa38c1f3da9",
+              "green": "947b4a3a777c0851448f698e1ac96eda2c3bbe06f1a94ccc93bd9bb18ab086f1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "changed_after_red": "the GitHub case now looks for pushes alone: the health run's clone is a git request too",
+          "tests": [
+            {
+              "test": "./internal/items:TestPublish_Refused",
+              "failed": {
+                "at": "2026-12-21T22:56:18Z",
+                "tree": "ed33d2d847167becae8fd15de9e5a899312fcb8d",
+                "commit": "3202de07265cd9db3108f353141151abc7a54f04",
+                "patch": "00a69fad9b38f467f5ad40c1bf5e3faacc93c5b3fbb236c3e36bae096747bbe4"
+              },
+              "passed": {
+                "at": "2026-12-21T23:06:29Z",
+                "tree": "7a31509f1a2807782db95e299a1c3143388e0098"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/publish_test.go",
+              "red": "d113d79469a5c17aaf5e146d62ba0d56a205a3681b86ca689da45aa38c1f3da9",
+              "green": "947b4a3a777c0851448f698e1ac96eda2c3bbe06f1a94ccc93bd9bb18ab086f1"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "4f3f1fe5a3cbac3e70091d2bd99ef89a2ba31afab74f81c11675bb38b814dc95"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "9b790f53d9391b257c00d509b6e02ddbc94dbcefbd0095836fbc8482abb9fe63"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "9645204b5e72091f307f2501cd92ee8805c3f91838bce6258554351b0a7cd3ec"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "509b3b592366a4b9c3c213e781883cefccd7a9c6abe81709ee673cc45c3a37e7"
+        },
+        {
+          "path": "internal/items/publish.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/publish_test.go",
+          "sha256": "d113d79469a5c17aaf5e146d62ba0d56a205a3681b86ca689da45aa38c1f3da9"
+        },
+        {
+          "path": "internal/items/session.go",
+          "sha256": "98db857066cb9ef9d2c39ec949864920fbf8d44fd5ecab8d3119cf5c6e1bc75f"
+        },
+        {
+          "path": "internal/notify/notify.go",
+          "sha256": "632ff17fa1a1ec5e91500f8ceeeccd72f267231f3819abddec2b0516191519b0"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "361d89920414de262fad34e90c91461eecd3479017c7e7e38e65d0ef0720da9f"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "9aaefe3d8ad7b10acb6d972616b579571167f813fd56252725a4814efa5790bc"
+        }
+      ]
     },
     {
       "id": 6,

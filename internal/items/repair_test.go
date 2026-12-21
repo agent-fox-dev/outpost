@@ -92,8 +92,8 @@ func TestRepair_Heals(t *testing.T) {
 		t.Fatalf("the workspace is %s at %s after the repair's health passed, want green at %s", w.State, w.HealthySHA, landed)
 	}
 	for _, n := range []int64{first, repair} {
-		if it := f.item(t, n); it.State != items.StatePublishing {
-			t.Fatalf("item %d is %s after the repair, want publishing", n, it.State)
+		if !f.movedBy(t, n, items.StateVerifying, items.StatePublishing, items.EventHealthy) {
+			t.Fatalf("item %d did not move to publishing after the repair: %v", n, f.itemEvents(t, f.a.ID, items.EventTypeState, n))
 		}
 	}
 	if c := f.count(t, `SELECT COUNT(*) FROM outpost_items WHERE reverted_at IS NOT NULL`); c != 0 {
@@ -102,9 +102,11 @@ func TestRepair_Heals(t *testing.T) {
 
 	// Once the repaired item and the repair are published, the next
 	// item lands.
-	f.finish(t, first)
-	f.finish(t, repair)
-	f.landOnce()
+	for _, n := range []int64{first, repair} {
+		if it := f.item(t, n); it.State != items.StateDone {
+			t.Fatalf("item %d is %s, want done", n, it.State)
+		}
+	}
 	if got := landRequests(f.p); !slices.Equal(got, []int{5, 7, 6}) {
 		t.Fatalf("land requests %v, want item %d's change 6 last", got, third)
 	}

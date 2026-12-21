@@ -579,6 +579,20 @@ var schema = []string{
 	ended_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_item_sessions_item ON outpost_item_sessions (item_number, state)`,
+	// outpost_done_entries holds the entries of the inbox section done:
+	// an item of the member's that finished, its change (JSON, NULL for
+	// none), the commit its landing made and the tokens its sessions
+	// spent. The member removes an entry; the item keeps its history.
+	`CREATE TABLE IF NOT EXISTS outpost_done_entries (
+	id TEXT NOT NULL PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	item_number INTEGER NOT NULL,
+	change TEXT,
+	commit_sha TEXT NOT NULL,
+	tokens INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_done_entries_user ON outpost_done_entries (user_id, created_at)`,
 	// outpost_item_versions holds the versions Outpost counted of an
 	// item's branch, numbered from 1 per item: the head's sha, on Parley
 	// the change's version of it (NULL when the hub gave none),
@@ -740,6 +754,10 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_items", "health_output", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_items", "revert_due", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_items", "revert_sha", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_item_sessions.input_tokens and output_tokens sum the usage
+	// of the session's agent results, cache tokens left out.
+	{"outpost_item_sessions", "input_tokens", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_item_sessions", "output_tokens", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

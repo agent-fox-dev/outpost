@@ -55,6 +55,8 @@ const (
 	// RouteLand lands a change's version; RouteLandStatus reads a landing.
 	RouteLand       = "POST /api/v1/workspaces/{slug}/changes/{number}/land"
 	RouteLandStatus = "GET /api/v1/workspaces/{slug}/lands/{id}"
+	// RoutePush pushes a branch of the workspace to its origin.
+	RoutePush = "POST /api/v1/workspaces/{slug}/branches/{name}/push"
 	// RouteRevert opens a change that reverts a landed change's landing.
 	RouteRevert = "POST /api/v1/workspaces/{slug}/changes/{number}/revert"
 )
@@ -483,6 +485,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteLand, h.route(RouteLand, h.land))
 	mux.HandleFunc(RouteLandStatus, h.route(RouteLandStatus, h.landStatus))
 	mux.HandleFunc(RouteRevert, h.route(RouteRevert, h.revert))
+	mux.HandleFunc(RoutePush, h.route(RoutePush, h.push))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -1454,6 +1457,24 @@ func (h *Hub) merge(w http.ResponseWriter, ws *workspace, number int, id string)
 	}
 	h.mu.Unlock()
 	answer(w, http.StatusOK, map[string]any{"id": id, "state": "landed", "landed_sha": landed})
+}
+
+// push answers the push of a branch of the workspace to its origin as
+// pushed, at the branch's head; a branch the workspace lacks answers 404
+// branch_not_found. SetError answers a refusal.
+func (h *Hub) push(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	head := ws.repo.Head(name)
+	if head == "" {
+		fail(w, http.StatusNotFound, "branch_not_found", fmt.Sprintf("workspace %q has no branch %q", ws.slug, name))
+		return
+	}
+	answer(w, http.StatusOK, map[string]any{"branch": name, "sha": head, "remote": "origin",
+		"remote_url": "https://origin.example/" + ws.slug + ".git", "result": "pushed"})
 }
 
 // revert opens the change that reverts a landed change: the branch

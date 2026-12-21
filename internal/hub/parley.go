@@ -797,3 +797,18 @@ func (p *parley) Revert(ctx context.Context, change int) (Change, error) {
 	}
 	return Change{Number: c.Number, URL: c.URL, HubVersion: c.Version, SHA: c.HeadSHA}, nil
 }
+
+// PushDefault pushes the branch to origin through POST
+// /branches/{branch}/push, with no force, under syncTimeout: Parley gives
+// its push of origin two minutes.
+func (p *parley) PushDefault(ctx context.Context, branch string) (string, error) {
+	ctx, cancel := withDeadline(ctx, syncTimeout)
+	defer cancel()
+	var pushed struct {
+		Result string `json:"result"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url("/branches/"+url.PathEscape(branch)+"/push"), map[string]any{}, nil, &pushed); err != nil {
+		return "", err
+	}
+	return pushed.Result, nil
+}

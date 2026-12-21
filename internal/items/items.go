@@ -308,6 +308,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.GET("/:n/versions", h.read(h.listVersions))
 	g.GET("/:n/lands", h.read(h.listLands))
 	h.registerPromote(api)
+	h.registerDone(api)
 }
 
 // scope wraps a handler with the check of the scope items:<action>.

@@ -419,6 +419,7 @@ func (h *Handlers) agentTurn(ctx context.Context, s *session, t Turn) (string, e
 					text = v
 				}
 			case agent.KindResult:
+				h.addUsage(ctx, s, ev.Data["usage"])
 				if isErr, _ := ev.Data["is_error"].(bool); isErr {
 					return text, &turnFailed{subtype: fmt.Sprint(ev.Data["subtype"])}
 				}
@@ -519,6 +520,28 @@ func (h *Handlers) end(ctx context.Context, s *session, text string, err error) 
 	}
 	if err != nil {
 		h.log().Warn("items: ending a session", "item", s.item.Number, "step", s.step, "error", err)
+	}
+}
+
+// addUsage adds a result's usage, {input_tokens, output_tokens}, to the
+// session's tokens; a result without one adds nothing.
+func (h *Handlers) addUsage(ctx context.Context, s *session, usage any) {
+	u, ok := usage.(map[string]any)
+	if !ok {
+		return
+	}
+	count := func(k string) int64 {
+		switch v := u[k].(type) {
+		case int64:
+			return v
+		case float64:
+			return int64(v)
+		}
+		return 0
+	}
+	if _, err := h.DB.SqlDB.ExecContext(ctx, `UPDATE outpost_item_sessions SET input_tokens = input_tokens + ?,
+		output_tokens = output_tokens + ? WHERE id = ?`, count("input_tokens"), count("output_tokens"), s.id); err != nil {
+		h.log().Warn("items: recording a session's tokens", "item", s.item.Number, "error", err)
 	}
 }
 

@@ -87,8 +87,10 @@ func TestLand_Conditions(t *testing.T) {
 				landingItem = repaired
 			case holder != "none":
 				change++
+				// A paused item holding the landing: nothing of the pass
+				// moves it on.
 				other = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: change, p: f.p})
-				f.exec(t, `UPDATE outpost_items SET state = 'verifying' WHERE number = ?`, other)
+				f.exec(t, `UPDATE outpost_items SET hold = 'paused' WHERE number = ?`, other)
 				landingItem = other
 			}
 			change++

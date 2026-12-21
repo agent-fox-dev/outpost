@@ -459,3 +459,6 @@ func (g *gitHub) ReportCheck(ctx context.Context, c Check) error {
 
 // Revert answers ErrRevertHere: Outpost makes the revert commit itself.
 func (g *gitHub) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }
+
+// PushDefault answers PushNotNeeded: the repository is origin.
+func (*gitHub) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }

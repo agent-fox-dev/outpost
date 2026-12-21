@@ -36,12 +36,24 @@ func TestVerify_Passes(t *testing.T) {
 	if !found {
 		t.Fatalf("no health container ran the workspace's health command in /workspace: %+v", f.local.Runs()[before:])
 	}
-	if it := f.item(t, n); it.State != items.StatePublishing {
-		t.Fatalf("item %d is %s after its health passed, want publishing", n, it.State)
+	if !f.movedBy(t, n, items.StateVerifying, items.StatePublishing, items.EventHealthy) {
+		t.Fatalf("item %d did not move to publishing after its health passed: %v", n, f.itemEvents(t, f.a.ID, items.EventTypeState, n))
 	}
 	if w := f.workspaceRow(t, f.pID); w.HealthySHA != landed || w.State != "green" {
 		t.Fatalf("the workspace is %s with the healthy head %s, want green at %s", w.State, w.HealthySHA, landed)
 	}
+}
+
+// movedBy reports whether item n moved from one state to another by the
+// event.
+func (f *fixture) movedBy(t *testing.T, n int64, from, to, event string) bool {
+	t.Helper()
+	for _, e := range f.itemEvents(t, f.a.ID, items.EventTypeState, n) {
+		if e["from"] == from && e["to"] == to && e["event"] == event {
+			return true
+		}
+	}
+	return false
 }
 
 // readyItemOn stores the next item of A ready on the workspace, its
