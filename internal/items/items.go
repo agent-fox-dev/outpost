@@ -118,6 +118,14 @@ type Item struct {
 	ReviewRound   int
 	FindingsCount int
 	Change        *Change
+	// BaseSHA is the commit the item's work is counted from; "" before
+	// its first implementer.
+	BaseSHA string
+	// DepsCheckedAt is the default branch's head the item's dependencies
+	// were last checked at, and DepsWaiting the first that was not
+	// finished then; "" for none.
+	DepsCheckedAt string
+	DepsWaiting   string
 	CreatedAt     string
 	UpdatedAt     string
 	// Running is true while a session of the item runs.
@@ -134,7 +142,7 @@ type Querier interface {
 // session of it runs.
 const itemColumns = `number, workspace_id, kind, title, text, state, hold, owner_id, package, package_number, branch,
 	fork_url, plan_approval, issue, COALESCE(source_task, 0), COALESCE(parent, 0), mode, failed_step, step_due,
-	waits_noticed, review_round, findings_count, change, created_at, updated_at,
+	waits_noticed, review_round, findings_count, change, base_sha, deps_checked_at_sha, deps_waiting, created_at, updated_at,
 	EXISTS(SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -145,7 +153,8 @@ func scanItem(row scanner) (Item, error) {
 	var failed, due string
 	if err := row.Scan(&it.Number, &it.WorkspaceID, &it.Kind, &it.Title, &it.Text, &it.State, &it.Hold, &it.OwnerID, &pkg,
 		&it.PackageNumber, &it.Branch, &it.ForkURL, &it.PlanApproval, &issue, &it.SourceTask, &it.Parent, &it.Mode,
-		&failed, &due, &it.WaitsNoticed, &it.ReviewRound, &it.FindingsCount, &change, &it.CreatedAt, &it.UpdatedAt,
+		&failed, &due, &it.WaitsNoticed, &it.ReviewRound, &it.FindingsCount, &change, &it.BaseSHA, &it.DepsCheckedAt, &it.DepsWaiting,
+		&it.CreatedAt, &it.UpdatedAt,
 		&it.Running); err != nil {
 		return Item{}, err
 	}
@@ -279,6 +288,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/abandon", h.write(h.act(EventAbandon, "abandoned")))
 	g.POST("/:n/give-back", h.write(h.act(EventGiveBack, "given back")))
 	g.POST("/:n/plan", h.write(h.plan))
+	g.POST("/:n/implement", h.write(h.implement))
 	g.POST("/:n/notes", h.write(h.postNote))
 	g.GET("/:n/thread", h.read(h.thread))
 	h.registerPromote(api)

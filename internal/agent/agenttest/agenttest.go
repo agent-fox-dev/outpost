@@ -367,6 +367,24 @@ const (
 	PromptsFile  = ".fake-prompts"
 )
 
+// AfImplFile is the fake implementer's queue in the agent's HOME: a JSON
+// array of AfImpl, taken in order, one per prompt starting /af-impl. A
+// prompt that finds the queue used up waits up to AfImplWait for an
+// entry.
+const AfImplFile = ".fake-afimpl"
+
+// AfImplWait is how long the fake implementer waits for an entry of its
+// queue.
+const AfImplWait = 30 * time.Second
+
+// AfImpl is one entry of the fake implementer's queue.
+type AfImpl struct {
+	// Outcome is the outcome the fake reports; "" is complete.
+	Outcome string `json:"outcome,omitempty"`
+	// Sleep is how long, in seconds, the fake works before it acts.
+	Sleep float64 `json:"sleep,omitempty"`
+}
+
 // AfSpec is the fake planner's script, in AfSpecFile: what the fake does
 // when its prompt starts with /af-spec. With no script it writes the
 // fixture package and reports it written.

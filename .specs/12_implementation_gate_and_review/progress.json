@@ -3,7 +3,7 @@
   "spec_id": "12",
   "spec_name": "implementation_gate_and_review",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-21T19:59:58Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
@@ -15,7 +15,154 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "changed_after_red": "TestImplement_Starts waited for the fork's branch but not for the implementer's prompt on Parley, which the checkout pushes before the agent runs; it now waits for the prompt too",
+          "tests": [
+            {
+              "test": "./internal/items:TestStart_Dependencies",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/start_test.go",
+              "red": "866ca33d0afb32a565886b45a52fb81a0f94fc03ea23f5ef6e86aa0e0e929e5d"
+            },
+            {
+              "path": "internal/items/implement_test.go",
+              "red": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01",
+              "green": "4afb32d8c880280dff3df7d21f317832f1c3b97af92e1292c1902474a70fcf43"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "changed_after_red": "TestImplement_Starts waited for the fork's branch but not for the implementer's prompt on Parley, which the checkout pushes before the agent runs; it now waits for the prompt too",
+          "tests": [
+            {
+              "test": "./internal/items:TestImplement_Starts",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            },
+            {
+              "test": "./internal/items:TestNext_Transitions",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/implement_test.go",
+              "red": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01",
+              "green": "4afb32d8c880280dff3df7d21f317832f1c3b97af92e1292c1902474a70fcf43"
+            },
+            {
+              "path": "internal/items/state_test.go",
+              "red": "b7f3c9404b548e52799936be13a89d7652ac5fc4da139866217c2b1efc530780"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "changed_after_red": "the shared file implement_test.go changed in TestImplement_Starts (a wait for the implementer's prompt on Parley); TestImplement_Rejects is as it failed",
+          "tests": [
+            {
+              "test": "./internal/items:TestImplement_Rejects",
+              "failed": {
+                "at": "2026-12-21T13:08:47Z",
+                "tree": "b4924909c2a17fa132a16b090662237246ad30b7",
+                "commit": "71044839ad1ef09b21ab20671633026d52ccc1c9",
+                "patch": "8de16526afcef5edd60d6a2bd27b03d86534bac1a06f23dd2974f75f45a3850f"
+              },
+              "passed": {
+                "at": "2026-12-21T19:59:47Z",
+                "tree": "319507396d842f73cbd9c8a2e0295fdb069b2a25"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/implement_test.go",
+              "red": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01",
+              "green": "4afb32d8c880280dff3df7d21f317832f1c3b97af92e1292c1902474a70fcf43"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "f13cf0935378b92ca88a251559e34552dc8228798f4c97e5fb930a627529a8b6"
+        },
+        {
+          "path": "internal/agent/agenttest/fakespeca/main.go",
+          "sha256": "10319627a9b0f57913ae747cb803dd009117f745361f81bb4b2c7c7233281cc9"
+        },
+        {
+          "path": "internal/items/implement.go",
+          "sha256": "a8c26c42b77034e3de4f258a3a66e9d12146a61facd20c65d8056533de48a396"
+        },
+        {
+          "path": "internal/items/implement_test.go",
+          "sha256": "5578d7a7c25bc564bce427e430ddb45a38a6adf48067aeeafe95a5981ede0c01"
+        },
+        {
+          "path": "internal/items/loop.go",
+          "sha256": "f608ed6e5da4d84c7a434cf976ec51c95ac9f4f6b429ec251da24dedd515894e"
+        },
+        {
+          "path": "internal/items/specstate.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/specstate_realspec_test.go",
+          "sha256": "5cbeb142851158bfb205c3c2231e55735acd54a3a8cbd0a41b04fb7edd7ac673"
+        },
+        {
+          "path": "internal/items/start.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/start_test.go",
+          "sha256": "866ca33d0afb32a565886b45a52fb81a0f94fc03ea23f5ef6e86aa0e0e929e5d"
+        },
+        {
+          "path": "internal/items/state.go",
+          "sha256": "ca3a873c97989187d9449ed7dd0fa2650a6f6c04657df67188f5b50a98b115ac"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "e87f6004a96f14e32a5eb398a414e2d9a89c0c675a7d02f779bbcb6f2acb9c5b"
+        }
+      ]
     },
     {
       "id": 2,

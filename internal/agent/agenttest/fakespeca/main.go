@@ -7,7 +7,10 @@
 //	                            failing each rule named on a line of $HOME/.fake-validate
 //	speca <NN> --status active  activates the package as speca does: prd.md's
 //	                            status and intent_hash, the render and progress.json
-//	speca <NN>                  {ok, result: {spec_dir, spec_id, spec_name, title, status}}
+//	speca <NN>                  {ok, result: {spec_dir, spec_id, spec_name, title, status, depends_on,
+//	                            tasks: [{id, title, state}]}}: depends_on the specs of tasks.json's
+//	                            dependencies, the tasks those of tasks.json with their states in
+//	                            progress.json's array {tasks: [{id, state}]}, pending when absent
 package main
 
 import (
@@ -110,8 +113,51 @@ func status(dir string) int {
 	if err != nil {
 		return answerError("load", err.Error(), 1)
 	}
+	var plan struct {
+		Dependencies []struct {
+			Spec string `json:"spec"`
+		} `json:"dependencies"`
+		Tasks []struct {
+			ID    int    `json:"id"`
+			Title string `json:"title"`
+		} `json:"tasks"`
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "tasks.json")); err == nil {
+		if err := json.Unmarshal(data, &plan); err != nil {
+			return answerError("load", "tasks.json: "+err.Error(), 1)
+		}
+	}
+	// progress.json holds the tasks' states as an array; an earlier
+	// object form, or none, leaves every task pending.
+	var progress struct {
+		Tasks json.RawMessage `json:"tasks"`
+	}
+	states := map[int]string{}
+	if data, err := os.ReadFile(filepath.Join(dir, "progress.json")); err == nil && json.Unmarshal(data, &progress) == nil {
+		var list []struct {
+			ID    int    `json:"id"`
+			State string `json:"state"`
+		}
+		if json.Unmarshal(progress.Tasks, &list) == nil {
+			for _, t := range list {
+				states[t.ID] = t.State
+			}
+		}
+	}
+	deps := []string{}
+	for _, d := range plan.Dependencies {
+		deps = append(deps, d.Spec)
+	}
+	tasks := []map[string]any{}
+	for _, t := range plan.Tasks {
+		state := states[t.ID]
+		if state == "" {
+			state = "pending"
+		}
+		tasks = append(tasks, map[string]any{"id": t.ID, "title": t.Title, "state": state})
+	}
 	return answer(map[string]any{"spec_dir": dir, "spec_id": f["spec_id"], "spec_name": f["spec_name"],
-		"title": f["title"], "status": f["status"]})
+		"title": f["title"], "status": f["status"], "depends_on": deps, "tasks": tasks})
 }
 
 func validate(dir string) int {
@@ -158,7 +204,7 @@ func activate(dir string) int {
 	progress, _ := json.MarshalIndent(map[string]any{
 		"spec_id": f["spec_id"], "spec_name": f["spec_name"], "schema_version": 3,
 		"updated_at": time.Now().UTC().Format(time.RFC3339), "activation": map[string]any{"intent_hash": hash},
-		"tasks": map[string]any{},
+		"tasks": []any{},
 	}, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, "progress.json"), append(progress, '\n'), 0o644); err != nil {
 		return answerError("write", err.Error(), 1)

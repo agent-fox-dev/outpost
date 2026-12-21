@@ -509,8 +509,9 @@ var schema = []string{
 	// JSON {number, url} of an imported issue, source_task the promoted
 	// task's number, parent the item a split made this one from. mode is
 	// full. failed_step is the step a session_failed decision is about;
-	// step_due the step the loop starts next (planner, reviewer, revision
-	// or activation; '' for none). waits_noticed is 1 once the notice
+	// step_due the step the loop starts next (planner, reviewer, revision,
+	// activation, given_back, implementer, gate, code_review or rework;
+	// '' for none). waits_noticed is 1 once the notice
 	// that planning waits for an account was added. review_round counts
 	// the reviews since the last person's answer; findings_count the
 	// findings files written, findings the JSON findings the next
@@ -649,6 +650,15 @@ var columns = []struct{ table, column, decl string }{
 	// NULL before.
 	{"outpost_items", "ended_at", `TEXT`},
 	{"outpost_items", "files_deleted_at", `TEXT`},
+	// outpost_items.base_sha is the commit the item's work is counted
+	// from: the head its branch was made at, or had, when its first
+	// implementer started ('' before). deps_checked_at_sha is the default
+	// branch's head the item's dependencies were last checked at ('' for
+	// never), and deps_waiting the first of them that was not finished
+	// then, whose notice the item has ('' when every one was).
+	{"outpost_items", "base_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "deps_checked_at_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "deps_waiting", `TEXT NOT NULL DEFAULT ''`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

@@ -25,13 +25,15 @@ func notePrompt(text string) {
 // reviewFirstLine begins the prompt of a reviewer session.
 const reviewFirstLine = "Review the specification package"
 
-// planOrReview answers a planner's or a reviewer's prompt, and reports
-// whether the prompt was one.
+// planOrReview answers a planner's, an implementer's or a reviewer's
+// prompt, and reports whether the prompt was one.
 func planOrReview(text string) (answer string, ok bool) {
 	first, _, _ := strings.Cut(text, "\n")
 	switch {
 	case strings.HasPrefix(text, "/af-spec "):
 		return plan(text), true
+	case strings.HasPrefix(text, "/af-impl "):
+		return implement(), true
 	case strings.TrimSpace(first) == reviewFirstLine:
 		return reviewPackage(), true
 	}

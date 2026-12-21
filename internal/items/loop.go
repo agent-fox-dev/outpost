@@ -46,7 +46,9 @@ func allows(state string, step Step) bool {
 
 // Due answers the step the loop starts next for the item: its step due,
 // when it has no hold, its state allows the step and no session of it
-// runs.
+// runs. A ready item's implementer is made due by the loop once its
+// dependencies are finished (startReady), and every later step of
+// implementing and reviewing by the step before it.
 func Due(it Item) (Step, bool) {
 	if it.StepDue == "" || it.Hold != "" || it.Running || !allows(it.State, it.StepDue) {
 		return "", false
@@ -205,9 +207,11 @@ func (h *Handlers) Stop(ctx context.Context) error {
 	}
 }
 
-// RunOnce starts the session of each item whose step is due, each in a
-// goroutine of its own.
+// RunOnce starts the implementer of each ready item whose dependencies
+// are finished, then the session of each item whose step is due, each in
+// a goroutine of its own.
 func (h *Handlers) RunOnce(ctx context.Context) {
+	h.startReady(ctx)
 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT number FROM outpost_items
 		WHERE step_due <> '' AND hold = '' AND state NOT IN ('done', 'abandoned') ORDER BY number`)
 	if err != nil {
