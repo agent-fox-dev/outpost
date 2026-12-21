@@ -43,6 +43,7 @@ func ClaudeCredentialEnv(kind, prefix string) (map[string]string, error) {
 
 // Start runs `claude -p --input-format stream-json --output-format
 // stream-json --verbose --permission-mode bypassPermissions --model <model>`
+// (without --model for an empty model)
 // with --session-id <a new uuid>, or --resume <s.SessionID>, and, when
 // the session has an MCP server, --mcp-config naming it, and the
 // guard's arguments.
@@ -58,7 +59,11 @@ func (claudeDriver) Start(ctx context.Context, eng engine.Engine, containerID st
 		sessionArgs = []string{"--session-id", sessionID}
 	}
 	cmd := []string{"claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "bypassPermissions", "--model", s.Model}
+		"--permission-mode", "bypassPermissions"}
+	if s.Model != "" {
+		// No model runs claude-code's default.
+		cmd = append(cmd, "--model", s.Model)
+	}
 	if s.MCP.URL != "" {
 		cmd = append(cmd, "--mcp-config", ClaudeMCPConfig(s.MCP))
 	}

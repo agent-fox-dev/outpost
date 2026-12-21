@@ -1439,3 +1439,158 @@ func TestE2E_TakeoverAndResume(t *testing.T) {
 		t.Fatalf("the transcript lacks \"resumed by b at %s\": %+v", pushed[:7], events)
 	}
 }
+
+// e2eSpecRoot is a spec root holding the active package 01_base.
+var e2eSpecRoot = map[string]string{
+	".specs/01_base/prd.md":            "---\nspec_id: \"01\"\nspec_name: \"base\"\ntitle: \"Base\"\nstatus: \"active\"\n---\n\n# Base\n\n## Intent\n\nThe base.\n",
+	".specs/01_base/requirements.json": "{}\n",
+	".specs/01_base/tasks.json":        "{}\n",
+}
+
+// itemView is the part of an item's answer the item paths read.
+type itemView struct {
+	Number  int    `json:"number"`
+	State   string `json:"state"`
+	Branch  string `json:"branch"`
+	Package *struct {
+		SpecDir string `json:"spec_dir"`
+		Status  string `json:"status"`
+	} `json:"package"`
+}
+
+// itemServing starts `outpost serve` on the local engine with the fake
+// agent and the fake speca on every exec's PATH, the item loop ticking
+// every 50 ms and the volumes under a directory of the test's own; the
+// member holds a claude-code API key account. It returns the team, the
+// Admin's key and the volumes' directory.
+func itemServing(t *testing.T) (*joinedTeam, string, string) {
+	t.Helper()
+	volumes := t.TempDir()
+	path := agenttest.Install(t) + string(os.PathListSeparator) + agenttest.InstallSpeca(t).Dir
+	j := startAndJoinWith(t, localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH="+path, "OUTPOST_LOCAL_VOLUME_ROOT="+volumes,
+		"OUTPOST_ITEM_TICK=50ms", "TMPDIR="+volumes)
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+	cliJSON(t, j, j.memberKey, "credential-mine\n", nil, "accounts", "add", "--agent", "claude-code", "--kind", "api_key", "--name", "mine")
+	return j, adminKey, volumes
+}
+
+// waitItem polls `outpost items show` until the item is in the state.
+func waitItem(t *testing.T, j *joinedTeam, n int, state string) itemView {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		var v itemView
+		cliJSON(t, j, j.memberKey, "", &v, "items", "show", strconv.Itoa(n))
+		if v.State == state {
+			return v
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("item %d is %s after 60 s, want %s", n, v.State, state)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// inboxDecisions are the decisions in the member's inbox.
+func inboxDecisions(t *testing.T, j *joinedTeam) []string {
+	t.Helper()
+	var inbox struct {
+		NeedsYou []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"needs_you"`
+	}
+	cliJSON(t, j, j.memberKey, "", &inbox, "inbox")
+	var ids []string
+	for _, e := range inbox.NeedsYou {
+		if e.Type == "decision" {
+			ids = append(ids, e.ID)
+		}
+	}
+	return ids
+}
+
+// headMessage is the subject of the branch's head in the repository.
+func headMessage(t *testing.T, repo *gitrepo.Repo, branch string) string {
+	t.Helper()
+	cmd := exec.Command("git", "-C", repo.Dir, "log", "-1", "--format=%s", branch)
+	cmd.Env = gitrepo.Env()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("reading the head of %s: %v", branch, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestE2E_ItemPlanned(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	repo := gitrepo.New(t)
+	repo.Commit(t, "main", e2eSpecRoot, "add the spec root")
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+	var w workspaceView
+	cliJSON(t, j, adminKey, "", &w, "workspaces", "register", "w", "--hub", "git", "--repo", srv.RepoURL(),
+		"--default-branch", "main", "--health", "test -f README.md", "--image", "outpost-test-git")
+	if !w.ItemsAllowed {
+		t.Fatalf("the workspace takes no items: %s", w.ItemsReason)
+	}
+	home := filepath.Join(volumes, "outpost-item-1", "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, agenttest.ReviewFile), []byte(`[{"verdict":"agree"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text := filepath.Join(t.TempDir(), "item.md")
+	if err := os.WriteFile(text, []byte("Greet the reader by name.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var created itemView
+	cliJSON(t, j, j.memberKey, "", &created, "items", "create", "w", "--kind", "feature", "--title", "Greet", "--text-file", text)
+	if created.Number != 1 || created.State != "planning" {
+		t.Fatalf("outpost items create answered %+v, want item 1 planning", created)
+	}
+	var decisions []string
+	awaitStored(t, "the plan decision", func() bool { decisions = inboxDecisions(t, j); return len(decisions) == 1 })
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", decisions[0], "approve"); code != 0 {
+		t.Fatalf("outpost decide: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	ready := waitItem(t, j, 1, "ready")
+	if ready.Package == nil || ready.Package.Status != "active" || ready.Package.SpecDir != ".specs/02_greeting" {
+		t.Fatalf("the ready item's package is %+v", ready.Package)
+	}
+	if msg := headMessage(t, repo, "item-1"); msg != "chore: activate package 02_greeting" {
+		t.Fatalf("the head of item-1 is %q, want the activation commit", msg)
+	}
+}
+
+func TestE2E_IssueReady(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	g := fakegithub.New(t)
+	repo := g.AddRepo(t, "acme/gh")
+	repo.Commit(t, "main", e2eSpecRoot, "add the spec root")
+	g.SetProtection("acme/gh", "main", &fakegithub.Protection{Contexts: outpostChecks})
+	g.AddIssue("acme/gh", fakegithub.Issue{Number: 7, Title: "Fix y", Body: "y breaks"})
+	var w workspaceView
+	cliJSON(t, j, adminKey, g.Token()+"\n", &w, "workspaces", "register", "gh", "--hub", "github", "--repo", "acme/gh",
+		"--hub-url", g.URL(), "--default-branch", "main", "--health", "test -f README.md", "--image", "outpost-test-git")
+	if !w.ItemsAllowed {
+		t.Fatalf("the workspace takes no items: %s", w.ItemsReason)
+	}
+	var created itemView
+	cliJSON(t, j, j.memberKey, "", &created, "items", "create", "gh", "--kind", "defect", "--issue", "7", "--no-plan-approval")
+	waitItem(t, j, created.Number, "ready")
+	prompts, err := os.ReadFile(filepath.Join(volumes, "outpost-item-"+strconv.Itoa(created.Number), "home", agenttest.PromptsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(prompts), "\n")
+	if !strings.HasPrefix(first, "/af-spec ") || !strings.Contains(first, " --defect") {
+		t.Fatalf("the planner's prompt is %q, want af-spec with --defect", first)
+	}
+	if d := inboxDecisions(t, j); len(d) != 0 {
+		t.Fatalf("the inbox holds the decisions %v, want none", d)
+	}
+	if msg := headMessage(t, repo, "item-"+strconv.Itoa(created.Number)); msg != "chore: activate package 02_greeting" {
+		t.Fatalf("the head of the item's branch is %q, want the activation commit", msg)
+	}
+}

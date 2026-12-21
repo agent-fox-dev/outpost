@@ -383,6 +383,26 @@ func ruleName(raw json.RawMessage) string {
 // maxPages bounds how many pages a listing reads.
 const maxPages = 1000
 
+// Issue reads the issue of the number with its body and state; a 404,
+// or a pull request, wraps ErrIssueNotFound.
+func (p *parley) Issue(ctx context.Context, number int64) (Issue, error) {
+	var is struct {
+		Number int64  `json:"number"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		State  string `json:"state"`
+		URL    string `json:"url"`
+		IsPR   bool   `json:"is_pr"`
+	}
+	if _, err := p.call.json(ctx, http.MethodGet, p.url("/issues/"+strconv.FormatInt(number, 10)), nil, nil, &is); err != nil {
+		return Issue{}, issueNotFound(number, err)
+	}
+	if is.IsPR {
+		return Issue{}, fmt.Errorf("issue %d is a pull request: %w", number, ErrIssueNotFound)
+	}
+	return Issue{Number: is.Number, Title: is.Title, URL: is.URL, Body: is.Body, State: is.State}, nil
+}
+
 // Issues reads every page of the open issues, leaving out pull requests.
 func (p *parley) Issues(ctx context.Context) ([]Issue, error) {
 	var out []Issue
@@ -475,6 +495,31 @@ func (p *parley) CreateFork(ctx context.Context, name string) (string, error) {
 		return "", fmt.Errorf("the hub answered no clone URL for the fork %s", name)
 	}
 	return fork.HubURL, nil
+}
+
+// OpenDraftChange opens a draft change of the workspace from c.Branch of
+// the workspace c.SourceWorkspace, the workspace itself when empty, to
+// c.Base, its intent the body.
+func (p *parley) OpenDraftChange(ctx context.Context, c DraftChange) (Change, error) {
+	source := c.SourceWorkspace
+	if source == "" {
+		source = p.spec.Repo
+	}
+	var change struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	}
+	_, err := p.call.json(ctx, http.MethodPost, p.url("/changes"), map[string]any{
+		"source":        map[string]string{"workspace_slug": source, "branch": c.Branch},
+		"target_branch": c.Base, "title": c.Title, "intent": c.Body, "draft": true,
+	}, nil, &change)
+	if err != nil {
+		return Change{}, err
+	}
+	if change.URL == "" {
+		change.URL = p.url("/changes/" + strconv.Itoa(change.Number))
+	}
+	return Change{Number: change.Number, URL: change.URL}, nil
 }
 
 // workspaceURL is the URL of the workspace slug's path.

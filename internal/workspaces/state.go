@@ -72,7 +72,8 @@ func SetState(ctx context.Context, tx *sql.Tx, id, state, reason string) error {
 // reachable, default_branch or health check, held with the message of a
 // failing Parley policy check, else green. When the checks pass, the work
 // items are decided again from the policy, an accepted weak policy kept.
-// The hub's own rules the policy check read are stored. A hub or the
+// The hub's own rules the policy check read are stored, and, when the
+// checks pass, what the spec probe found. A hub or the
 // engine that does not answer answers 503 and changes nothing.
 func (h *Handlers) recheck(c echo.Context) error {
 	ctx := c.Request().Context()
@@ -85,11 +86,16 @@ func (h *Handlers) recheck(c echo.Context) error {
 		return err
 	}
 	hb := watchPolicy(opened)
-	items, err := runChecks(ctx, h.containers(), target{
+	t := target{
 		hub: hb, kind: w.Hub, defaultBranch: w.DefaultBranch, image: w.Image,
 		healthCommand: w.HealthCommand, healthTimeout: time.Duration(w.HealthTimeoutS) * time.Second,
 		acceptWeak: w.WeakPolicy,
-	})
+	}
+	items, err := runChecks(ctx, h.containers(), t)
+	var spec Spec
+	if err == nil {
+		spec, err = probeSpec(ctx, h.containers(), t)
+	}
 	state, reason := StateGreen, ""
 	var ce *CheckError
 	switch {
@@ -124,6 +130,9 @@ func (h *Handlers) recheck(c echo.Context) error {
 			// The weak policy an Admin accepted stays accepted.
 			if _, err := tx.ExecContext(ctx, `UPDATE outpost_workspaces SET items_allowed = ?, items_reason = ? WHERE id = ?`,
 				items.allowed, items.reason, w.ID); err != nil {
+				return err
+			}
+			if err := storeSpec(ctx, tx, w.ID, spec); err != nil {
 				return err
 			}
 		}

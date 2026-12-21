@@ -127,6 +127,11 @@ func (g *git) HasBranch(ctx context.Context, branch string) (bool, error) {
 // CreateFork fails with ErrNoForks: plain Git has no forks.
 func (g *git) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
 
+// OpenDraftChange answers a *CapabilityError: plain Git has no changes.
+func (g *git) OpenDraftChange(context.Context, DraftChange) (Change, error) {
+	return Change{}, &CapabilityError{Name: CapChanges, Reason: "Git has no changes"}
+}
+
 // CloneURL is the repository URL.
 func (g *git) CloneURL() string { return g.spec.Repo }
 
@@ -161,6 +166,11 @@ func (g *git) RemoveRule(context.Context, string) error { return nil }
 // Issues fails: plain Git has none.
 func (g *git) Issues(context.Context) ([]Issue, error) {
 	return nil, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+}
+
+// Issue answers a *CapabilityError: plain Git has no issues.
+func (g *git) Issue(context.Context, int64) (Issue, error) {
+	return Issue{}, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
 }
 
 // Capabilities: plain Git has no issues, no CI and no forks.

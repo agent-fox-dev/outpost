@@ -1,0 +1,1129 @@
+diff --git a/internal/agent/agenttest/agenttest.go b/internal/agent/agenttest/agenttest.go
+index 156cc8b..cfe2bb1 100644
+--- a/internal/agent/agenttest/agenttest.go
++++ b/internal/agent/agenttest/agenttest.go
+@@ -69,6 +69,7 @@ package agenttest
+ 
+ import (
+ 	"crypto/sha256"
++	"embed"
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"fmt"
+@@ -177,11 +178,22 @@ func build() (string, error) {
+ 	src := filepath.Join(here, "fakeagent")
+ 	h := sha256.New()
+ 	fmt.Fprintln(h, runtime.Version(), os.Getenv("GOFLAGS"))
+-	for _, f := range []string{file, filepath.Join(src, "main.go")} {
++	// The fake is built from its own files, this package's and the fixture
++	// package it embeds.
++	sources, err := filepath.Glob(filepath.Join(src, "*.go"))
++	if err != nil {
++		return "", err
++	}
++	fixtures, err := filepath.Glob(filepath.Join(here, "testdata", "package", "*"))
++	if err != nil {
++		return "", err
++	}
++	for _, f := range append(append([]string{file}, sources...), fixtures...) {
+ 		data, err := os.ReadFile(f)
+ 		if err != nil {
+ 			return "", err
+ 		}
++		fmt.Fprintln(h, filepath.Base(f))
+ 		h.Write(data)
+ 	}
+ 	dir := filepath.Join(os.TempDir(), "outpost-fakeagent-"+hex.EncodeToString(h.Sum(nil))[:16])
+@@ -323,3 +335,79 @@ func buildSpeca() (string, error) {
+ 	}
+ 	return path, nil
+ }
++
++//go:embed testdata/package
++var packageFS embed.FS
++
++// PackageFiles are the files of the fixture package the fake planner
++// writes, by name: a valid package, spec_id "00" and spec_name greeting,
++// whose task touches internal/a/a.go and docs/b.md.
++func PackageFiles() map[string]string {
++	out := map[string]string{}
++	entries, _ := packageFS.ReadDir("testdata/package")
++	for _, e := range entries {
++		data, err := packageFS.ReadFile("testdata/package/" + e.Name())
++		if err == nil {
++			out[e.Name()] = string(data)
++		}
++	}
++	return out
++}
++
++// PackageName is the spec_name of the fixture package.
++const PackageName = "greeting"
++
++// The files in the agent's HOME that script the fake planner, the fake
++// reviewer and the fake speca, and the one the fake agent appends every
++// prompt to.
++const (
++	AfSpecFile   = ".fake-afspec"
++	ReviewFile   = ".fake-review"
++	ValidateFile = ".fake-validate"
++	PromptsFile  = ".fake-prompts"
++)
++
++// AfSpec is the fake planner's script, in AfSpecFile: what the fake does
++// when its prompt starts with /af-spec. With no script it writes the
++// fixture package and reports it written.
++type AfSpec struct {
++	// Outcome is the result's outcome; "" is written. An outcome
++	// beginning refused_ writes nothing but the result.
++	Outcome string `json:"outcome,omitempty"`
++	// Reason is the result's reason.
++	Reason string `json:"reason,omitempty"`
++	// Fixture is "" for the fixture package, "none" for no package.
++	Fixture string `json:"fixture,omitempty"`
++	// RemainingScopes are the result's remaining_scopes.
++	RemainingScopes []Scope `json:"remaining_scopes,omitempty"`
++	// Dirty leaves the package uncommitted.
++	Dirty bool `json:"dirty,omitempty"`
++	// NoResult writes no result file.
++	NoResult bool `json:"no_result,omitempty"`
++	// Sleep is how long, in seconds, the fake works before it writes.
++	Sleep float64 `json:"sleep,omitempty"`
++}
++
++// Scope is a scope af-spec did not write.
++type Scope struct {
++	Name    string `json:"name"`
++	Summary string `json:"summary"`
++	Text    string `json:"text"`
++}
++
++// ReviewAnswer is one answer of the fake reviewer, in the JSON array of
++// ReviewFile, taken in order: Raw is answered as it is, else the verdict
++// and findings as JSON. When the file is absent or used up the fake
++// agrees.
++type ReviewAnswer struct {
++	Verdict  string          `json:"verdict,omitempty"`
++	Findings []ReviewFinding `json:"findings,omitempty"`
++	Raw      string          `json:"raw,omitempty"`
++}
++
++// ReviewFinding is a finding of the fake reviewer.
++type ReviewFinding struct {
++	Text      string `json:"text"`
++	Criterion string `json:"criterion,omitempty"`
++	Task      int    `json:"task,omitempty"`
++}
+diff --git a/internal/agent/agenttest/fakeagent/main.go b/internal/agent/agenttest/fakeagent/main.go
+index c614039..f5692aa 100644
+--- a/internal/agent/agenttest/fakeagent/main.go
++++ b/internal/agent/agenttest/fakeagent/main.go
+@@ -450,8 +450,6 @@ func claude(args []string) int {
+ 		return usage("stream-json output needs -p and --verbose")
+ 	case values["--input-format"] != "stream-json" || values["--output-format"] != "stream-json":
+ 		return usage("want --input-format stream-json and --output-format stream-json")
+-	case values["--model"] == "":
+-		return usage("no --model")
+ 	case (values["--session-id"] == "") == (values["--resume"] == ""):
+ 		return usage("want one of --session-id and --resume")
+ 	}
+@@ -574,9 +572,13 @@ func (a *claudeAgent) say(text string) {
+ 
+ func (a *claudeAgent) turn(text string) {
+ 	start := time.Now()
++	notePrompt(text)
+ 	answer := "echo: " + text
+ 	isError := false
+ 	d := parse(text)
++	if planned, ok := planOrReview(text); ok {
++		answer, d = planned, directive{}
++	}
+ 	parts := strings.Split(text, " ; ")
+ 	if _, _, ok := toolCall(parse(parts[0])); ok {
+ 		// A prompt of tool calls is split into its commands at ' ; '.
+@@ -929,8 +931,6 @@ func review(print bool, values map[string]string, positional []string) int {
+ 		return usage("--output-format json needs -p")
+ 	case len(positional) != 1:
+ 		return usage("want one prompt, got %d", len(positional))
+-	case values["--model"] == "":
+-		return usage("no --model")
+ 	}
+ 	start := time.Now()
+ 	wd, _ := os.Getwd()
+diff --git a/internal/agent/agenttest/fakeagent/planner.go b/internal/agent/agenttest/fakeagent/planner.go
+new file mode 100644
+index 0000000..dd1d251
+--- /dev/null
++++ b/internal/agent/agenttest/fakeagent/planner.go
+@@ -0,0 +1,169 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++)
++
++// notePrompt appends the prompt to the prompts file in HOME.
++func notePrompt(text string) {
++	f, err := os.OpenFile(filepath.Join(home(), agenttest.PromptsFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
++	if err != nil {
++		return
++	}
++	defer f.Close()
++	fmt.Fprintf(f, "%s\n\x1e\n", text)
++}
++
++// reviewFirstLine begins the prompt of a reviewer session.
++const reviewFirstLine = "Review the specification package"
++
++// planOrReview answers a planner's or a reviewer's prompt, and reports
++// whether the prompt was one.
++func planOrReview(text string) (answer string, ok bool) {
++	first, _, _ := strings.Cut(text, "\n")
++	switch {
++	case strings.HasPrefix(text, "/af-spec "):
++		return plan(text), true
++	case strings.TrimSpace(first) == reviewFirstLine:
++		return reviewPackage(), true
++	}
++	return "", false
++}
++
++// plan is the fake af-spec: it follows the script in HOME, writing the
++// fixture package as .specs/<NN>_greeting, committing and pushing it, and
++// writes the result file.
++func plan(text string) string {
++	args := strings.Fields(strings.SplitN(text, "\n", 2)[0])
++	var number, result string
++	for i := 1; i < len(args); i++ {
++		switch args[i] {
++		case "--number":
++			if i+1 < len(args) {
++				number = args[i+1]
++				i++
++			}
++		case "--result":
++			if i+1 < len(args) {
++				result = args[i+1]
++				i++
++			}
++		}
++	}
++	var script agenttest.AfSpec
++	if data, err := os.ReadFile(filepath.Join(home(), agenttest.AfSpecFile)); err == nil {
++		if err := json.Unmarshal(data, &script); err != nil {
++			return "af-spec: the script is not JSON: " + err.Error()
++		}
++	}
++	time.Sleep(time.Duration(script.Sleep * float64(time.Second)))
++	outcome := script.Outcome
++	if outcome == "" {
++		outcome = "written"
++	}
++	name := number + "_" + agenttest.PackageName
++	res := map[string]any{"skill": "af-spec", "mode": "unattended", "outcome": outcome}
++	if script.Reason != "" {
++		res["reason"] = script.Reason
++	}
++	if !strings.HasPrefix(outcome, "refused_") {
++		if script.Fixture != "none" {
++			if err := writePackage(filepath.Join(".specs", name), number); err != nil {
++				return "af-spec: " + err.Error()
++			}
++			if !script.Dirty {
++				git("add", ".specs")
++				git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", "docs: specify "+name)
++			}
++		}
++		pushed := git("push", "--quiet", "origin", "HEAD") == nil
++		if !pushed && outcome == "written" {
++			outcome, res["outcome"], res["reason"] = "push_failed", "push_failed", "the push was refused"
++		}
++		res["pushed"] = pushed
++		res["package"] = map[string]any{"spec_dir": ".specs/" + name, "spec_id": number, "spec_name": agenttest.PackageName,
++			"title": "Greet the reader", "status": "draft", "profile": "full"}
++		res["decisions"], res["escalated"] = []any{}, []any{}
++		scopes := script.RemainingScopes
++		if scopes == nil {
++			scopes = []agenttest.Scope{}
++		}
++		res["remaining_scopes"] = scopes
++		res["activate_with"] = "speca " + number + " --status active"
++	}
++	if head, err := exec.Command("git", "rev-parse", "HEAD").Output(); err == nil {
++		res["head"] = strings.TrimSpace(string(head))
++	}
++	if branch, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
++		res["branch"] = strings.TrimSpace(string(branch))
++	}
++	if !script.NoResult && result != "" {
++		data, _ := json.Marshal(res)
++		if err := os.MkdirAll(filepath.Dir(result), 0o755); err != nil {
++			return "af-spec: " + err.Error()
++		}
++		if err := os.WriteFile(result, data, 0o644); err != nil {
++			return "result file not written: " + err.Error()
++		}
++	}
++	return "af-spec: " + outcome
++}
++
++// writePackage writes the fixture package numbered NN into dir.
++func writePackage(dir, number string) error {
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		return err
++	}
++	for name, content := range agenttest.PackageFiles() {
++		content = strings.ReplaceAll(content, `"spec_id": "00"`, `"spec_id": "`+number+`"`)
++		content = strings.ReplaceAll(content, `spec_id: "00"`, `spec_id: "`+number+`"`)
++		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// git runs git in the current directory.
++func git(args ...string) error {
++	cmd := exec.Command("git", args...)
++	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
++	return cmd.Run()
++}
++
++// reviewPackage answers the next entry of the review file in HOME, and
++// agrees when there is none.
++func reviewPackage() string {
++	path := filepath.Join(home(), agenttest.ReviewFile)
++	var answers []agenttest.ReviewAnswer
++	if data, err := os.ReadFile(path); err == nil {
++		if err := json.Unmarshal(data, &answers); err != nil {
++			return "review: the file is not JSON: " + err.Error()
++		}
++	}
++	used := 0
++	if data, err := os.ReadFile(path + ".used"); err == nil {
++		fmt.Sscan(string(data), &used)
++	}
++	if used >= len(answers) {
++		return `{"verdict":"agree","findings":[]}`
++	}
++	_ = os.WriteFile(path+".used", []byte(fmt.Sprint(used+1)), 0o644)
++	a := answers[used]
++	if a.Raw != "" {
++		return a.Raw
++	}
++	if a.Findings == nil {
++		a.Findings = []agenttest.ReviewFinding{}
++	}
++	data, _ := json.Marshal(map[string]any{"verdict": a.Verdict, "findings": a.Findings})
++	return string(data)
++}
+diff --git a/internal/agent/agenttest/testdata/package/prd.md b/internal/agent/agenttest/testdata/package/prd.md
+new file mode 100644
+index 0000000..8b3763b
+--- /dev/null
++++ b/internal/agent/agenttest/testdata/package/prd.md
+@@ -0,0 +1,20 @@
++---
++spec_id: "00"
++spec_name: "greeting"
++title: "Greet the reader"
++status: "draft"
++created_at: "2026-12-21T00:00:00Z"
++intent_hash: null
++schema_version: 3
++---
++
++# Greet the reader
++
++## Intent
++
++The program greets its reader by name, and the docs say how.
++
++## Requirements
++
++1. The program prints "hello, <name>" for the name it is given.
++2. The docs describe the greeting.
+diff --git a/internal/agent/agenttest/testdata/package/requirements.json b/internal/agent/agenttest/testdata/package/requirements.json
+new file mode 100644
+index 0000000..d8e6cf8
+--- /dev/null
++++ b/internal/agent/agenttest/testdata/package/requirements.json
+@@ -0,0 +1,31 @@
++{
++  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
++  "spec_id": "00",
++  "spec_name": "greeting",
++  "schema_version": 3,
++  "requirements": [
++    {
++      "id": "REQ-1",
++      "title": "Greeting",
++      "rationale": "The reader is greeted by name.",
++      "criteria": [
++        {
++          "id": "REQ-1.1",
++          "pattern": "event",
++          "trigger": "the program is given a name",
++          "system": "the program",
++          "action": "print hello, <name>",
++          "check": {"kind": "unit", "pseudocode": "in internal/a/a_test.go, TestGreet: Greet(\"ada\") == \"hello, ada\""}
++        }
++      ]
++    }
++  ],
++  "execution_paths": [
++    {
++      "id": "PATH-1",
++      "title": "A reader is greeted",
++      "steps": [{"actor": "reader", "action": "runs the program with a name"}, {"actor": "program", "action": "prints the greeting"}],
++      "smoke": {"kind": "e2e", "pseudocode": "run the program with ada; its output is hello, ada"}
++    }
++  ]
++}
+diff --git a/internal/agent/agenttest/testdata/package/tasks.json b/internal/agent/agenttest/testdata/package/tasks.json
+new file mode 100644
+index 0000000..0ba02a2
+--- /dev/null
++++ b/internal/agent/agenttest/testdata/package/tasks.json
+@@ -0,0 +1,18 @@
++{
++  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
++  "spec_id": "00",
++  "spec_name": "greeting",
++  "schema_version": 3,
++  "test_commands": {"all_tests": "go test ./...", "linter": "go vet ./..."},
++  "dependencies": [],
++  "tasks": [
++    {
++      "id": 1,
++      "title": "Greet by name",
++      "criteria": ["REQ-1"],
++      "steps": ["Add Greet to internal/a/a.go", "Describe the greeting in docs/b.md"],
++      "touches": ["internal/a/a.go", "docs/b.md"],
++      "done_when": ["go test ./... passes"]
++    }
++  ]
++}
+diff --git a/internal/items/home/.fake-afspec b/internal/items/home/.fake-afspec
+new file mode 100644
+index 0000000..d665b5b
+--- /dev/null
++++ b/internal/items/home/.fake-afspec
+@@ -0,0 +1 @@
++{"no_result":true}
+\ No newline at end of file
+diff --git a/internal/items/home/.fake-validate b/internal/items/home/.fake-validate
+new file mode 100644
+index 0000000..73de7a7
+--- /dev/null
++++ b/internal/items/home/.fake-validate
+@@ -0,0 +1 @@
++C5
+\ No newline at end of file
+diff --git a/internal/items/items_test.go b/internal/items/items_test.go
+index 6668185..45d97a4 100644
+--- a/internal/items/items_test.go
++++ b/internal/items/items_test.go
+@@ -66,11 +66,13 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
+ 	return f
+ }
+ 
+-// register registers a Git workspace served by gitrepo and gives it a spec
+-// root, and answers its repository and id.
++// register registers a Git workspace served by gitrepo whose main branch
++// holds a spec root with the active package 01_base, and answers its
++// repository and id.
+ func (f *fixture) register(t *testing.T, name string) (*gitrepo.Repo, string) {
+ 	t.Helper()
+ 	repo := gitrepo.New(t)
++	repo.Commit(t, "main", basePackage, "add the spec root")
+ 	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo)
+ 	r := f.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
+ 		"name": name, "hub": "git", "repo": srv.RepoURL(), "default_branch": "main",
+@@ -83,7 +85,6 @@ func (f *fixture) register(t *testing.T, name string) (*gitrepo.Repo, string) {
+ 		ID string `json:"id"`
+ 	}
+ 	r.JSON(t, &v)
+-	f.exec(t, `UPDATE outpost_workspaces SET spec_root = 1 WHERE id = ?`, v.ID)
+ 	return repo, v.ID
+ }
+ 
+diff --git a/internal/items/numbers.go b/internal/items/numbers.go
+new file mode 100644
+index 0000000..560afce
+--- /dev/null
++++ b/internal/items/numbers.go
+@@ -0,0 +1,7 @@
++package items
++
++// ParsePrefixes is not implemented yet.
++func ParsePrefixes(lsTree string) []int { return nil }
++
++// NextNumber is not implemented yet.
++func NextNumber(branch, archive, held []int) string { return "" }
+diff --git a/internal/items/numbers_test.go b/internal/items/numbers_test.go
+new file mode 100644
+index 0000000..5022850
+--- /dev/null
++++ b/internal/items/numbers_test.go
+@@ -0,0 +1,105 @@
++package items_test
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"slices"
++	"testing"
++	"time"
++
++	"pgregory.net/rapid"
++
++	"github.com/agent-fox-dev/outpost/internal/items"
++)
++
++// reference is the number reserved after the prefixes and the numbers
++// held: one more than the highest, padded to two digits.
++func reference(sets ...[]int) string {
++	highest := 0
++	for _, set := range sets {
++		for _, n := range set {
++			highest = max(highest, n)
++		}
++	}
++	return fmt.Sprintf("%02d", highest+1)
++}
++
++func TestReserve(t *testing.T) {
++	f := newFixture(t)
++	ctx := context.Background()
++	states := []string{items.StateNew, items.StatePlanning, items.StateReady, items.StateDone, items.StateAbandoned}
++	rapid.Check(t, func(rt *rapid.T) {
++		branch := rapid.SliceOfDistinct(rapid.IntRange(0, 120), rapid.ID[int]).Draw(rt, "branch")
++		archive := rapid.SliceOfDistinct(rapid.IntRange(0, 120), rapid.ID[int]).Draw(rt, "archive")
++		held := rapid.SliceOfN(rapid.IntRange(1, 120), 0, 5).Draw(rt, "held")
++		f.exec(t, `DELETE FROM outpost_items`)
++		var holding []int
++		for i, number := range held {
++			state := rapid.SampledFrom(states).Draw(rt, fmt.Sprintf("state %d", i))
++			f.exec(t, `INSERT INTO outpost_items (number, workspace_id, kind, title, text, state, owner_id, package_number, branch,
++				created_at, updated_at) VALUES (?, ?, 'feature', 't', 'x', ?, ?, ?, ?, '', '')`,
++				i+1, f.wID, state, f.a.ID, fmt.Sprintf("%02d", number), items.Branch(int64(i+1)))
++			if state != items.StateDone && state != items.StateAbandoned {
++				holding = append(holding, number)
++			}
++		}
++		// Another workspace's items hold no number of this one.
++		f.exec(t, `INSERT INTO outpost_items (number, workspace_id, kind, title, text, state, owner_id, package_number, branch,
++			created_at, updated_at) VALUES (999, ?, 'feature', 't', 'x', 'planning', ?, '121', 'item-999', '', '')`, f.vID, f.a.ID)
++		got, err := items.HeldNumbers(ctx, f.DB().SqlDB, f.wID)
++		if err != nil {
++			rt.Fatal(err)
++		}
++		slices.Sort(got)
++		slices.Sort(holding)
++		if !slices.Equal(got, holding) {
++			rt.Fatalf("HeldNumbers = %v, want %v", got, holding)
++		}
++		if n, want := items.NextNumber(branch, archive, got), reference(branch, archive, holding); n != want {
++			rt.Fatalf("NextNumber(%v, %v, %v) = %s, want %s", branch, archive, got, n, want)
++		}
++	})
++	f.exec(t, `DELETE FROM outpost_items`)
++
++	for _, c := range []struct {
++		branch []int
++		want   string
++	}{{nil, "01"}, {[]int{6}, "07"}, {[]int{98}, "99"}, {[]int{99}, "100"}} {
++		if got := items.NextNumber(c.branch, nil, nil); got != c.want {
++			t.Errorf("NextNumber(%v) = %s, want %s", c.branch, got, c.want)
++		}
++	}
++	// An abandoned item's number is free again.
++	f.exec(t, `INSERT INTO outpost_items (number, workspace_id, kind, title, text, state, owner_id, package_number, branch,
++		created_at, updated_at) VALUES (1, ?, 'feature', 't', 'x', 'abandoned', ?, '02', 'item-1', '', '')`, f.wID, f.a.ID)
++	held, err := items.HeldNumbers(ctx, f.DB().SqlDB, f.wID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := items.NextNumber([]int{1}, nil, held); got != "02" {
++		t.Errorf("after an abandoned item held 02, the next number is %s, want 02", got)
++	}
++
++	lsTree := ".specs/01_a\n.specs/100_x\n.specs/archive\n.specs/prd\n.specs/archive/07_old\n"
++	if got := items.ParsePrefixes(lsTree); !slices.Equal(got, []int{1, 100, 7}) {
++		t.Errorf("ParsePrefixes = %v, want [1 100 7]", got)
++	}
++}
++
++func TestReserve_Concurrent(t *testing.T) {
++	f := newPlanFixture(t)
++	one := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "One", "text": "Do one"}).Number
++	two := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "Two", "text": "Do two"}).Number
++	var a, b string
++	eventually(t, 30*time.Second, "both items' packages are recorded", func() bool {
++		a, b = f.item(t, one).PackageNumber, f.item(t, two).PackageNumber
++		return f.item(t, one).Package != nil && f.item(t, two).Package != nil
++	})
++	if a == b || !slices.Contains([]string{"02", "03"}, a) || !slices.Contains([]string{"02", "03"}, b) {
++		t.Fatalf("the items reserved %s and %s, want 02 and 03", a, b)
++	}
++	if r := f.Do(t, http.MethodGet, "/api/v1/items/1", f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("GET item 1: %d", r.Status)
++	}
++}
+diff --git a/internal/items/planning_test.go b/internal/items/planning_test.go
+new file mode 100644
+index 0000000..f8f79fd
+--- /dev/null
++++ b/internal/items/planning_test.go
+@@ -0,0 +1,526 @@
++package items_test
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/items"
++	"github.com/agent-fox-dev/outpost/internal/server"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// newPlanFixture is the fixture with the item loop ticking every 50 ms,
++// the fake agent as claude on the engine's PATH, and a claude-code account
++// of A.
++func newPlanFixture(t *testing.T, opts ...servertest.Option) *fixture {
++	t.Helper()
++	tick := servertest.WithOptions(func(o *server.Options) { o.ItemTick = 50 * time.Millisecond })
++	f := newFixture(t, append([]servertest.Option{tick}, opts...)...)
++	f.local.PathDirs(agenttest.Install(t))
++	f.ConnectAccount(t, f.a.Key, "claude-code", "api_key", "mine")
++	return f
++}
++
++// eventually polls cond until it holds, failing the test after timeout.
++func eventually(t *testing.T, timeout time.Duration, what string, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(timeout)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("timed out waiting until %s", what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++// home is the directory of item n's HOME on the local engine.
++func (f *fixture) home(n int64) string { return filepath.Join(f.local.VolumeDir(items.Volume(n)), "home") }
++
++// script writes a file of the fake agent's in item n's HOME.
++func (f *fixture) script(t *testing.T, n int64, name string, v any) {
++	t.Helper()
++	data, err := json.Marshal(v)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if s, ok := v.(string); ok {
++		data = []byte(s)
++	}
++	if err := os.MkdirAll(f.home(n), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(f.home(n), name), data, 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// prompts are the prompts the fake agent took in item n's sessions.
++func (f *fixture) prompts(n int64) []string {
++	data, _ := os.ReadFile(filepath.Join(f.home(n), agenttest.PromptsFile))
++	var out []string
++	for _, p := range strings.Split(string(data), "\n\x1e\n") {
++		if p != "" {
++			out = append(out, p)
++		}
++	}
++	return out
++}
++
++// containersOf are the containers of item n's sessions.
++func (f *fixture) containersOf(n int64) []enginetest.ContainerRecord {
++	var out []enginetest.ContainerRecord
++	for _, c := range f.local.Containers() {
++		if strings.HasPrefix(c.Name, items.Volume(n)+"-") {
++			out = append(out, c)
++		}
++	}
++	return out
++}
++
++// execsOf are the execs in the containers of item n's sessions.
++func (f *fixture) execsOf(n int64) []enginetest.ExecRecord {
++	ids := map[string]bool{}
++	for _, c := range f.containersOf(n) {
++		ids[c.ID] = true
++	}
++	var out []enginetest.ExecRecord
++	for _, e := range f.local.Execs() {
++		if ids[e.ContainerID] {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// claudeExecs are the agent's execs of item n's sessions.
++func (f *fixture) claudeExecs(n int64) []enginetest.ExecRecord {
++	var out []enginetest.ExecRecord
++	for _, e := range f.execsOf(n) {
++		if len(e.Cmd) > 0 && e.Cmd[0] == "claude" {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// sessions counts item n's sessions of the step.
++func (f *fixture) sessions(t *testing.T, n int64, step items.Step) int {
++	t.Helper()
++	return f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE item_number = ? AND step = ?`, n, string(step))
++}
++
++// ended reports whether item n has a session of the step that ended, as
++// it ended or failed.
++func (f *fixture) ended(t *testing.T, n int64, step items.Step) bool {
++	t.Helper()
++	return f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE item_number = ? AND step = ? AND state <> 'running'`,
++		n, string(step)) > 0
++}
++
++// failedDecisions are the bodies of item n's open session_failed
++// decisions to the member, whose options are retry, abandon and take_over.
++func (f *fixture) failedDecisions(t *testing.T, n int64, to string) []string {
++	t.Helper()
++	rows, err := f.DB().SqlDB.Query(`SELECT body, options FROM outpost_asks WHERE type = 'decision' AND kind = 'session_failed'
++		AND item_ref = ? AND state = 'open' AND to_id = ?`, strconv.FormatInt(n, 10), to)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []string
++	for rows.Next() {
++		var body, options string
++		if err := rows.Scan(&body, &options); err != nil {
++			t.Fatal(err)
++		}
++		var opts []string
++		if err := json.Unmarshal([]byte(options), &opts); err != nil || !slices.Equal(opts, []string{"retry", "abandon", "take_over"}) {
++			t.Fatalf("a session_failed decision's options are %s, want retry, abandon, take_over", options)
++		}
++		out = append(out, body)
++	}
++	return out
++}
++
++// flag is the value after the argument in the command line, "" when the
++// argument is absent.
++func flag(cmd []string, name string) string {
++	for i, a := range cmd {
++		if a == name && i+1 < len(cmd) {
++			return cmd[i+1]
++		}
++	}
++	return ""
++}
++
++// planPrompt is the planner prompt of item n numbered number.
++func planPrompt(n int64, number string) string {
++	return "/af-spec /outpost/home/.outpost/item-" + strconv.FormatInt(n, 10) + ".md --unattended --number " + number +
++		" --no-activate --result /outpost/home/.outpost/af-spec-result.json"
++}
++
++func (f *fixture) plan(t *testing.T, credential string, n int64) *servertest.Response {
++	t.Helper()
++	return f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(n, 10)+"/plan", credential, nil)
++}
++
++func TestPlan_Starts(t *testing.T) {
++	f := newPlanFixture(t)
++	f.exec(t, `UPDATE outpost_workspaces SET models = '{"planner":{"model":"claude-planner-1"}}' WHERE id = ?`, f.wID)
++	one := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "Greet", "text": "Greet the reader", "plan": false})
++	f.Do(t, http.MethodPost, "/api/v1/items/1/notes", f.b.Key, map[string]any{"text": "keep it small"})
++	r := f.plan(t, f.a.Key, one.Number)
++	var v itemView
++	r.JSON(t, &v)
++	if r.Status != http.StatusAccepted || v.State != items.StatePlanning {
++		t.Fatalf("plan: status %d: %s", r.Status, r.Body)
++	}
++	eventually(t, 20*time.Second, "the planner ran", func() bool { return len(f.prompts(1)) > 0 })
++	if !slices.Contains(f.repoW.Branches(), "item-1") {
++		t.Fatalf("the repository's branches are %v, want item-1 among them", f.repoW.Branches())
++	}
++	execs := f.claudeExecs(1)
++	if len(execs) == 0 {
++		t.Fatal("no claude exec ran")
++	}
++	cmd := execs[0].Cmd
++	if flag(cmd, "--permission-mode") != "bypassPermissions" || flag(cmd, "--model") != "claude-planner-1" || slices.Contains(cmd, "--settings") {
++		t.Fatalf("the planner ran %q, want bypassPermissions, the planner model and no guard", cmd)
++	}
++	want := planPrompt(1, "02") + "\n\nNotes for this session; follow them:\n- b: keep it small"
++	if got := f.prompts(1)[0]; got != want {
++		t.Fatalf("the planner's prompt is %q, want %q", got, want)
++	}
++	if n := f.count(t, `SELECT COUNT(*) FROM outpost_notes WHERE subject_kind = 'item' AND subject_ref = '1' AND state = 'delivered'`); n != 1 {
++		t.Errorf("%d delivered notes of item 1, want 1", n)
++	}
++	text, err := os.ReadFile(filepath.Join(f.home(1), ".outpost", "item-1.md"))
++	if err != nil || !strings.Contains(string(text), "Greet") || !strings.Contains(string(text), "Greet the reader") {
++		t.Fatalf("item-1.md holds %q (%v), want the title and the text", text, err)
++	}
++	for _, e := range f.execsOf(1) {
++		if e.Env["HOME"] != "/outpost/home" {
++			t.Errorf("the exec %q ran with HOME %q, want /outpost/home", e.Cmd, e.Env["HOME"])
++		}
++	}
++	wantError(t, f.plan(t, f.a.Key, one.Number), http.StatusConflict, "item is planning")
++
++	// A defect is planned with --defect.
++	defect := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "defect", "title": "Bug", "text": "It breaks", "plan": false})
++	if r := f.plan(t, f.a.Key, defect.Number); r.Status != http.StatusAccepted {
++		t.Fatalf("plan: status %d: %s", r.Status, r.Body)
++	}
++	eventually(t, 20*time.Second, "the defect's planner ran", func() bool { return len(f.prompts(defect.Number)) > 0 })
++	if p := f.prompts(defect.Number)[0]; !strings.Contains(strings.SplitN(p, "\n", 2)[0], " --defect") {
++		t.Fatalf("the defect's prompt %q lacks --defect", p)
++	}
++
++	// Without an account, no plan starts; an item created planning waits
++	// with one notice until the owner connects one.
++	bItem := f.create(t, f.b.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "B's", "text": "x", "plan": false})
++	wantError(t, f.plan(t, f.b.Key, bItem.Number), http.StatusConflict, "connect an account for claude-code")
++	waiting := f.create(t, f.b.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "Waits", "text": "x"})
++	if waiting.State != items.StatePlanning {
++		t.Fatalf("an item created to plan is %s, want planning", waiting.State)
++	}
++	time.Sleep(300 * time.Millisecond)
++	if n := f.sessions(t, waiting.Number, items.StepPlanner); n != 0 {
++		t.Fatalf("%d planner sessions of an item whose owner has no account", n)
++	}
++	waits := 0
++	for _, s := range f.threadTexts(t, waiting.Number) {
++		if s == "planning waits: connect an account for claude-code" {
++			waits++
++		}
++	}
++	if waits != 1 {
++		t.Fatalf("the notice that planning waits was added %d times, want once", waits)
++	}
++	f.ConnectAccount(t, f.b.Key, "claude-code", "api_key", "b's")
++	eventually(t, 5*time.Second, "the waiting item's planner started", func() bool { return f.sessions(t, waiting.Number, items.StepPlanner) > 0 })
++
++	// A held item is not planned.
++	paused := f.newItem(t, f.a, "w", "paused")
++	f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(paused.Number, 10)+"/pause", f.a.Key, nil)
++	wantError(t, f.plan(t, f.a.Key, paused.Number), http.StatusConflict, "item is paused")
++
++	// Abandoning the item removes its planner's container.
++	slow := f.newItem(t, f.a, "w", "slow")
++	f.script(t, slow.Number, agenttest.AfSpecFile, agenttest.AfSpec{Sleep: 30})
++	f.plan(t, f.a.Key, slow.Number)
++	eventually(t, 20*time.Second, "the slow planner ran", func() bool { return len(f.prompts(slow.Number)) > 0 })
++	if r := f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(slow.Number, 10)+"/abandon", f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("abandon: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 2*time.Second, "the slow planner's container is removed", func() bool {
++		for _, c := range f.containersOf(slow.Number) {
++			if !c.Removed {
++				return false
++			}
++		}
++		return true
++	})
++
++	// A planner model of another provider runs claude-code's default.
++	f.exec(t, `UPDATE outpost_workspaces SET models = '{"planner":{"model":"o3","provider":"openai"}}' WHERE id = ?`, f.wID)
++	other := f.newItem(t, f.a, "w", "other")
++	f.plan(t, f.a.Key, other.Number)
++	eventually(t, 20*time.Second, "the planner of another provider ran", func() bool { return len(f.claudeExecs(other.Number)) > 0 })
++	if m := flag(f.claudeExecs(other.Number)[0].Cmd, "--model"); m != "" || slices.Contains(f.claudeExecs(other.Number)[0].Cmd, "--model") {
++		t.Fatalf("the planner ran with --model %q, want none", m)
++	}
++	if !hasText(f.threadTexts(t, other.Number), "planner model o3 of provider openai cannot run an item session; using the default") {
++		t.Fatalf("no notice of the provider: %q", f.threadTexts(t, other.Number))
++	}
++	f.exec(t, `UPDATE outpost_workspaces SET models = '{}' WHERE id = ?`, f.wID)
++	plain := f.newItem(t, f.a, "w", "plain")
++	f.plan(t, f.a.Key, plain.Number)
++	eventually(t, 20*time.Second, "the planner without a model ran", func() bool { return len(f.claudeExecs(plain.Number)) > 0 })
++	if slices.Contains(f.claudeExecs(plain.Number)[0].Cmd, "--model") {
++		t.Fatalf("the planner ran %q, want no --model", f.claudeExecs(plain.Number)[0].Cmd)
++	}
++
++	// A spec the lane cannot drive refuses the plan.
++	f.exec(t, `UPDATE outpost_workspaces SET spec_supported = 0, spec_problem = ? WHERE id = ?`, unsupported201, f.wID)
++	refused := f.newItem(t, f.a, "w", "refused")
++	wantError(t, f.plan(t, f.a.Key, refused.Number), http.StatusConflict, unsupported201)
++	wantError(t, f.Do(t, http.MethodPatch, "/api/v1/items/1", f.a.Key, map[string]any{"mode": "auto"}), http.StatusBadRequest, "items run in full mode")
++}
++
++func TestPlan_Parley(t *testing.T) {
++	f := newPlanFixture(t)
++	p := fakeparley.New(t)
++	repo := p.AddWorkspace(t, "web")
++	repo.Commit(t, gitrepo.DefaultBranch, basePackage, "add the spec root")
++	p.SetPolicy("web", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{
++		Checks: []string{"outpost-gate", "outpost-review", "outpost-release"}, FreshChecks: true,
++	}})
++	if r := f.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
++		"name": "web", "hub": "parley", "repo": "web", "hub_url": p.URL(), "credential": p.Token(),
++		"default_branch": "main", "health_command": "test -f README.md", "image": "registry.test/outpost/web:1",
++	}); r.Status != http.StatusCreated {
++		t.Fatalf("registering web: %d %s", r.Status, r.Body)
++	}
++	n := f.create(t, f.a.Key, map[string]any{"workspace": "web", "kind": "feature", "title": "Greet", "text": "x"}).Number
++	eventually(t, 20*time.Second, "the planner ran", func() bool { return len(f.prompts(n)) > 0 })
++	fork := p.Repo("web--i" + strconv.FormatInt(n, 10))
++	if fork == nil || !slices.Contains(fork.Branches(), items.Branch(n)) {
++		t.Fatalf("no fork web--i%d holding %s", n, items.Branch(n))
++	}
++}
++
++func TestPlan_Written(t *testing.T) {
++	// The hub takes pushes only with its credential, which the agent never
++	// holds.
++	f := newPlanFixture(t)
++	repo := gitrepo.New(t)
++	repo.Commit(t, "main", basePackage, "add the spec root")
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", repo, gitrepo.WithCredential("", "hub-secret"))
++	if r := f.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
++		"name": "locked", "hub": "git", "repo": srv.RepoURL(), "default_branch": "main", "credential": "hub-secret",
++		"health_command": "test -f README.md", "image": "registry.test/outpost/app:1",
++	}); r.Status != http.StatusCreated {
++		t.Fatalf("registering locked: %d %s", r.Status, r.Body)
++	}
++	n := f.create(t, f.a.Key, map[string]any{"workspace": "locked", "kind": "feature", "title": "Greet", "text": "x"}).Number
++	eventually(t, 20*time.Second, "the package is recorded", func() bool { return f.item(t, n).Package != nil })
++	it := f.item(t, n)
++	head := repo.Head(items.Branch(n))
++	if p := it.Package; p.SpecID != "02" || p.SpecName != "greeting" || p.SpecDir != ".specs/02_greeting" || p.Status != "draft" || p.Head != head {
++		t.Fatalf("the item's package is %+v, want 02_greeting, draft, head %s", p, head)
++	}
++	if it.State != items.StatePlanning {
++		t.Fatalf("the item is %s, want planning", it.State)
++	}
++	validated := false
++	for _, e := range f.execsOf(n) {
++		if strings.Join(e.Cmd, " ") == "speca 02 --validate" && e.Workdir == "/outpost/check" {
++			validated = true
++		}
++	}
++	if !validated {
++		t.Fatal("no exec ran speca 02 --validate in /outpost/check")
++	}
++	// The agent's own push was refused; Outpost's, with the hub's
++	// credential, went through.
++	var result map[string]any
++	data, _ := os.ReadFile(filepath.Join(f.home(n), ".outpost", "af-spec-result.json"))
++	if err := json.Unmarshal(data, &result); err != nil || result["outcome"] != "push_failed" {
++		t.Fatalf("the planner's result is %s, want push_failed", data)
++	}
++	for _, e := range f.claudeExecs(n) {
++		for k, v := range e.Env {
++			if strings.Contains(v, "hub-secret") || strings.HasPrefix(k, "GIT_CONFIG") {
++				t.Fatalf("the agent's exec holds %s, the hub's credential", k)
++			}
++		}
++	}
++	eventually(t, 20*time.Second, "a reviewer session started", func() bool { return f.sessions(t, n, items.StepReviewer) > 0 })
++	var planner string
++	if err := f.DB().SqlDB.QueryRow(`SELECT container_id FROM outpost_item_sessions WHERE item_number = ? AND step = 'planner'`, n).
++		Scan(&planner); err != nil {
++		t.Fatal(err)
++	}
++	if !removed(f.local, planner) {
++		t.Errorf("the planner's container %s was left", planner)
++	}
++
++	// A package left uncommitted is no package.
++	dirty := f.newItem(t, f.a, "w", "dirty").Number
++	f.script(t, dirty, agenttest.AfSpecFile, agenttest.AfSpec{Dirty: true})
++	f.plan(t, f.a.Key, dirty)
++	eventually(t, 20*time.Second, "the dirty planner failed", func() bool { return len(f.failedDecisions(t, dirty, f.a.ID)) > 0 })
++	if body := f.failedDecisions(t, dirty, f.a.ID)[0]; !strings.Contains(body, "no package on the pushed head") {
++		t.Fatalf("the decision's body is %q", body)
++	}
++	if f.sessions(t, dirty, items.StepReviewer) != 0 {
++		t.Fatal("a reviewer started on a package left uncommitted")
++	}
++}
++
++func TestPlan_NoPackage(t *testing.T) {
++	for _, c := range []struct {
++		name     string
++		script   agenttest.AfSpec
++		validate string
++		reason   string
++	}{
++		{"no result", agenttest.AfSpec{NoResult: true}, "", "the planner left no result"},
++		{"refused", agenttest.AfSpec{Outcome: "refused_dirty", Reason: "the working tree has uncommitted changes"}, "",
++			"af-spec refused: the working tree has uncommitted changes"},
++		{"invalid", agenttest.AfSpec{}, "C5", "package 02 does not validate: C5"},
++		{"no package", agenttest.AfSpec{Fixture: "none"}, "", "no package 02 on item-1"},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			f := newPlanFixture(t)
++			n := f.newItem(t, f.a, "w", "one").Number
++			f.script(t, n, agenttest.AfSpecFile, c.script)
++			if c.validate != "" {
++				f.script(t, n, agenttest.ValidateFile, c.validate)
++			}
++			f.plan(t, f.a.Key, n)
++			eventually(t, 20*time.Second, "the planner failed", func() bool { return len(f.failedDecisions(t, n, f.a.ID)) > 0 })
++			bodies := f.failedDecisions(t, n, f.a.ID)
++			if len(bodies) != 1 || !strings.Contains(bodies[0], c.reason) {
++				t.Fatalf("session_failed decisions %q, want one holding %q", bodies, c.reason)
++			}
++			it := f.item(t, n)
++			if it.State != items.StatePlanning || it.FailedStep != items.StepPlanner || it.Package != nil {
++				t.Fatalf("the item is %s, failed step %q, package %+v; want planning, planner, none", it.State, it.FailedStep, it.Package)
++			}
++			time.Sleep(200 * time.Millisecond)
++			if f.sessions(t, n, items.StepReviewer) != 0 {
++				t.Fatal("a reviewer started")
++			}
++		})
++	}
++}
++
++// answer answers the item's open session_failed decision as A.
++func (f *fixture) answerFailed(t *testing.T, n int64, option string) {
++	t.Helper()
++	var id string
++	if err := f.DB().SqlDB.QueryRow(`SELECT id FROM outpost_asks WHERE type = 'decision' AND kind = 'session_failed'
++		AND item_ref = ? AND state = 'open'`, strconv.FormatInt(n, 10)).Scan(&id); err != nil {
++		t.Fatalf("no open session_failed decision of item %d: %v", n, err)
++	}
++	if r := f.Do(t, http.MethodPost, "/api/v1/decisions/"+id+"/answer", f.a.Key, map[string]any{"option": option}); r.Status != http.StatusOK {
++		t.Fatalf("answering %s: %d %s", option, r.Status, r.Body)
++	}
++}
++
++func TestSessionFailed_Answers(t *testing.T) {
++	f := newPlanFixture(t)
++	ctx := context.Background()
++
++	// retry runs the planner again, with the number it reserved.
++	n := f.newItem(t, f.a, "w", "one").Number
++	f.script(t, n, agenttest.AfSpecFile, agenttest.AfSpec{NoResult: true})
++	f.plan(t, f.a.Key, n)
++	eventually(t, 20*time.Second, "the planner failed", func() bool { return len(f.failedDecisions(t, n, f.a.ID)) > 0 })
++	f.script(t, n, agenttest.AfSpecFile, agenttest.AfSpec{})
++	f.answerFailed(t, n, "retry")
++	eventually(t, 20*time.Second, "the planner ran again", func() bool { return len(f.prompts(n)) == 2 })
++	if got := f.prompts(n)[1]; got != planPrompt(n, "02") {
++		t.Fatalf("the retried planner's prompt is %q", got)
++	}
++	eventually(t, 20*time.Second, "the package is recorded", func() bool { return f.item(t, n).Package != nil })
++
++	// A reviewer's or an activation's failure is retried as itself.
++	for _, step := range []items.Step{items.StepReviewer, items.StepActivation} {
++		m := f.planning(t, string(step))
++		f.speca.SetSpecaVersion("speca v2.0.1")
++		if err := f.Items().StartSession(ctx, m, step); err != nil {
++			t.Fatal(err)
++		}
++		f.speca.SetSpecaVersion(agenttest.DefaultSpecaVersion)
++		before := f.sessions(t, m, items.StepPlanner)
++		f.answerFailed(t, m, "retry")
++		eventually(t, 20*time.Second, "the "+string(step)+" ran again", func() bool { return f.sessions(t, m, step) == 2 })
++		if f.sessions(t, m, items.StepPlanner) != before {
++			t.Fatalf("a planner ran on retrying the %s", step)
++		}
++	}
++
++	// abandon abandons; take_over holds the item for the owner.
++	gone := f.planning(t, "gone")
++	f.speca.SetSpecaVersion("speca v2.0.1")
++	_ = f.Items().StartSession(ctx, gone, items.StepReviewer)
++	taken := f.planning(t, "taken")
++	_ = f.Items().StartSession(ctx, taken, items.StepReviewer)
++	f.speca.SetSpecaVersion(agenttest.DefaultSpecaVersion)
++	f.answerFailed(t, gone, "abandon")
++	if s := f.item(t, gone).State; s != items.StateAbandoned {
++		t.Fatalf("after abandon the item is %s", s)
++	}
++	f.answerFailed(t, taken, "take_over")
++	if h := f.item(t, taken).Hold; h != items.HoldTakenOver {
++		t.Fatalf("after take_over the hold is %q", h)
++	}
++	url := f.workspaceRepoURL(t, "w")
++	want := "taken over by a: push to " + items.Branch(taken) + " on " + url
++	if !hasText(f.threadTexts(t, taken), want) {
++		t.Fatalf("the thread %q lacks %q", f.threadTexts(t, taken), want)
++	}
++
++	// give-back reviews a valid package on the pushed head, else plans.
++	path := "/api/v1/items/" + strconv.FormatInt(n, 10)
++	move(t, f, n, items.EventTakeOver)
++	planners := f.sessions(t, n, items.StepPlanner)
++	reviewers := f.sessions(t, n, items.StepReviewer)
++	if r := f.Do(t, http.MethodPost, path+"/give-back", f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("give-back: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 20*time.Second, "a reviewer ran on the given-back head", func() bool { return f.sessions(t, n, items.StepReviewer) > reviewers })
++	if f.item(t, n).Hold != "" || f.sessions(t, n, items.StepPlanner) != planners {
++		t.Fatalf("give-back with a package: hold %q, planners %d, want none and %d", f.item(t, n).Hold, f.sessions(t, n, items.StepPlanner), planners)
++	}
++	if r := f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(taken, 10)+"/give-back", f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("give-back: %d %s", r.Status, r.Body)
++	}
++	eventually(t, 20*time.Second, "the planner ran on a head without a package", func() bool {
++		return f.sessions(t, taken, items.StepPlanner) > 0
++	})
++}
++
++// workspaceRepoURL is the workspace's repository URL as registered.
++func (f *fixture) workspaceRepoURL(t *testing.T, name string) string {
++	t.Helper()
++	var url string
++	if err := f.DB().SqlDB.QueryRow(`SELECT repo FROM outpost_workspaces WHERE name = ?`, name).Scan(&url); err != nil {
++		t.Fatal(err)
++	}
++	return url
++}
+diff --git a/internal/items/testdata/rapid/TestNext_Transitions/TestNext_Transitions-20261221081257-48211.fail b/internal/items/testdata/rapid/TestNext_Transitions/TestNext_Transitions-20261221081257-48211.fail
+deleted file mode 100644
+index 4668dff..0000000
+--- a/internal/items/testdata/rapid/TestNext_Transitions/TestNext_Transitions-20261221081257-48211.fail
++++ /dev/null
+@@ -1,8 +0,0 @@
+-# 2026/12/21 08:12:57.988598 [TestNext_Transitions] [rapid] draw events: []string{"plan"}
+-# 2026/12/21 08:12:57.988604 [TestNext_Transitions] new (hold "") -plan->: error "not implemented" names neither the state nor the hold
+-# 
+-v0.4.8#3860512511478523414
+-0x0
+-0x0
+-0x0
+-0x0
+\ No newline at end of file

@@ -375,3 +375,16 @@ func (h *Handlers) unprotect(c echo.Context) error {
 	}
 	return c.NoContent(http.StatusNoContent)
 }
+
+// ProtectedPaths are the protected paths of workspace id: the rules
+// Outpost wrote, then the stored paths of the hub's own policy.
+func ProtectedPaths(ctx context.Context, q interface {
+	querier
+	rowQuerier
+}, id string) ([]ProtectedPath, error) {
+	w, err := find(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	return protectedPaths(ctx, q, w)
+}

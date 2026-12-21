@@ -128,12 +128,50 @@ type Capability struct {
 	Reason    string `json:"reason"`
 }
 
+// DraftChange is a draft change to open: from the branch Branch, on
+// Parley of the workspace SourceWorkspace, to the branch Base, with its
+// title and body.
+type DraftChange struct {
+	SourceWorkspace string
+	Branch          string
+	Base            string
+	Title           string
+	Body            string
+}
+
+// Change is a change the hub opened: its number, its URL and, on GitHub,
+// its node id.
+type Change struct {
+	Number int
+	URL    string
+	NodeID string
+}
+
+// CapChanges is the capability of draft changes.
+const CapChanges = "changes"
+
 // Issue is an open issue of the hub.
 type Issue struct {
 	Number int64  `json:"number"`
 	Title  string `json:"title"`
 	// URL is the issue's web page.
 	URL string `json:"url"`
+	// Body and State are read by Issue alone.
+	Body  string `json:"-"`
+	State string `json:"-"`
+}
+
+// ErrIssueNotFound is wrapped by Issue's error for an issue the hub does
+// not hold, a pull request included.
+var ErrIssueNotFound = errors.New("issue not found")
+
+// issueNotFound maps a 404 of the hub to ErrIssueNotFound.
+func issueNotFound(number int64, err error) error {
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return fmt.Errorf("issue %d: %w", number, ErrIssueNotFound)
+	}
+	return err
 }
 
 // Requirement is what the policy's default, or a rule, demands of a
@@ -238,6 +276,10 @@ type Hub interface {
 	// Issues lists the open issues, pull requests left out, ordered by
 	// number.
 	Issues(ctx context.Context) ([]Issue, error)
+	// Issue reads the issue of the number, its body and state included;
+	// one the hub does not hold, or a pull request, wraps
+	// ErrIssueNotFound. A hub without issues answers a *CapabilityError.
+	Issue(ctx context.Context, number int64) (Issue, error)
 	// Capabilities reports CapIssues, CapCI and CapForks.
 	Capabilities() map[string]Capability
 	// Guarantee is who can land a change without Outpost's checks.
@@ -251,6 +293,11 @@ type Hub interface {
 	// that exists, and returns its clone URL; ErrNoForks on a hub without
 	// forks.
 	CreateFork(ctx context.Context, name string) (cloneURL string, err error)
+	// OpenDraftChange opens a draft change from a branch to the base
+	// branch: a draft change on Parley, from the source workspace (a
+	// fork), a draft pull request on GitHub. Plain Git has none and
+	// answers a *CapabilityError.
+	OpenDraftChange(ctx context.Context, c DraftChange) (Change, error)
 	// ResolveRef answers the commit ref, a branch, points at in the
 	// repository, or, on Parley with source given, in the workspace source
 	// (a task fork); a ref the hub does not know wraps ErrRefNotFound. A

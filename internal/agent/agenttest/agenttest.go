@@ -69,6 +69,7 @@ package agenttest
 
 import (
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -77,6 +78,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -176,11 +178,22 @@ func build() (string, error) {
 	src := filepath.Join(here, "fakeagent")
 	h := sha256.New()
 	fmt.Fprintln(h, runtime.Version(), os.Getenv("GOFLAGS"))
-	for _, f := range []string{file, filepath.Join(src, "main.go")} {
+	// The fake is built from its own files, this package's and the fixture
+	// package it embeds.
+	sources, err := filepath.Glob(filepath.Join(src, "*.go"))
+	if err != nil {
+		return "", err
+	}
+	fixtures, err := filepath.Glob(filepath.Join(here, "testdata", "package", "*"))
+	if err != nil {
+		return "", err
+	}
+	for _, f := range append(append([]string{file}, sources...), fixtures...) {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return "", err
 		}
+		fmt.Fprintln(h, filepath.Base(f))
 		h.Write(data)
 	}
 	dir := filepath.Join(os.TempDir(), "outpost-fakeagent-"+hex.EncodeToString(h.Sum(nil))[:16])
@@ -234,4 +247,169 @@ func copyFile(from, to string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// DefaultSpecaVersion is what a fake speca prints for --version until
+// SetSpecaVersion changes it.
+const DefaultSpecaVersion = "speca v1.6.3 (commit x, built y)"
+
+// Speca is a fake speca in a directory of one test, for an engine's PATH.
+type Speca struct {
+	// Dir holds the fake as speca.
+	Dir   string
+	t     testing.TB
+	built string
+}
+
+var (
+	specaOnce  sync.Once
+	specaBuilt string
+	specaErr   error
+)
+
+// InstallSpeca puts a fake speca printing DefaultSpecaVersion in a
+// directory of the test's own and answers its handle. The fake is built
+// once per test process, as Install's agent is.
+func InstallSpeca(t testing.TB) *Speca {
+	t.Helper()
+	specaOnce.Do(func() { specaBuilt, specaErr = buildSpeca() })
+	if specaErr != nil {
+		t.Fatalf("building the fake speca: %v", specaErr)
+	}
+	s := &Speca{Dir: t.TempDir(), t: t, built: specaBuilt}
+	s.SetSpecaVersion(DefaultSpecaVersion)
+	return s
+}
+
+// SetSpecaVersion makes the fake print out for --version, and puts it
+// back when RemoveSpeca took it away.
+func (s *Speca) SetSpecaVersion(out string) {
+	s.t.Helper()
+	if err := copyFile(s.built, filepath.Join(s.Dir, "speca")); err != nil {
+		s.t.Fatalf("installing the fake speca: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "version"), []byte(out+"\n"), 0o644); err != nil {
+		s.t.Fatalf("writing the fake speca's version: %v", err)
+	}
+}
+
+// RemoveSpeca replaces the fake with a stub that prints "speca: not
+// found" and exits 127, as a shell does for a command it cannot find.
+func (s *Speca) RemoveSpeca() {
+	s.t.Helper()
+	stub := "#!/bin/sh\necho 'speca: not found' >&2\nexit 127\n"
+	path := filepath.Join(s.Dir, "speca")
+	_ = os.Remove(path)
+	if err := os.WriteFile(path, []byte(stub), 0o755); err != nil {
+		s.t.Fatalf("removing the fake speca: %v", err)
+	}
+}
+
+// buildSpeca builds the fake speca into the system's temporary directory,
+// named after its source, which later processes reuse.
+func buildSpeca() (string, error) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("no source path")
+	}
+	src := filepath.Join(filepath.Dir(file), "fakespeca")
+	data, err := os.ReadFile(filepath.Join(src, "main.go"))
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	fmt.Fprintln(h, runtime.Version(), os.Getenv("GOFLAGS"))
+	h.Write(data)
+	path := filepath.Join(os.TempDir(), "outpost-fakespeca-"+hex.EncodeToString(h.Sum(nil))[:16])
+	if info, err := os.Stat(path); err == nil && info.Mode()&0o111 != 0 {
+		return path, nil
+	}
+	tmp := path + ".build-" + strconv.Itoa(os.Getpid())
+	cmd := exec.Command("go", "build", "-o", tmp, ".")
+	cmd.Dir = src
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+//go:embed testdata/package
+var packageFS embed.FS
+
+// PackageFiles are the files of the fixture package the fake planner
+// writes, by name: a valid package, spec_id "00" and spec_name greeting,
+// whose task touches internal/a/a.go and docs/b.md.
+func PackageFiles() map[string]string {
+	out := map[string]string{}
+	entries, _ := packageFS.ReadDir("testdata/package")
+	for _, e := range entries {
+		data, err := packageFS.ReadFile("testdata/package/" + e.Name())
+		if err == nil {
+			out[e.Name()] = string(data)
+		}
+	}
+	return out
+}
+
+// PackageName is the spec_name of the fixture package.
+const PackageName = "greeting"
+
+// The files in the agent's HOME that script the fake planner, the fake
+// reviewer and the fake speca, and the one the fake agent appends every
+// prompt to.
+const (
+	AfSpecFile   = ".fake-afspec"
+	ReviewFile   = ".fake-review"
+	ValidateFile = ".fake-validate"
+	PromptsFile  = ".fake-prompts"
+)
+
+// AfSpec is the fake planner's script, in AfSpecFile: what the fake does
+// when its prompt starts with /af-spec. With no script it writes the
+// fixture package and reports it written.
+type AfSpec struct {
+	// Outcome is the result's outcome; "" is written. An outcome
+	// beginning refused_ writes nothing but the result.
+	Outcome string `json:"outcome,omitempty"`
+	// Reason is the result's reason.
+	Reason string `json:"reason,omitempty"`
+	// Title is the package title the result names; "" is the fixture's.
+	Title string `json:"title,omitempty"`
+	// Fixture is "" for the fixture package, "none" for no package.
+	Fixture string `json:"fixture,omitempty"`
+	// RemainingScopes are the result's remaining_scopes.
+	RemainingScopes []Scope `json:"remaining_scopes,omitempty"`
+	// Dirty leaves the package uncommitted.
+	Dirty bool `json:"dirty,omitempty"`
+	// NoResult writes no result file.
+	NoResult bool `json:"no_result,omitempty"`
+	// Sleep is how long, in seconds, the fake works before it writes.
+	Sleep float64 `json:"sleep,omitempty"`
+}
+
+// Scope is a scope af-spec did not write.
+type Scope struct {
+	Name    string `json:"name"`
+	Summary string `json:"summary"`
+	Text    string `json:"text"`
+}
+
+// ReviewAnswer is one answer of the fake reviewer, in the JSON array of
+// ReviewFile, taken in order: Raw is answered as it is, else the verdict
+// and findings as JSON. When the file is absent or used up the fake
+// agrees.
+type ReviewAnswer struct {
+	Verdict  string          `json:"verdict,omitempty"`
+	Findings []ReviewFinding `json:"findings,omitempty"`
+	Raw      string          `json:"raw,omitempty"`
+}
+
+// ReviewFinding is a finding of the fake reviewer.
+type ReviewFinding struct {
+	Text      string `json:"text"`
+	Criterion string `json:"criterion,omitempty"`
+	Task      int    `json:"task,omitempty"`
 }

@@ -21,6 +21,7 @@ func newTasksCmd() *cobra.Command {
 	tasks.AddCommand(
 		newCreateTaskCmd(),
 		newListTasksCmd(),
+		newPromoteTaskCmd(),
 		&cobra.Command{
 			Use:   "show <n>",
 			Short: "Show task n: its state, branch, agent and the scripts its last start ran",
@@ -333,4 +334,26 @@ func number(v any, key string) string {
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	}
 	return field(v, key)
+}
+
+// newPromoteTaskCmd returns `outpost tasks promote`, which makes a work
+// item of a task of yours, its text the task's conversation.
+func newPromoteTaskCmd() *cobra.Command {
+	var flags itemFlags
+	var title string
+	promote := &cobra.Command{
+		Use:   "promote <n>",
+		Short: "Make a work item of your task n, its text the task's conversation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body := flags.body(cmd)
+			if cmd.Flags().Changed("title") {
+				body["title"] = title
+			}
+			return call(cmd, http.MethodPost, taskPath(args[0], "/promote"), body, printItem)
+		},
+	}
+	flags.add(promote)
+	promote.Flags().StringVar(&title, "title", "", "the item's title")
+	return promote
 }

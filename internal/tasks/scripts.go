@@ -217,10 +217,10 @@ var outpostVars = map[string]struct{}{
 	"NODE_EXTRA_CA_CERTS": {}, "SSL_CERT_FILE": {}, "REQUESTS_CA_BUNDLE": {}, "CURL_CA_BUNDLE": {}, "GIT_SSL_CAINFO": {},
 }
 
-// caScript writes the CA, read on its standard input, to CAFile, and the
+// CAScript writes the CA, read on its standard input, to CAFile, and the
 // first of the bundle paths it is given that exists followed by the CA to
 // CABundleFile, both 0644; it prints "no bundle" when none exists.
-const caScript = `set -e; umask 022; d="$HOME/.outpost"; mkdir -p "$d"
+const CAScript = `set -e; umask 022; d="$HOME/.outpost"; mkdir -p "$d"
 cat > "$d/ca.pem.new"
 bundle=""
 for p in "$@"; do if [ -f "$p" ]; then bundle="$p"; break; fi; done
@@ -232,7 +232,7 @@ mv "$d/ca.pem.new" "$d/ca.pem"; mv "$d/ca-bundle.pem.new" "$d/ca-bundle.pem"`
 // any script runs, and tells the member when the image has no CA bundle.
 func (r *Runner) installCA(ctx context.Context, t *task, id string) error {
 	proc, err := r.engine().Exec(ctx, id, engine.ExecSpec{
-		Cmd: append([]string{"sh", "-c", caScript, "sh"}, r.opts.CABundlePaths...), Env: baseEnv(nil),
+		Cmd: append([]string{"sh", "-c", CAScript, "sh"}, r.opts.CABundlePaths...), Env: baseEnv(nil),
 		Workdir: agent.Home, User: agent.User, MergeStderr: true,
 	})
 	if err != nil {

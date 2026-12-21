@@ -1,0 +1,203 @@
+package items
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/txsvc/apikit"
+
+	"github.com/agent-fox-dev/outpost/internal/clock"
+	"github.com/agent-fox-dev/outpost/internal/events"
+)
+
+// The states of an item.
+const (
+	StateNew          = "new"
+	StatePlanning     = "planning"
+	StateReady        = "ready"
+	StateImplementing = "implementing"
+	StateReviewing    = "reviewing"
+	StateLanding      = "landing"
+	StateVerifying    = "verifying"
+	StatePublishing   = "publishing"
+	StateDone         = "done"
+	StateAbandoned    = "abandoned"
+)
+
+// States are an item's states, in the order an item goes through them.
+var States = []string{StateNew, StatePlanning, StateReady, StateImplementing, StateReviewing, StateLanding,
+	StateVerifying, StatePublishing, StateDone, StateAbandoned}
+
+// The holds of an item: an item held starts no session.
+const (
+	HoldPaused    = "paused"
+	HoldTakenOver = "taken_over"
+)
+
+// The events that move an item.
+const (
+	EventPlan     = "plan"     // planning starts
+	EventPlanned  = "planned"  // the plan decision is open
+	EventApproved = "approved" // the package is active
+	EventRevised  = "revised"  // a revision of the plan starts
+	EventRefused  = "refused"  // the spec check refused a planner session
+	EventAbandon  = "abandon"
+	EventPause    = "pause"
+	EventResume   = "resume"
+	EventTakeOver = "take_over"
+	EventGiveBack = "give_back"
+)
+
+// StateError refuses a move the item's state or hold does not allow. Its
+// text is "item is <state>" or "item is <hold>".
+type StateError struct{ Is string }
+
+func (e *StateError) Error() string { return "item is " + e.Is }
+
+// ErrNotFound is the error for an item that does not exist.
+var ErrNotFound = errors.New(MsgNotFound)
+
+// final reports whether an item in the state is finished: done or
+// abandoned.
+func final(state string) bool { return state == StateDone || state == StateAbandoned }
+
+// refuse is the error of a move from state with hold: the hold names an
+// item that is held, the state one that is not.
+func refuse(state, hold string) error {
+	if hold != "" {
+		return &StateError{Is: hold}
+	}
+	return &StateError{Is: state}
+}
+
+// Next answers the state and hold an item in state with hold moves to by
+// the event, or the *StateError that refuses it:
+//
+//	new -plan-> planning (no hold)
+//	planning -planned-> planning, -revised-> planning,
+//	         -approved-> ready, -refused-> new
+//	any state but done and abandoned -abandon-> abandoned, hold cleared
+//	no hold -pause-> paused, paused -resume-> no hold,
+//	no hold -take_over-> taken_over, taken_over -give_back-> no hold,
+//	in any state but done and abandoned
+func Next(state, hold, event string) (string, string, error) {
+	switch event {
+	case EventPlan:
+		if hold != "" {
+			return "", "", refuse(state, hold)
+		}
+		if state != StateNew {
+			return "", "", refuse(state, "")
+		}
+		return StatePlanning, hold, nil
+	case EventPlanned, EventRevised, EventApproved, EventRefused:
+		if state != StatePlanning {
+			return "", "", refuse(state, "")
+		}
+		switch event {
+		case EventApproved:
+			return StateReady, hold, nil
+		case EventRefused:
+			return StateNew, hold, nil
+		}
+		return StatePlanning, hold, nil
+	case EventAbandon:
+		if final(state) {
+			return "", "", refuse(state, "")
+		}
+		return StateAbandoned, "", nil
+	case EventPause, EventTakeOver:
+		if final(state) || hold != "" {
+			return "", "", refuse(state, hold)
+		}
+		if event == EventPause {
+			return state, HoldPaused, nil
+		}
+		return state, HoldTakenOver, nil
+	case EventResume, EventGiveBack:
+		want := HoldPaused
+		if event == EventGiveBack {
+			want = HoldTakenOver
+		}
+		if final(state) || hold != want {
+			return "", "", refuse(state, hold)
+		}
+		return state, "", nil
+	}
+	return "", "", fmt.Errorf("unknown item event %s", event)
+}
+
+// StateFunc is told of every move of an item: from and to are its states
+// before and after the event.
+type StateFunc func(ctx context.Context, n int64, from, to, event string)
+
+var subscribers = struct {
+	mu  sync.Mutex
+	fns []StateFunc
+}{}
+
+// OnState adds fn to the functions every move of an item calls, in the
+// order they were added.
+func OnState(fn func(ctx context.Context, n int64, from, to, event string)) {
+	subscribers.mu.Lock()
+	defer subscribers.mu.Unlock()
+	subscribers.fns = append(subscribers.fns, fn)
+}
+
+// Move is the one writer of an item's state and hold: it moves item n by
+// the event in tx, as Next allows, publishes item.state {number, from,
+// to, hold, event}, and then calls every function OnState added. An
+// abandon also clears the step due. A move Next refuses is its
+// *StateError, and changes nothing.
+func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
+	var state, hold string
+	err := tx.QueryRowContext(ctx, `SELECT state, hold FROM outpost_items WHERE number = ?`, n).Scan(&state, &hold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	to, toHold, err := Next(state, hold, event)
+	if err != nil {
+		return err
+	}
+	now := format(clock.From(ctx)())
+	query := `UPDATE outpost_items SET state = ?, hold = ?, updated_at = ? WHERE number = ?`
+	if event == EventAbandon {
+		query = `UPDATE outpost_items SET state = ?, hold = ?, updated_at = ?, step_due = '' WHERE number = ?`
+	}
+	if _, err := tx.ExecContext(ctx, query, to, toHold, now, n); err != nil {
+		return err
+	}
+	var held any
+	if toHold != "" {
+		held = toHold
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{Type: EventTypeState, Data: marshal(map[string]any{
+		"number": n, "from": state, "to": to, "hold": held, "event": event,
+	})}); err != nil {
+		return err
+	}
+	subscribers.mu.Lock()
+	fns := append([]StateFunc(nil), subscribers.fns...)
+	subscribers.mu.Unlock()
+	for _, fn := range fns {
+		fn(ctx, n, state, to, event)
+	}
+	return nil
+}
+
+// The types of the items' events, which every member sees.
+const (
+	EventTypeCreated    = "item.created"
+	EventTypeState      = "item.state"
+	EventTypeReassigned = "item.reassigned"
+)
+
+func init() {
+	events.RegisterVisibility("item.", func(context.Context, *apikit.DB, string, events.Event) bool { return true })
+}

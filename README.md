@@ -695,6 +695,100 @@ the placeholder to a host the variable is bound to.
   variables; the proxy answers it with the owner's own claude-code
   credential.
 
+## Work items
+
+A work item is a change the team wants in a workspace, which Outpost plans
+into a spec package on a branch of its own before anything is built. Every
+member reads every item; reading needs the PAT scope `items:read`, every
+other route `items:write` (403 `this token lacks scope items:write`). A
+workspace takes items when it allows them (`items_allowed`) and its
+default branch holds a spec root: its `spec` is `{root, version,
+supported, problem}`, what Outpost last found of `.specs/` and of the
+image's `speca` (supported: `>= 1.6.3, < 2.0`; else the problem `spec
+<version> is not supported; supported: >= 1.6.3, < 2.0`, or `spec not
+found in the workspace image`). Registering and rechecking probe it, and
+every item session checks `speca --version` again and records what it
+found.
+
+- **Create.** `POST /api/v1/items` with `{workspace, kind}` (`kind`
+  `feature`, `defect` or `change`; an absent `workspace` answers 400
+  `workspace is required`) and exactly one source: `title` and
+  `text` (1 to 200 and 1 to 100000 characters); `issue`, the number of an
+  issue of the workspace's hub, whose title and body become the item's (404
+  `issue <n> not found`, 409 `no issues on this hub` on plain Git); or
+  `package`, the number of a package active on the default branch, which
+  makes the item `ready` with that package and its title, without planning
+  (404 `package <NN> not found on <branch>`, 409 `package <NN> is <status>,
+  not active`). `issue` with `text` answers 400 `give either text or
+  issue`, `package` with another source 400 `give only one of text, issue
+  and package`. A workspace that takes no items answers 409 with its
+  `items_reason`, one without a spec root 409 `initialise spec first`.
+  `plan` (default true) starts planning at once; `plan_approval` (default
+  true) makes the plan wait for the owner's decision. The item is the
+  caller's, numbered across the install, and answers 201 `{number,
+  workspace: {id, name}, kind, title, text, state, hold, owner: {id,
+  username}, package, branch, plan_approval, mode, issue, source_task,
+  parent, change, created_at, updated_at}`.
+- **Promote.** `POST /api/v1/tasks/{n}/promote` `{kind, title, plan,
+  plan_approval}` makes an item of the caller's own task on its workspace
+  (403 `only the owner can change this` for a watcher or driver), its
+  `source_task` the task and its text the task's conversation, each user
+  and agent text under `## <username>` or `## agent`. A PAT needs
+  `tasks:read` and `items:write`.
+- **Read.** `GET /api/v1/items?state=&workspace=&mine=` answers `{items}`
+  newest first (400 `unknown state <state>`); `GET /api/v1/items/{n}` one
+  (404 `item not found`); `GET /api/v1/items/{n}/thread` its notices and
+  notes in order, `{entries: [{type, id, text, author, created_at}]}`.
+- **States.** An item is `new`, `planning`, `ready`, then (with later
+  packages) `implementing`, `reviewing`, `landing`, `verifying`,
+  `publishing` and `done`, or `abandoned`; it may be held `paused` or
+  `taken_over`, and a held item starts no session. `POST
+  /api/v1/items/{n}/plan` (a new item), `/pause`, `/resume`, `/abandon`
+  and `/give-back` move it, by its owner or an Admin (403 `only the item's
+  owner or an Admin can do this`); a move its state or hold does not allow
+  answers 409 `item is <state or hold>`. Abandoning stops its session and
+  cancels its open requests and decisions. `PATCH /api/v1/items/{n}`
+  `{owner}` reassigns it, an Admin's only (403 `only an Admin can reassign
+  an item`), while no session of it runs (409 `a session is running`);
+  `mode` takes `full` alone. `POST /api/v1/items/{n}/notes` `{text}` leaves
+  a note for its next session. Every member's stream carries
+  `item.created` (the item), `item.state` `{number, from, to, hold,
+  event}` and `item.reassigned` `{number, owner}`.
+- **Planning.** A loop starts each item's due step every 5 seconds. Every
+  session of an item runs in a container of the workspace's image on the
+  volume `outpost-item-<n>`, behind the egress proxy, as claude-code on
+  the owner's account (409 `connect an account for claude-code` when the
+  owner has none; an item already planning waits, with the notice
+  `planning waits: connect an account for claude-code`). It has no MCP
+  configuration and no session token. The planner runs `/af-spec <the
+  item's text> --unattended --number <NN> --no-activate --result <file>`
+  (with `--defect` for a defect, then the item's pending notes) on the
+  branch `item-<n>`; Outpost pushes the branch after the agent ends, in an
+  exec of its own with the hub's credential, which the agent never gets. A
+  package the planner leaves uncommitted, or no result, fails the session.
+  Each session starts from the branch's pushed head, with what an earlier
+  session left uncommitted dropped. A scope the planner leaves for later
+  becomes a new item of its own, and the notice `split into items <n>,
+  ...` is added.
+- **Review.** A reviewer session then reads the package and answers a
+  verdict: `agree`, or `object` with findings. An objection before the
+  third round makes the planner revise the package with the findings
+  (`/af-spec <dir> --unattended --findings <file> --no-activate --result
+  <file>`) and the reviewer read it again. When the reviewer agrees and
+  the item has no `plan_approval`, the package is activated at once.
+  Otherwise the owner gets the decision `plan` (`Plan for item <n>:
+  <title>`), whose body names the package, the branch, the draft change on
+  the hub (a Parley change or a GitHub pull request; none on plain Git),
+  the files it touches, the protected paths among them, the reviewer's
+  verdict and the findings left. `approve` activates the package; `revise`
+  sends the comment to the planner as a finding; `abandon` abandons the
+  item.
+- **Activation** runs `speca <NN> --status active` on the branch, commits
+  `chore: activate package <NN_name>` as Outpost and pushes it, and the
+  item is `ready` with its package `active` at that head. It runs no
+  agent and needs no account; run again on a branch whose package is
+  already active, it only records it.
+
 ## Requests, decisions and notifications
 
 - **Requests.** An agent asks a person and goes on: `POST
@@ -805,7 +899,8 @@ the placeholder to a host the variable is bound to.
   `list_workspaces`, `get_workspace`, `create_task`, `list_tasks`,
   `get_task`, `read_transcript`, `send_message`, `withdraw_message`,
   `archive_task`, `schedule_checkin`, `list_checkins`, `cancel_checkin`,
-  `wait_for_ci` and `request_human`. A tool call is the API request it
+  `wait_for_ci`, `request_human`, `create_item`, `list_items` and
+  `get_item`. A tool call is the API request it
   names, made with the caller's credential and its permissions; an API
   error comes back as a tool result with `isError: true` and the API's
   message. Requests and decisions are answered by people, never through
@@ -886,6 +981,19 @@ outpost tasks thread <n>
 outpost tasks stop <n>
 outpost tasks takeover <n> [--stop]
 outpost tasks resume <n>
+outpost tasks promote <n> --kind feature|defect|change --title <title> [--no-plan] [--no-plan-approval]
+outpost items create <workspace> --kind feature|defect|change (--title <title> --text-file <file> | --issue <n> | --package <NN>) [--no-plan] [--no-plan-approval]
+outpost items import <workspace> <issue> --kind feature|defect|change [--no-plan] [--no-plan-approval]
+outpost items list [--state <state>] [--workspace <workspace>] [--mine]
+outpost items show <n>
+outpost items plan <n>
+outpost items pause <n>
+outpost items resume <n>
+outpost items abandon <n>
+outpost items give-back <n>
+outpost items reassign <n> <member>
+outpost items note <n> <text>
+outpost items thread <n>
 outpost events [--after <id>] [--task <n>]
 outpost inbox
 outpost answer <id> <answer>
@@ -895,9 +1003,14 @@ outpost notifications show
 outpost notifications set [--webhook <url>] [--types a,b] [--no-webhook] [--browser-on a,b] [--browser-off a,b]
 ```
 
-`inbox` prints `<id> <type> task <n>: <text>` per request or decision under
-`Needs you` and `Waiting on`, a waited-on line ending `(waiting on
-<username>)`. `notifications set` sends its flags in one request: `--types`
+`inbox` prints `<id> <type> task <n>: <text>` (`item <n>` for an item's)
+per request or decision under `Needs you` and `Waiting on`, a waited-on
+line ending `(waiting on <username>)`. The `items` commands and `tasks
+promote` print each item as `<n> <state> <title>`, a held one ending
+`(<hold>)`; `items note` prints `Noted on item <n>: <id> (<state>)` and
+`items thread` one entry a line. `items create` takes exactly one of
+`--text-file`, `--issue` and `--package`, else it exits 2 before sending
+anything; `--text-file` sends the file's content as the item's text. `notifications set` sends its flags in one request: `--types`
 alone changes the stored webhook's types. `notifications show` and `set`
 print `<type> browser on|off` per type, then `webhook <url> <types>` or
 `webhook none`, and a new webhook's secret once.

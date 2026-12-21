@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -105,6 +106,22 @@ func (g *gitHub) HasBranch(ctx context.Context, branch string) (bool, error) {
 // a task works on a branch of the repository.
 func (g *gitHub) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
 
+// OpenDraftChange opens a draft pull request from c.Branch to c.Base.
+func (g *gitHub) OpenDraftChange(ctx context.Context, c DraftChange) (Change, error) {
+	var pull struct {
+		Number  int    `json:"number"`
+		NodeID  string `json:"node_id"`
+		HTMLURL string `json:"html_url"`
+	}
+	_, err := g.call.json(ctx, http.MethodPost, g.url("/pulls"), map[string]any{
+		"title": c.Title, "head": c.Branch, "base": c.Base, "body": c.Body, "draft": true,
+	}, nil, &pull)
+	if err != nil {
+		return Change{}, err
+	}
+	return Change{Number: pull.Number, URL: pull.HTMLURL, NodeID: pull.NodeID}, nil
+}
+
 // CloneURL is the repository's clone_url, once Reachable read it; before,
 // on github.com, https://github.com/<owner>/<name>.git.
 func (g *gitHub) CloneURL() string {
@@ -183,6 +200,30 @@ func (g *gitHub) WriteRule(context.Context, Rule) error { return nil }
 
 // RemoveRule writes nothing, as WriteRule.
 func (g *gitHub) RemoveRule(context.Context, string) error { return nil }
+
+// Issue reads the issue of the number with its body and state; a 404,
+// or a pull request, wraps ErrIssueNotFound.
+func (g *gitHub) Issue(ctx context.Context, number int64) (Issue, error) {
+	var is struct {
+		Number      int64           `json:"number"`
+		Title       string          `json:"title"`
+		Body        *string         `json:"body"`
+		State       string          `json:"state"`
+		HTMLURL     string          `json:"html_url"`
+		PullRequest json.RawMessage `json:"pull_request"`
+	}
+	if _, err := g.call.json(ctx, http.MethodGet, g.url("/issues/"+strconv.FormatInt(number, 10)), nil, nil, &is); err != nil {
+		return Issue{}, issueNotFound(number, err)
+	}
+	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
+		return Issue{}, fmt.Errorf("issue %d is a pull request: %w", number, ErrIssueNotFound)
+	}
+	out := Issue{Number: is.Number, Title: is.Title, URL: is.HTMLURL, State: is.State}
+	if is.Body != nil {
+		out.Body = *is.Body
+	}
+	return out, nil
+}
 
 // Issues reads every page of the open issues, following the Link header's
 // rel="next", and leaves out the pull requests among them.

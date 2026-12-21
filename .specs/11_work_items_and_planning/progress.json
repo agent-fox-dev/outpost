@@ -3,7 +3,7 @@
   "spec_id": "11",
   "spec_name": "work_items_and_planning",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-21T08:39:25Z",
   "activation": {
     "profile": "full",
     "intent_hash": "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad",
@@ -15,31 +15,1072 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_Create",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_CreateRejects",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_List",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/items:TestNext_Transitions",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/state_test.go",
+              "red": "6018a0d317fdbfd2e8187b0c92f863deb0adeb708b49012eb59a2b0dde0dd5bb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_PauseResume",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_Abandon",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_NotesAndThread",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "a674465ca3e138f5b1d6a5d760d1670294363e36229611126aea48f767a2eaf7"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "sha256": "fa3b9151385ca1869a206cfe9829403602c742cbf6030678bd79bc0c8efe2ae3"
+        },
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "c17afb712cd827e519a518f39e72fe2b1b925e753edb43ca9f96869f9f0aa9c9"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "e535a5fe4b8ee5526645e8f125d4e327473c2a3664f35739b367a3b2339cc66b"
+        },
+        {
+          "path": "internal/items/items_test.go",
+          "sha256": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+        },
+        {
+          "path": "internal/items/loop.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/state.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/state_test.go",
+          "sha256": "6018a0d317fdbfd2e8187b0c92f863deb0adeb708b49012eb59a2b0dde0dd5bb"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "f47ef69a6f12499d3b6d74a89cbba9ca642b0fa82fdf7d0126d85655ff8ffadc"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "c9b94ce35acb374330eb6a15bab92121784fd49df54cd373df4ebc70b83ab9d7"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "0c48bec22a8f2b7d6b7833a345cf5c4f32056391bcadfa6dc6841c3cbca20d5f"
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/specver:TestSupported",
+              "failed": {
+                "at": "2026-12-21T07:25:28Z",
+                "tree": "3d65c7a5b44c0efe45717d6d9c4d013365e8ee09",
+                "commit": "b64bad3b790cc4144bdd67b298e79b6f033e392d",
+                "patch": "946ec2066b14dc74c37ce4c19d55be8d6b1539ba2d1b83001a153d5936bc4818"
+              },
+              "passed": {
+                "at": "2026-12-21T07:35:47Z",
+                "tree": "d8308b393b962da5fa1439a61f6ff040db1113b8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/specver/specver_test.go",
+              "red": "19c77f56bcd8493c6a428f8c18889a7eaac5fdae54c740773c1d678217bfa4c4"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "changed_after_red": "gofmt only: the file was formatted after its red run; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestWorkspace_SpecProbe",
+              "failed": {
+                "at": "2026-12-21T07:25:28Z",
+                "tree": "3d65c7a5b44c0efe45717d6d9c4d013365e8ee09",
+                "commit": "b64bad3b790cc4144bdd67b298e79b6f033e392d",
+                "patch": "946ec2066b14dc74c37ce4c19d55be8d6b1539ba2d1b83001a153d5936bc4818"
+              },
+              "passed": {
+                "at": "2026-12-21T07:35:47Z",
+                "tree": "d8308b393b962da5fa1439a61f6ff040db1113b8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/specversion_test.go",
+              "red": "b51aec1aa8abeac02b6cbd4458960fc1aeb78977b3f39804ecf294949dfacfa5",
+              "green": "5051422b7d7bb359d13ba194dd983d307fe35522c9a20b789d6319855c2ca173"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "changed_after_red": "gofmt only: the file was formatted after its red run; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestSession_RefusesSpec",
+              "failed": {
+                "at": "2026-12-21T07:25:28Z",
+                "tree": "3d65c7a5b44c0efe45717d6d9c4d013365e8ee09",
+                "commit": "b64bad3b790cc4144bdd67b298e79b6f033e392d",
+                "patch": "946ec2066b14dc74c37ce4c19d55be8d6b1539ba2d1b83001a153d5936bc4818"
+              },
+              "passed": {
+                "at": "2026-12-21T07:35:47Z",
+                "tree": "d8308b393b962da5fa1439a61f6ff040db1113b8"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/specversion_test.go",
+              "red": "b51aec1aa8abeac02b6cbd4458960fc1aeb78977b3f39804ecf294949dfacfa5",
+              "green": "5051422b7d7bb359d13ba194dd983d307fe35522c9a20b789d6319855c2ca173"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/agent/agenttest/agenttest.go",
+          "sha256": "433cafdb8f9860ffb5c1e9c559ac8bb81113ffb6c45d18a1b76a6fed4a82a232"
+        },
+        {
+          "path": "internal/agent/agenttest/fakeagent/main.go",
+          "sha256": "a7f2c27590b2892e676e6563112a8062892c43c92bb3599ca2a59260dc919754"
+        },
+        {
+          "path": "internal/agent/agenttest/fakespeca/main.go",
+          "sha256": "10319627a9b0f57913ae747cb803dd009117f745361f81bb4b2c7c7233281cc9"
+        },
+        {
+          "path": "internal/agent/agenttest/testdata/package/prd.md",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/agenttest/testdata/package/requirements.json",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/agenttest/testdata/package/tasks.json",
+          "absent": true
+        },
+        {
+          "path": "internal/agent/claude.go",
+          "sha256": "e1eda34fc65df801e8bdd0a7f5cdd5ce942aa359b2f947b60e91e8d4720fa2c1"
+        },
+        {
+          "path": "internal/items/session.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/specversion_test.go",
+          "sha256": "b51aec1aa8abeac02b6cbd4458960fc1aeb78977b3f39804ecf294949dfacfa5"
+        },
+        {
+          "path": "internal/specver/specver.go",
+          "sha256": "5e7a3deb4e2daafcc8f72513e1077d1b647701506c001ca0a4eac5244f9c780f"
+        },
+        {
+          "path": "internal/specver/specver_realspec_test.go",
+          "sha256": "552b7c294bb3860ee90746f6eec3f3a3d4166ad1c07c28ee1df209d0f5dbfcb1"
+        },
+        {
+          "path": "internal/specver/specver_test.go",
+          "sha256": "19c77f56bcd8493c6a428f8c18889a7eaac5fdae54c740773c1d678217bfa4c4"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "8b62fc6bc239b756d542ce8442472e8676ff32399853f0f3396cd3891f091f59"
+        },
+        {
+          "path": "internal/workspaces/checks.go",
+          "sha256": "02966f09485a2dea14e548ac7c62559b7f7811590e7c19fc1afcc476244adb46"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "93d6ee8681e22d167cbbe77f441215679420add2cf84273ad56f6fc74f3b3a28"
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestReserve",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            },
+            {
+              "test": "./internal/items:TestReserve_Concurrent",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/numbers_test.go",
+              "red": "ec1981d00b47e934ec76bab16db0988dc477d2d09320fd2fff990fb042a45917"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_Starts",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            },
+            {
+              "test": "./internal/items:TestPlan_Parley",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_Written",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_NoPackage",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "changed_after_red": "the fixture's HOME helper now reads the engine's volume root, so a script written before a session's volume exists reaches the fake agent; the unused helper ended was removed; gofmt; no assertion changed",
+          "tests": [
+            {
+              "test": "./internal/items:TestSessionFailed_Answers",
+              "failed": {
+                "at": "2026-12-21T07:44:27Z",
+                "tree": "822606c6a27374ad0095cfb1cbe3e3dd82dd5c68",
+                "commit": "ba5481ff8e1af792ede49e177d54df59e0a549d2",
+                "patch": "39ad9de7a206108a76bb059129e2be9458cb56e282b10646a9c9c5e465a87b42"
+              },
+              "passed": {
+                "at": "2026-12-21T07:57:45Z",
+                "tree": "2de9d3c5e94205c1923c1a3498d13839c72c3ade"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/planning_test.go",
+              "red": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d",
+              "green": "ef06c4fc81d3159f74746e9c168c789ec3edd87c0255a82964404539854d8b73"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "10c76c6955e7dbf4845d8c6c28630a41bcdee1149c7e730a5c3f0b82bec9a142"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "2fd71231a039055c36a3c4855263c52e651966a3108b15b5f4d53ef65046d937"
+        },
+        {
+          "path": "internal/items/numbers.go",
+          "sha256": "141bfec9270fb22644886e71ff4cb1a0c88207db14978504bb540e7cd5023ccd"
+        },
+        {
+          "path": "internal/items/numbers_test.go",
+          "sha256": "ec1981d00b47e934ec76bab16db0988dc477d2d09320fd2fff990fb042a45917"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/planning_test.go",
+          "sha256": "0bd0146a5a2030e24c9cc6adbc83c61598fe9caca1c12d54db72e0c8ec318b2d"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "f3d48b2cfb4967c14bf5a3f182f6cfbd2dea9ae8aa1fd73067b97288e2444c97"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "deb8b80b7907e0105732459142c82791db8a5c7cd322a42c64d0b8f322bdeddc"
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_Runs",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestReview_Rounds",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlanDecision_Body",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            },
+            {
+              "test": "./internal/items:TestPlanDecision_Parley",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            },
+            {
+              "test": "./internal/items:TestPlanDecision_GitHub",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlanDecision_Answers",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "changed_after_red": "the helper planDecisions selected a column outpost_asks lacks (title; the decision's title is the column text), so the red run failed in that query; fixed to text, no assertion changed. Measured again on 5117fc2 with only the tests and fakes added: all 7 fail, timing out waiting for the plan decision or the ready item",
+          "tests": [
+            {
+              "test": "./internal/items:TestPlan_NoApproval",
+              "failed": {
+                "at": "2026-12-21T08:03:46Z",
+                "tree": "02b5293892cd705c332fe7e0e46f58ba5a1e8f1c",
+                "commit": "5117fc212de9e3c2e39e9d87ac1cb7ddd9c63044",
+                "patch": "982d01e2021b66f0c1cc1b0d5915f126ad1d767006dc9f28f5b605a61999ae3a"
+              },
+              "passed": {
+                "at": "2026-12-21T08:12:59Z",
+                "tree": "db288fd5352f09a2fc68e84e10565def67972f5c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/review_test.go",
+              "red": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1",
+              "green": "0ef6e770af67745b6ffce820faa7083584dda0ff61c331b1a118c1f374359564"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "243af965fd1f213f2f342e32b3d322b97048b638a109d71defbfe68447200f7b"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "b9e939318c26a5304c99d778f7ca0c20a8a8bb0aceb341678dbcdde6cbaf3204"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "2fd71231a039055c36a3c4855263c52e651966a3108b15b5f4d53ef65046d937"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "cea93383d46fc2011cf53ff5a9d17fdc1ffb683787c6fcdb61289490af425ab8"
+        },
+        {
+          "path": "internal/items/decide.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/review.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/review_test.go",
+          "sha256": "391dbc8c68122911cf5ca62c0bb74c62762e8c5a1e50cb04d80eff33d9944bf1"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "b1403ab2c495791455688f32b36461c42911165f569f366c14338ab6ceeccbc4"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "77b5b5c0962854c22b01178bec92afc4a6ec7dbd232ecd0be9849d4fbd47e006"
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_FromIssue",
+              "failed": {
+                "at": "2026-12-21T08:16:57Z",
+                "tree": "aca7d1e97f5bae4b38a76607ea4a6d74fc45c5e3",
+                "commit": "835d37981cace954334735234f3446cf0d0cbbc8",
+                "patch": "282fc4f1a14b0ab24e8b7677c0c12c5263722436af205c45ef4a236b80a65712"
+              },
+              "passed": {
+                "at": "2026-12-21T08:22:34Z",
+                "tree": "6e56e3ed5b1a02d66e90c2e0f1d2509aa5f5265a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/sources_test.go",
+              "red": "29fca52046bcba16fabdc9f1b55f8d11382ccc747cdeba0644dfbc15290f38cd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_FromPackage",
+              "failed": {
+                "at": "2026-12-21T08:16:57Z",
+                "tree": "aca7d1e97f5bae4b38a76607ea4a6d74fc45c5e3",
+                "commit": "835d37981cace954334735234f3446cf0d0cbbc8",
+                "patch": "282fc4f1a14b0ab24e8b7677c0c12c5263722436af205c45ef4a236b80a65712"
+              },
+              "passed": {
+                "at": "2026-12-21T08:22:34Z",
+                "tree": "6e56e3ed5b1a02d66e90c2e0f1d2509aa5f5265a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/sources_test.go",
+              "red": "29fca52046bcba16fabdc9f1b55f8d11382ccc747cdeba0644dfbc15290f38cd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_Promote",
+              "failed": {
+                "at": "2026-12-21T08:16:57Z",
+                "tree": "aca7d1e97f5bae4b38a76607ea4a6d74fc45c5e3",
+                "commit": "835d37981cace954334735234f3446cf0d0cbbc8",
+                "patch": "282fc4f1a14b0ab24e8b7677c0c12c5263722436af205c45ef4a236b80a65712"
+              },
+              "passed": {
+                "at": "2026-12-21T08:22:34Z",
+                "tree": "6e56e3ed5b1a02d66e90c2e0f1d2509aa5f5265a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/sources_test.go",
+              "red": "29fca52046bcba16fabdc9f1b55f8d11382ccc747cdeba0644dfbc15290f38cd"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_Split",
+              "failed": {
+                "at": "2026-12-21T08:16:57Z",
+                "tree": "aca7d1e97f5bae4b38a76607ea4a6d74fc45c5e3",
+                "commit": "835d37981cace954334735234f3446cf0d0cbbc8",
+                "patch": "282fc4f1a14b0ab24e8b7677c0c12c5263722436af205c45ef4a236b80a65712"
+              },
+              "passed": {
+                "at": "2026-12-21T08:22:34Z",
+                "tree": "6e56e3ed5b1a02d66e90c2e0f1d2509aa5f5265a"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/sources_test.go",
+              "red": "29fca52046bcba16fabdc9f1b55f8d11382ccc747cdeba0644dfbc15290f38cd"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "4d124f2a263e9e9f160f73b5fa0a7788977cb6085cdcbcd925c98bd898668c99"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "ca5b686a17b3e6dcb62310823cd68bcd89d42336f57ac80128c604be649aca4e"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "99e13ee2c8543b187bd0943d4160072c9484999355e13a7abdce9a9eff8ed4e2"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "fa26ff647c1c91f338d04b4ef51d4aee6747d974c8f0585db72df4d259e51316"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "c0a40ed6ef6a24bb0579309718126d88c0fd849d93ecc6612178e9739586cc9a"
+        },
+        {
+          "path": "internal/items/promote.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/sources.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/sources_test.go",
+          "sha256": "29fca52046bcba16fabdc9f1b55f8d11382ccc747cdeba0644dfbc15290f38cd"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "519e9708763cb9317524ccce96345dba34d98c39256b0c10d479ae382ccb9483"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "50b9a2e755f860e8cd7866a63d6fd54e5ba25b60d06eb4bcd00578004d878bdb"
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemCommands",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "71553ad08223bd47f33e6b8b5affdefb53b53dd76bd84cd847bfe15a54ffd7e2"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemCommands_Errors",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "71553ad08223bd47f33e6b8b5affdefb53b53dd76bd84cd847bfe15a54ffd7e2"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            },
+            {
+              "test": "./internal/items:TestItems_MCP",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "f1d9466252345bfef4b800e19b546de1dbfbd5d5f1d4e5be965b9a21e522b5e6"
+            },
+            {
+              "path": "internal/items/items_test.go",
+              "red": "c2b483d9493e243f2b9448eb43448396a2595be762f46af71114da99c542026a"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "c9990d60aef77283b5ce99ecd2f4864dc92ad3403a76df5ebc9570a9ea6e6135"
+        },
+        {
+          "path": "internal/cli/items.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/items_test.go",
+          "sha256": "71553ad08223bd47f33e6b8b5affdefb53b53dd76bd84cd847bfe15a54ffd7e2"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "1bc7219716ac18c95bcf324e6d8e6dec317b18cada1743333a67f389e7abb14d"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "7a62c1b86dff858e85d1aad157b218791bb12752c299b1018a500b5af7343f47"
+        },
+        {
+          "path": "internal/items/mcp.go",
+          "absent": true
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "f1d9466252345bfef4b800e19b546de1dbfbd5d5f1d4e5be965b9a21e522b5e6"
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_ItemPlanned",
+              "passed": {
+                "at": "2026-12-21T08:39:19Z",
+                "tree": "c3aebb570e9631324cd87e5c608fc8e932b4b335"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "e8e7511926986fe57b7f1982ba1df0486d378d321c8d26cdd2a2772a193dc864"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_IssueReady",
+              "passed": {
+                "at": "2026-12-21T08:39:19Z",
+                "tree": "c3aebb570e9631324cd87e5c608fc8e932b4b335"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "e8e7511926986fe57b7f1982ba1df0486d378d321c8d26cdd2a2772a193dc864"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

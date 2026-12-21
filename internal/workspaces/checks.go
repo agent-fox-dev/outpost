@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/hub"
+	"github.com/agent-fox-dev/outpost/internal/specver"
 )
 
 // The checks a workspace passes, in the order they run.
@@ -202,4 +204,146 @@ func policy(ctx context.Context, t target) (itemsPolicy, error) {
 		return itemsPolicy{allowed: false, reason: ReasonWeakPolicy}, nil
 	}
 	return allowed, nil
+}
+
+// probeVolumePrefix begins the names of the spec probe's volumes and
+// containers.
+const probeVolumePrefix = "outpost-spec-"
+
+// notFoundExitCode is a shell's exit code for a command it cannot find.
+const notFoundExitCode = 127
+
+// probeSpec finds whether the default branch holds .specs/ and which
+// speca the image holds: in a container of the image of its own, on a
+// volume of its own, it clones the default branch's head with the hub's
+// credential and nothing else, runs test -d .specs in the clone and
+// speca --version. The container and the volume are removed whatever
+// happens. An engine that does not answer is the error; any other failure
+// is the spec's problem.
+func probeSpec(ctx context.Context, eng engine.Engine, t target) (Spec, error) {
+	name := probeVolumePrefix + uuid.NewString()
+	if err := eng.CreateVolume(ctx, name); err != nil {
+		return probeFailed(err)
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := eng.RemoveVolume(rctx, name); err != nil {
+			slog.Warn("removing the spec probe's volume", "volume", name, "error", err)
+		}
+	}()
+	id, err := eng.Start(ctx, engine.ContainerSpec{Name: name, Image: t.image, Volumes: map[string]string{name: Mount}})
+	if err != nil {
+		return probeFailed(err)
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := eng.Remove(rctx, id); err != nil {
+			slog.Warn("removing the spec probe's container", "container", id, "error", err)
+		}
+	}()
+	repo := Mount + "/repo"
+	code, out, err := runExec(ctx, eng, id, engine.ExecSpec{
+		Cmd: []string{"git", "clone", "--quiet", "--depth", "1", "--branch", t.defaultBranch, t.hub.CloneURL(), repo},
+		Env: t.hub.CloneEnv(), Workdir: Mount,
+	})
+	if err != nil {
+		return probeFailed(err)
+	}
+	if code != 0 {
+		return Spec{Problem: fmt.Sprintf("the spec probe's clone failed: exit code %d\n%s", code,
+			strings.TrimSuffix(engine.LastLines(out, healthLines), "\n"))}, nil
+	}
+	var spec Spec
+	if code, _, err = runExec(ctx, eng, id, engine.ExecSpec{Cmd: []string{"test", "-d", ".specs"}, Workdir: repo}); err != nil {
+		return probeFailed(err)
+	}
+	spec.Root = code == 0
+	version, problem, err := SpecaVersion(ctx, eng, id, engine.ExecSpec{Workdir: repo})
+	if err != nil {
+		return probeFailed(err)
+	}
+	spec.Version, spec.Problem = version, problem
+	spec.Supported = version != "" && problem == ""
+	return spec, nil
+}
+
+// SpecaVersion runs speca --version in the container id with the spec's
+// environment, user and directory, and answers the version it printed and
+// the problem Outpost has with it: "" for a supported one, the version
+// and specver.Problem for one outside the range, no version and
+// specver.ProblemNotFound for an image without speca.
+func SpecaVersion(ctx context.Context, eng engine.Engine, id string, spec engine.ExecSpec) (version, problem string, err error) {
+	spec.Cmd = []string{"sh", "-c", "speca --version"}
+	code, out, err := runExec(ctx, eng, id, spec)
+	switch {
+	case err != nil:
+		return "", "", err
+	case code == notFoundExitCode:
+		return "", specver.ProblemNotFound, nil
+	case code != 0:
+		return "", fmt.Sprintf("speca --version: exit code %d", code), nil
+	}
+	v, err := specver.Parse(out)
+	if err != nil {
+		return "", err.Error(), nil
+	}
+	if !specver.Supported(v) {
+		return v.String(), specver.Problem(v), nil
+	}
+	return v.String(), "", nil
+}
+
+// probeFailed is a probe that could not run: the error of an engine that
+// does not answer, else the problem.
+func probeFailed(err error) (Spec, error) {
+	if errors.Is(err, engine.ErrUnreachable) {
+		return Spec{}, err
+	}
+	return Spec{Problem: "the spec probe failed: " + err.Error()}, nil
+}
+
+// probeOutput bounds what an exec of the probe keeps of its output.
+const probeOutput = 64 << 10
+
+// runExec runs an exec to its end, its standard error merged into its
+// output, and answers its exit code and the end of its output.
+func runExec(ctx context.Context, eng engine.Engine, id string, spec engine.ExecSpec) (int, string, error) {
+	spec.MergeStderr = true
+	proc, err := eng.Exec(ctx, id, spec)
+	if err != nil {
+		return 0, "", err
+	}
+	_ = proc.Stdin().Close()
+	data, _ := io.ReadAll(proc.Stdout())
+	if len(data) > probeOutput {
+		data = data[len(data)-probeOutput:]
+	}
+	code, err := proc.Wait()
+	return code, string(data), err
+}
+
+// storeSpec writes the probe's findings on workspace id.
+func storeSpec(ctx context.Context, q execer, id string, s Spec) error {
+	_, err := q.ExecContext(ctx, `UPDATE outpost_workspaces SET spec_root = ?, spec_version = ?, spec_supported = ?, spec_problem = ?
+		WHERE id = ?`, s.Root, s.Version, s.Supported, s.Problem, id)
+	return err
+}
+
+// RecordSpecProblem records on workspace id what an item session found of
+// its speca: the version, "" for none, and the problem; the spec root is
+// kept.
+func RecordSpecProblem(ctx context.Context, q execer, id, version, problem string) error {
+	_, err := q.ExecContext(ctx, `UPDATE outpost_workspaces SET spec_version = ?, spec_supported = 0, spec_problem = ? WHERE id = ?`,
+		version, problem, id)
+	return err
+}
+
+// RecordSpecVersion records on workspace id the supported version of
+// speca an item session found, clearing the problem one found before.
+func RecordSpecVersion(ctx context.Context, q execer, id, version string) error {
+	_, err := q.ExecContext(ctx, `UPDATE outpost_workspaces SET spec_version = ?, spec_supported = 1, spec_problem = ''
+		WHERE id = ? AND (spec_version <> ? OR spec_supported = 0 OR spec_problem <> '')`, version, id, version)
+	return err
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/guard"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/intercept"
+	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/mentions"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -149,6 +150,9 @@ type Options struct {
 	// CodexTimeout bounds a refresh of a Codex ChatGPT login; zero means
 	// 10 s.
 	CodexTimeout time.Duration
+	// ItemTick is how often the item loop starts the items' due steps;
+	// zero means items.ItemTick, and a negative one runs no loop.
+	ItemTick time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -188,6 +192,7 @@ type Server struct {
 	reviewTimeout time.Duration
 	egress        *guard.Egress
 	ca            *intercept.CA
+	items         *items.Handlers
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -343,7 +348,16 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	(&mcp.Handler{Router: api.Echo()}).Register(api.APIGroup())
 
 	sessionURL := sessionURLOf(api, opts.SessionURL)
-	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL)
+	itemHandlers := &items.Handlers{
+		DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID,
+		Options: items.Options{
+			ItemTick: opts.ItemTick, Now: opts.Now, Logger: opts.logger(),
+			CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, Network: opts.TaskNetwork,
+			ProxyCA: ca.CertPEM(), CABundlePaths: opts.CABundlePaths, SessionURL: sessionURL,
+		},
+	}
+	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL, itemHandlers)
+	startItems(ctx, api, itemHandlers)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -370,7 +384,20 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
 		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
+		items: itemHandlers,
 	}, nil
+}
+
+// startItems mounts the item endpoints, behind membership, takes up the
+// sessions a stopped server left running and starts the item loop, which
+// Shutdown, or the end of Start, stops.
+func startItems(ctx context.Context, api *apikit.Server, h *items.Handlers) {
+	// Every request's context carries the item handlers, which the answers
+	// of item decisions act through.
+	api.Echo().Use(h.Middleware)
+	h.Register(api.APIGroup())
+	h.RecoverAtStart(ctx)
+	h.StartLoop()
 }
 
 // startNotifier starts the notification worker, delivering every
@@ -402,9 +429,10 @@ func codexLogins(db *apikit.DB, v *vault.Vault, opts Options) *accounts.CodexLog
 	}
 }
 
-// startGuard mounts the guard's routes, starts the egress proxy and
-// installs the guard in every claude-code session the runner starts.
-func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string) *guard.Egress {
+// startGuard mounts the guard's routes, starts the egress proxy, which
+// also serves the item sessions, and installs the guard in every
+// claude-code session the runner starts.
+func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, runner *tasks.Runner, opts Options, sessionURL func() string, itemSessions *items.Handlers) *guard.Egress {
 	binary := opts.GuardBinary
 	if binary == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -421,7 +449,7 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept
 		dial = guard.DialUpstream
 	}
 	egress := guard.ServeEgress(addr, &guard.Proxy{
-		Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger(),
+		Handlers: handlers, Dial: opts.EgressDial, Wait: opts.reviewTimeout(), Logger: opts.logger(), Items: itemSessions,
 		Intercept: &intercept.Interceptor{
 			CA: ca, Bindings: intercept.NewBindings(opts.ProxyGitLabHosts), Source: runner,
 			Dial: dial, Roots: opts.UpstreamRoots, Log: opts.logger(),
@@ -441,6 +469,7 @@ func startGuard(api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept
 		},
 	}
 	runner.SetEgressPort(in.EgressPort)
+	itemSessions.Options.EgressPort = in.EgressPort
 	runner.OnSessionStart(in.Install)
 	runner.OnEnd(func(ctx context.Context, n int64, reason string) { guard.EndTask(ctx, db.SqlDB, n, reason) })
 	return egress
@@ -469,7 +498,7 @@ func (o Options) logger() *slog.Logger {
 // queued ones are admitted while the awake limit allows. A volume the
 // engine cannot delete, or a task that cannot be taken up, is logged; the
 // start goes on.
-func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, teamID string, opts Options, sessionURL func() string) (*tasks.Runner, tasks.Options, *guard.Egress) {
+func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, ca *intercept.CA, eng engine.Engine, teamID string, opts Options, sessionURL func() string, itemSessions *items.Handlers) (*tasks.Runner, tasks.Options, *guard.Egress) {
 	taskOpts := tasks.Options{
 		CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, MaxAwake: opts.MaxAwake, SweepEvery: opts.SweepEvery,
 		Now: opts.Now, IdleScale: opts.IdleScale,
@@ -489,7 +518,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&mentions.Handlers{DB: db, TeamID: teamID}).Register(api.APIGroup())
-	egress := startGuard(api, db, v, ca, eng, runner, opts, sessionURL)
+	egress := startGuard(api, db, v, ca, eng, runner, opts, sessionURL, itemSessions)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
 	}
@@ -571,6 +600,7 @@ func (s *Server) Start() error {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
 		_ = s.runner.Shutdown(ctx)
+		_ = s.items.Stop(ctx)
 	}()
 	if err := s.api.Start(); err != nil {
 		return startErr(err)
@@ -585,7 +615,7 @@ func (s *Server) Addr() string { return s.api.Addr() }
 // volume sweeper and the pruners, ends the open event streams, then stops
 // the server.
 func (s *Server) Shutdown(ctx context.Context) error {
-	runnerErr := s.runner.Shutdown(ctx)
+	runnerErr := errors.Join(s.runner.Shutdown(ctx), s.items.Stop(ctx))
 	s.stopSweeper()
 	s.stopPruner()
 	s.stopEvents()
@@ -622,6 +652,9 @@ func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
 // Tasks is the runner of the tasks' sessions: tests start a task's
 // session through it, as a task's retry and wake do.
 func (s *Server) Tasks() *tasks.Runner { return s.runner }
+
+// Items serves the work items and runs their sessions.
+func (s *Server) Items() *items.Handlers { return s.items }
 
 // SweepEvery is how often the running server deletes the volumes of tasks
 // archived long ago.

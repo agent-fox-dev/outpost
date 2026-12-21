@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "00",
+  "spec_name": "greeting",
+  "schema_version": 3,
+  "test_commands": {"all_tests": "go test ./...", "linter": "go vet ./..."},
+  "dependencies": [],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Greet by name",
+      "criteria": ["REQ-1"],
+      "steps": ["Add Greet to internal/a/a.go", "Describe the greeting in docs/b.md"],
+      "touches": ["internal/a/a.go", "docs/b.md"],
+      "done_when": ["go test ./... passes"]
+    }
+  ]
+}

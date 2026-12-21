@@ -21,7 +21,7 @@ import (
 var viewFields = []string{
 	"allowed_hosts", "capabilities", "default_branch", "guarantee", "health_command", "health_timeout_s", "hub", "hub_url",
 	"id", "image", "items_allowed", "items_reason", "models", "name", "paused", "protected_paths", "repo",
-	"required_checks", "state", "state_reason", "warnings", "weak_policy",
+	"required_checks", "spec", "state", "state_reason", "warnings", "weak_policy",
 }
 
 func TestRegister_StoresAWorkspacePerHub(t *testing.T) {

@@ -1,0 +1,167 @@
+// Command fakespeca stands in for speca in tests. It prints the version
+// in the file "version" beside its executable for --version, and serves
+// the calls Outpost makes on a package of the spec root .specs in the
+// current directory:
+//
+//	speca <NN> --validate       {ok, result: {spec_dir, valid, validation: {errors: [{check, message}]}}},
+//	                            failing each rule named on a line of $HOME/.fake-validate
+//	speca <NN> --status active  activates the package as speca does: prd.md's
+//	                            status and intent_hash, the render and progress.json
+//	speca <NN>                  {ok, result: {spec_dir, spec_id, spec_name, title, status}}
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 1 && args[0] == "--version" {
+		exe, err := os.Executable()
+		if err != nil {
+			return fail("speca: %v", err)
+		}
+		v, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "version"))
+		if err != nil {
+			return fail("speca: %v", err)
+		}
+		fmt.Println(strings.TrimRight(string(v), "\n"))
+		return 0
+	}
+	if len(args) == 0 {
+		return fail("speca: no package named")
+	}
+	dir, err := find(args[0])
+	if err != nil {
+		return answerError("resolve", err.Error(), 2)
+	}
+	switch {
+	case len(args) == 1:
+		return status(dir)
+	case len(args) == 2 && args[1] == "--validate":
+		return validate(dir)
+	case len(args) == 3 && args[1] == "--status" && args[2] == "active":
+		return activate(dir)
+	}
+	return fail("speca: the fake does not take %q", strings.Join(args, " "))
+}
+
+func fail(format string, args ...any) int {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	return 1
+}
+
+// answer writes speca's envelope of a result.
+func answer(result map[string]any) int {
+	out, _ := json.Marshal(map[string]any{"ok": true, "result": result})
+	fmt.Println(string(out))
+	return 0
+}
+
+func answerError(stage, message string, code int) int {
+	out, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]any{"stage": stage, "message": message}})
+	fmt.Println(string(out))
+	return code
+}
+
+// find resolves a package by its number or directory name under .specs.
+func find(ref string) (string, error) {
+	ref = strings.TrimPrefix(strings.TrimSuffix(ref, "/"), ".specs/")
+	entries, err := os.ReadDir(".specs")
+	if err != nil {
+		return "", fmt.Errorf("no spec root .specs")
+	}
+	for _, e := range entries {
+		if e.IsDir() && (e.Name() == ref || strings.HasPrefix(e.Name(), ref+"_")) {
+			return filepath.Join(".specs", e.Name()), nil
+		}
+	}
+	return "", fmt.Errorf("%s names no spec package", ref)
+}
+
+var frontField = regexp.MustCompile(`(?m)^(spec_id|spec_name|title|status|intent_hash): *"?([^"\n]*)"?$`)
+
+// front reads the fields of prd.md's frontmatter.
+func front(dir string) (map[string]string, string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "prd.md"))
+	if err != nil {
+		return nil, "", err
+	}
+	fields := map[string]string{}
+	for _, m := range frontField.FindAllStringSubmatch(string(data), -1) {
+		if _, seen := fields[m[1]]; !seen {
+			fields[m[1]] = m[2]
+		}
+	}
+	return fields, string(data), nil
+}
+
+func status(dir string) int {
+	f, _, err := front(dir)
+	if err != nil {
+		return answerError("load", err.Error(), 1)
+	}
+	return answer(map[string]any{"spec_dir": dir, "spec_id": f["spec_id"], "spec_name": f["spec_name"],
+		"title": f["title"], "status": f["status"]})
+}
+
+func validate(dir string) int {
+	if _, _, err := front(dir); err != nil {
+		return answerError("load", err.Error(), 1)
+	}
+	errs := []map[string]string{}
+	if data, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".fake-validate")); err == nil {
+		for _, rule := range strings.Fields(string(data)) {
+			errs = append(errs, map[string]string{"check": rule, "message": "rule " + rule + " fails"})
+		}
+	}
+	return answer(map[string]any{"spec_dir": dir, "valid": len(errs) == 0,
+		"validation": map[string]any{"valid": len(errs) == 0, "error_count": len(errs), "errors": errs}})
+}
+
+func activate(dir string) int {
+	f, prd, err := front(dir)
+	if err != nil {
+		return answerError("load", err.Error(), 1)
+	}
+	if f["status"] != "draft" {
+		return answerError("status", "the package is "+f["status"]+", not draft", 1)
+	}
+	sum := sha256.Sum256([]byte(prd))
+	hash := hex.EncodeToString(sum[:])
+	prd = strings.Replace(prd, `status: "draft"`, `status: "active"`, 1)
+	prd = regexp.MustCompile(`(?m)^intent_hash: .*$`).ReplaceAllString(prd, `intent_hash: "`+hash+`"`)
+	if err := os.WriteFile(filepath.Join(dir, "prd.md"), []byte(prd), 0o644); err != nil {
+		return answerError("write", err.Error(), 1)
+	}
+	// The library writes the requirements again in its own encoding.
+	if data, err := os.ReadFile(filepath.Join(dir, "requirements.json")); err == nil {
+		var v any
+		if json.Unmarshal(data, &v) == nil {
+			out, _ := json.MarshalIndent(v, "", "  ")
+			_ = os.WriteFile(filepath.Join(dir, "requirements.json"), append(out, '\n'), 0o644)
+		}
+	}
+	render := "# " + f["title"] + "\n\nstatus: active\n"
+	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(render), 0o644); err != nil {
+		return answerError("write", err.Error(), 1)
+	}
+	progress, _ := json.MarshalIndent(map[string]any{
+		"spec_id": f["spec_id"], "spec_name": f["spec_name"], "schema_version": 3,
+		"updated_at": time.Now().UTC().Format(time.RFC3339), "activation": map[string]any{"intent_hash": hash},
+		"tasks": map[string]any{},
+	}, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "progress.json"), append(progress, '\n'), 0o644); err != nil {
+		return answerError("write", err.Error(), 1)
+	}
+	return answer(map[string]any{"spec_dir": dir, "status": "active", "intent_hash": hash})
+}

@@ -35,10 +35,19 @@ const NoProxy = "localhost,127.0.0.1"
 // review's timeout, for the review to record what it decided.
 const reviewSlack = 5 * time.Second
 
+// ItemSessions are the item sessions the egress proxy serves: Authorize
+// reports whether the secret is item n's while a session of it runs, and
+// Credential answers its placeholders.
+type ItemSessions interface {
+	Authorize(ctx context.Context, n int64, secret string) bool
+	intercept.Source
+}
+
 // Proxy is the egress proxy of the sessions' programs: CONNECT and
 // absolute-URI requests, with the Basic credentials t<n>:<proxy_secret>
-// of a task that is not archived. A host the task may reach passes; any
-// other is held as a network action and passes once it is allowed.
+// of a task that is not archived, or i<n>:<proxy_secret> of an item
+// session. A host the task may reach passes; any other is held as a
+// network action and passes once it is allowed.
 type Proxy struct {
 	Handlers *Handlers
 	// Dial dials the upstream connections; nil is a net.Dialer's.
@@ -49,6 +58,10 @@ type Proxy struct {
 	// Intercept serves the CONNECTs the check lets through to a host a
 	// credential is bound to; nil tunnels every CONNECT.
 	Intercept *intercept.Interceptor
+	// Items are the item sessions, with the Basic credentials
+	// i<n>:<proxy_secret>. They run in full, so every host passes, and the
+	// interception answers their placeholders from Items; nil admits none.
+	Items ItemSessions
 
 	once      sync.Once
 	transport *http.Transport
@@ -110,7 +123,7 @@ func (p *Proxy) Close() {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.init()
 	ctx := r.Context()
-	n, ok := p.authorize(ctx, r)
+	n, item, ok := p.authorize(ctx, r)
 	if !ok {
 		w.Header().Set("Proxy-Authenticate", ProxyRealm)
 		http.Error(w, "outpost: proxy credentials required", http.StatusProxyAuthRequired)
@@ -119,6 +132,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, target, ok := targetOf(r)
 	if !ok {
 		http.Error(w, "outpost: the proxy takes CONNECT and absolute-URI requests", http.StatusBadRequest)
+		return
+	}
+	if item {
+		p.serveItem(w, r, n, host, target)
 		return
 	}
 	allowed, msg, err := p.check(ctx, n, r, host, target)
@@ -142,6 +159,21 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.forward(w, r)
 }
 
+// serveItem passes item n's request on: an item session runs in full, so
+// every host passes, and the interception answers its placeholders from
+// the item sessions.
+func (p *Proxy) serveItem(w http.ResponseWriter, r *http.Request, n int64, host, target string) {
+	if r.Method != http.MethodConnect {
+		p.forward(w, r)
+		return
+	}
+	if !p.intercepts(host, target) {
+		p.tunnel(w, r, target)
+		return
+	}
+	p.hijack(w, r, func(conn net.Conn) { p.Intercept.ServeConnectFrom(r.Context(), p.Items, n, target, conn) })
+}
+
 // intercepts reports whether a CONNECT to target is the interception's:
 // a host a credential is bound to, on its port.
 func (p *Proxy) intercepts(host, target string) bool {
@@ -156,6 +188,12 @@ func (p *Proxy) intercepts(host, target string) bool {
 // intercept hands task n's CONNECT to target to the interception, which
 // answers it, until either side closes the connection or the proxy does.
 func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, n int64, target string) {
+	p.hijack(w, r, func(conn net.Conn) { p.Intercept.ServeConnect(r.Context(), n, target, conn) })
+}
+
+// hijack takes over the request's connection and has serve answer on it,
+// until either side closes it or the proxy does.
+func (p *Proxy) hijack(w http.ResponseWriter, r *http.Request, serve func(conn net.Conn)) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "outpost: no tunnel on this connection", http.StatusInternalServerError)
@@ -174,7 +212,7 @@ func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, n int64, targe
 		case <-finished:
 		}
 	}()
-	p.Intercept.ServeConnect(r.Context(), n, target, bufferedConn{Conn: conn, r: buf.Reader})
+	serve(bufferedConn{Conn: conn, r: buf.Reader})
 }
 
 // bufferedConn reads first what the server read ahead of the hijack.
@@ -186,33 +224,37 @@ type bufferedConn struct {
 func (c bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
 // authorize reads the request's credentials: the number of a task that is
-// not archived, with its secret.
-func (p *Proxy) authorize(ctx context.Context, r *http.Request) (int64, bool) {
+// not archived, with its secret, or of an item whose session runs, which
+// item reports.
+func (p *Proxy) authorize(ctx context.Context, r *http.Request) (n int64, item, ok bool) {
 	scheme, encoded, ok := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return 0, false
+		return 0, false, false
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
-		return 0, false
+		return 0, false, false
 	}
-	user, pass, ok := strings.Cut(string(raw), ":")
-	if !ok || !strings.HasPrefix(user, "t") {
-		return 0, false
+	user, pass, found := strings.Cut(string(raw), ":")
+	if !found || len(user) < 2 || (user[0] != 't' && user[0] != 'i') {
+		return 0, false, false
 	}
-	n, err := strconv.ParseInt(user[1:], 10, 64)
+	n, err = strconv.ParseInt(user[1:], 10, 64)
 	if err != nil || n <= 0 {
-		return 0, false
+		return 0, false, false
+	}
+	if user[0] == 'i' {
+		return n, true, p.Items != nil && p.Items.Authorize(ctx, n, pass)
 	}
 	var secret, state string
 	if err := p.Handlers.DB.QueryRowContext(ctx, `SELECT proxy_secret, state FROM outpost_tasks WHERE number = ?`, n).
 		Scan(&secret, &state); err != nil {
-		return 0, false
+		return 0, false, false
 	}
 	if secret == "" || state == "archived" || subtle.ConstantTimeCompare([]byte(secret), []byte(pass)) != 1 {
-		return 0, false
+		return 0, false, false
 	}
-	return n, true
+	return n, false, true
 }
 
 // targetOf is the request's host, lower case, and its host:port.
