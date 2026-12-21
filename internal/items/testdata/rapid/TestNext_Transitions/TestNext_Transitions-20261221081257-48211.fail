@@ -1,0 +1,8 @@
+# 2026/12/21 08:12:57.988598 [TestNext_Transitions] [rapid] draw events: []string{"plan"}
+# 2026/12/21 08:12:57.988604 [TestNext_Transitions] new (hold "") -plan->: error "not implemented" names neither the state nor the hold
+# 
+v0.4.8#3860512511478523414
+0x0
+0x0
+0x0
+0x0

@@ -30,6 +30,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/guard"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/intercept"
+	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/mentions"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -149,6 +150,9 @@ type Options struct {
 	// CodexTimeout bounds a refresh of a Codex ChatGPT login; zero means
 	// 10 s.
 	CodexTimeout time.Duration
+	// ItemTick is how often the item loop starts the items' due steps;
+	// zero means items.ItemTick.
+	ItemTick time.Duration
 }
 
 // StartError is a failure met before the server serves. `outpost serve`
@@ -188,6 +192,7 @@ type Server struct {
 	reviewTimeout time.Duration
 	egress        *guard.Egress
 	ca            *intercept.CA
+	items         *items.Handlers
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -344,6 +349,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 
 	sessionURL := sessionURLOf(api, opts.SessionURL)
 	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL)
+	itemHandlers := startItems(ctx, api, db, v, eng, teamID, opts)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -370,7 +376,22 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
 		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
+		items: itemHandlers,
 	}, nil
+}
+
+// startItems mounts the item endpoints, behind membership, takes up the
+// sessions a stopped server left running and starts the item loop, which
+// Shutdown, or the end of Start, stops.
+func startItems(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault.Vault, eng engine.Engine, teamID string, opts Options) *items.Handlers {
+	h := &items.Handlers{
+		DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID,
+		Options: items.Options{ItemTick: opts.ItemTick, Now: opts.Now, Logger: opts.logger()},
+	}
+	h.Register(api.APIGroup())
+	h.RecoverAtStart(ctx)
+	h.StartLoop()
+	return h
 }
 
 // startNotifier starts the notification worker, delivering every
@@ -571,6 +592,7 @@ func (s *Server) Start() error {
 		ctx, cancel := context.WithTimeout(context.Background(), runnerStopTimeout)
 		defer cancel()
 		_ = s.runner.Shutdown(ctx)
+		_ = s.items.Stop(ctx)
 	}()
 	if err := s.api.Start(); err != nil {
 		return startErr(err)
@@ -585,7 +607,7 @@ func (s *Server) Addr() string { return s.api.Addr() }
 // volume sweeper and the pruners, ends the open event streams, then stops
 // the server.
 func (s *Server) Shutdown(ctx context.Context) error {
-	runnerErr := s.runner.Shutdown(ctx)
+	runnerErr := errors.Join(s.runner.Shutdown(ctx), s.items.Stop(ctx))
 	s.stopSweeper()
 	s.stopPruner()
 	s.stopEvents()
@@ -622,6 +644,9 @@ func (s *Server) AuditPruneEvery() time.Duration { return s.pruneEvery }
 // Tasks is the runner of the tasks' sessions: tests start a task's
 // session through it, as a task's retry and wake do.
 func (s *Server) Tasks() *tasks.Runner { return s.runner }
+
+// Items serves the work items and runs their sessions.
+func (s *Server) Items() *items.Handlers { return s.items }
 
 // SweepEvery is how often the running server deletes the volumes of tasks
 // archived long ago.

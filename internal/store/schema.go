@@ -496,6 +496,91 @@ var schema = []string{
 	used_at TEXT
 )`,
 	`CREATE INDEX IF NOT EXISTS outpost_tickets_expiry ON outpost_tickets (expires_at)`,
+	// outpost_items holds the work items, numbered across the install.
+	// state is new, planning, ready, implementing, reviewing, landing,
+	// verifying, publishing, done or abandoned, with no CHECK so that
+	// later states need no rebuild; hold is '', paused or taken_over.
+	// package is the JSON {spec_id, spec_name, spec_dir, title, status,
+	// head} of the item's package, NULL before it has one;
+	// package_number the number reserved for it ('' before). issue is the
+	// JSON {number, url} of an imported issue, source_task the promoted
+	// task's number, parent the item a split made this one from. mode is
+	// full. failed_step is the step a session_failed decision is about;
+	// step_due the step the loop starts next (planner, reviewer, revision
+	// or activation; '' for none). waits_noticed is 1 once the notice
+	// that planning waits for an account was added. review_round counts
+	// the reviews since the last person's answer; findings_count the
+	// findings files written. change is the JSON {number, url, node_id,
+	// draft} of the item's draft change. Times are RFC 3339 UTC with
+	// milliseconds, on the server's clock.
+	`CREATE TABLE IF NOT EXISTS outpost_items (
+	number INTEGER PRIMARY KEY,
+	workspace_id TEXT NOT NULL REFERENCES outpost_workspaces(id),
+	kind TEXT NOT NULL CHECK (kind IN ('feature', 'defect', 'change')),
+	title TEXT NOT NULL,
+	text TEXT NOT NULL,
+	state TEXT NOT NULL,
+	hold TEXT NOT NULL DEFAULT '' CHECK (hold IN ('', 'paused', 'taken_over')),
+	owner_id TEXT NOT NULL,
+	package TEXT,
+	package_number TEXT NOT NULL DEFAULT '',
+	branch TEXT NOT NULL,
+	fork_url TEXT NOT NULL DEFAULT '',
+	plan_approval INTEGER NOT NULL DEFAULT 1,
+	issue TEXT,
+	source_task INTEGER,
+	parent INTEGER,
+	mode TEXT NOT NULL DEFAULT 'full',
+	failed_step TEXT NOT NULL DEFAULT '',
+	step_due TEXT NOT NULL DEFAULT '',
+	waits_noticed INTEGER NOT NULL DEFAULT 0,
+	review_round INTEGER NOT NULL DEFAULT 0,
+	change TEXT,
+	findings_count INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_items_workspace ON outpost_items (workspace_id, number)`,
+	// outpost_item_notices holds what Outpost tells about an item.
+	`CREATE TABLE IF NOT EXISTS outpost_item_notices (
+	id TEXT NOT NULL PRIMARY KEY,
+	item_number INTEGER NOT NULL,
+	text TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	// outpost_item_thread orders an item's notices and notes: one row
+	// each, ref_id the notice's or the note's id.
+	`CREATE TABLE IF NOT EXISTS outpost_item_thread (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	item_number INTEGER NOT NULL,
+	type TEXT NOT NULL CHECK (type IN ('notice', 'note')),
+	ref_id TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_item_thread_item ON outpost_item_thread (item_number, id)`,
+	// outpost_item_sessions holds an item's one-shot sessions: the step
+	// (planner, reviewer, revision or activation; later packages add
+	// theirs), the state (running, ended or failed), the container it ran
+	// in, the JSON result it left, and when it started and ended.
+	`CREATE TABLE IF NOT EXISTS outpost_item_sessions (
+	id TEXT NOT NULL PRIMARY KEY,
+	item_number INTEGER NOT NULL,
+	step TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('running', 'ended', 'failed')),
+	container_id TEXT NOT NULL DEFAULT '',
+	result TEXT,
+	started_at TEXT NOT NULL,
+	ended_at TEXT
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_item_sessions_item ON outpost_item_sessions (item_number, state)`,
+	// outpost_item_transcript holds the events of the items' sessions:
+	// type is the agent event's kind, data its JSON.
+	`CREATE TABLE IF NOT EXISTS outpost_item_transcript (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id TEXT NOT NULL,
+	type TEXT NOT NULL,
+	data TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`,
 }
 
 // columns are the columns added to tables that released databases already
@@ -543,6 +628,16 @@ var columns = []struct{ table, column, decl string }{
 	// notes of a session, 1 for a prompt delivered after them, 0 for the
 	// rest, which go oldest first.
 	{"outpost_messages", "ahead", `INTEGER NOT NULL DEFAULT 0`},
+	// outpost_workspaces.spec_root is 1 when the default branch has the
+	// spec root .specs/, spec_version the version speca --version
+	// reported in the workspace's image ('' when none was found),
+	// spec_supported 1 when that version is supported and spec_problem
+	// why it is not ('' when it is), as registration and recheck found
+	// them, or an item session since.
+	{"outpost_workspaces", "spec_root", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_workspaces", "spec_version", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_workspaces", "spec_supported", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_workspaces", "spec_problem", `TEXT NOT NULL DEFAULT ''`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

@@ -3,7 +3,7 @@
   "spec_id": "11",
   "spec_name": "work_items_and_planning",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-21T07:19:44Z",
   "activation": {
     "profile": "full",
     "intent_hash": "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad",
@@ -15,7 +15,223 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_Create",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_CreateRejects",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_List",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/items:TestNext_Transitions",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/state_test.go",
+              "red": "6018a0d317fdbfd2e8187b0c92f863deb0adeb708b49012eb59a2b0dde0dd5bb"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_PauseResume",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_Abandon",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./internal/items:TestItems_NotesAndThread",
+              "failed": {
+                "at": "2026-12-21T07:12:54Z",
+                "tree": "3061bef49a0219cef09151648128ca00598dd8f0",
+                "commit": "cf5a71bc1b47ab2ea07197aa74df09cf1eb5ebb6",
+                "patch": "19f7764d878e5e5a934549e853cac10b2a9e7959c91e2bd057b699d334a93bc5"
+              },
+              "passed": {
+                "at": "2026-12-21T07:19:40Z",
+                "tree": "26a966eab63850e6ac6ce4bc5e6e86fedd293ddd"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/items_test.go",
+              "red": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "a674465ca3e138f5b1d6a5d760d1670294363e36229611126aea48f767a2eaf7"
+        },
+        {
+          "path": "cmd/outpost/engine_local.go",
+          "sha256": "fa3b9151385ca1869a206cfe9829403602c742cbf6030678bd79bc0c8efe2ae3"
+        },
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "c17afb712cd827e519a518f39e72fe2b1b925e753edb43ca9f96869f9f0aa9c9"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "e535a5fe4b8ee5526645e8f125d4e327473c2a3664f35739b367a3b2339cc66b"
+        },
+        {
+          "path": "internal/items/items_test.go",
+          "sha256": "354c03cdf47c27aba7d4e092d4e356c11c7515bc2a1355667d2c1058137e11a5"
+        },
+        {
+          "path": "internal/items/loop.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/state.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/state_test.go",
+          "sha256": "6018a0d317fdbfd2e8187b0c92f863deb0adeb708b49012eb59a2b0dde0dd5bb"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "f47ef69a6f12499d3b6d74a89cbba9ca642b0fa82fdf7d0126d85655ff8ffadc"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "c9b94ce35acb374330eb6a15bab92121784fd49df54cd373df4ebc70b83ab9d7"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "0c48bec22a8f2b7d6b7833a345cf5c4f32056391bcadfa6dc6841c3cbca20d5f"
+        }
+      ]
     },
     {
       "id": 2,

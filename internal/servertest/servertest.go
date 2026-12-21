@@ -32,6 +32,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
@@ -378,6 +379,9 @@ func (s *Server) LocalEngine() *enginetest.Local {
 
 // Tasks is the server's runner of task sessions.
 func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+
+// Items serves the server's work items and runs their sessions.
+func (s *Server) Items() *items.Handlers { return s.srv.Items() }
 
 // Notify is the server's notification worker.
 func (s *Server) Notify() *notify.Worker { return s.srv.Notify() }

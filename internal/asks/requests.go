@@ -529,3 +529,11 @@ func init() {
 		Method: http.MethodPost, Path: "/tasks/{number}/requests",
 	})
 }
+
+// CancelForItem cancels in tx every open request and decision of the item
+// itemRef, as an abandon does. No answer handler runs.
+func CancelForItem(ctx context.Context, tx *sql.Tx, itemRef string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?`,
+		StateCancelled, itemRef, StateOpen)
+	return err
+}

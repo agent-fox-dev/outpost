@@ -2733,6 +2733,233 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /items:
+    post:
+      operationId: createItem
+      summary: Create a work item
+      description: |
+        A member creates an item on a workspace that allows items and has
+        a spec root, numbered across the install, owned by the caller, in
+        state new. The body is checked first (400 naming the field), then
+        the workspace (404 "workspace not found"; 409 with its items_reason
+        or "initialise spec first"); nothing is stored on a refusal. With
+        plan true (the default) the item is planning at once and its
+        planner waits for the loop. item.created is published to every
+        member. A personal access token needs items:write, else 403 "this
+        token lacks scope items:write".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace, kind]
+              properties:
+                workspace: { type: string, description: The workspace's id or name. }
+                kind: { type: string, enum: [feature, defect, change] }
+                title: { type: string, description: 1 to 200 characters (Unicode code points). }
+                text: { type: string, description: 1 to 100000 characters (Unicode code points). }
+                plan: { type: boolean, default: true }
+                plan_approval: { type: boolean, default: true, description: Whether the plan waits for the owner's decision. }
+      responses:
+        "201":
+          description: The item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Item" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listItems
+      summary: List the work items
+      description: Every member reads every item, newest first, filtered by every parameter given.
+      parameters:
+        - { name: state, in: query, schema: { type: string }, description: 'An item state; another answers 400 "unknown state <state>".' }
+        - { name: workspace, in: query, schema: { type: string }, description: A workspace's id or name. }
+        - { name: mine, in: query, schema: { type: boolean }, description: Only the caller's items. }
+      responses:
+        "200":
+          description: The items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Item" } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /items/{n}:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    get:
+      operationId: getItem
+      summary: Read a work item
+      responses:
+        "200":
+          description: The item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: changeItem
+      summary: Reassign a work item
+      description: |
+        mode accepts full alone (400 "items run in full mode"). owner, a
+        member's id or username, is an Admin's (403 "only an Admin can
+        reassign an item"), while no session of the item runs (409 "a
+        session is running").
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                owner: { type: string }
+                mode: { type: string, enum: [full] }
+      responses:
+        "200":
+          description: The item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Item" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/pause:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: pauseItem
+      summary: Pause a work item
+      description: |
+        The owner or an Admin (else 403 "only the item's owner or an Admin
+        can do this") holds the item: it starts no session until resumed.
+        An item already held answers 409 "item is <hold>", a done or
+        abandoned one 409 "item is <state>".
+      responses:
+        "200": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/resume:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: resumeItem
+      summary: Resume a paused work item
+      description: The owner or an Admin clears the hold paused; any other answers 409 "item is <state or hold>".
+      responses:
+        "200": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/abandon:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: abandonItem
+      summary: Abandon a work item
+      description: |
+        The owner or an Admin ends the item: it is abandoned with no hold,
+        its running session is stopped and its container removed, and its
+        open requests and decisions are cancelled. A done item answers 409
+        "item is done", an abandoned one 409 "item is abandoned".
+      responses:
+        "200": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/give-back:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: giveBackItem
+      summary: Give a taken-over work item back to Outpost
+      description: The owner or an Admin clears the hold taken_over; any other answers 409 "item is <state or hold>".
+      responses:
+        "200": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/notes:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: addItemNote
+      summary: Leave a note for the item's next session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, description: 1 to 10000 characters (Unicode code points). }
+      responses:
+        "201":
+          description: The note, pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/thread:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    get:
+      operationId: getItemThread
+      summary: Read the item's thread
+      description: The item's notices and notes, in the order they were added.
+      responses:
+        "200":
+          description: The thread
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [type, id, text, created_at]
+                      properties:
+                        type: { type: string, enum: [notice, note] }
+                        id: { type: string }
+                        text: { type: string }
+                        author: { $ref: "#/components/schemas/UserRef" }
+                        state: { type: string, enum: [pending, delivered] }
+                        created_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:
@@ -2773,6 +3000,12 @@ components:
       required: true
       description: The task's number.
       schema: { type: integer, minimum: 1 }
+    ItemNumber:
+      name: n
+      in: path
+      required: true
+      description: The item's number.
+      schema: { type: integer, minimum: 1 }
 
   requestBodies:
     Permissions:
@@ -2788,6 +3021,12 @@ components:
                 items: { type: string }
 
   responses:
+    Item:
+      description: The item
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Item"
     Error:
       description: An error, in the error envelope
       content:
@@ -2837,7 +3076,10 @@ components:
         workspace's workspace_id. The data by type: task.created {number,
         title, workspace {id, name}}; task.state {from, to}; task.transcript
         {seq, kind, author, data}; task.message {id, state}; task.archived
-        {number, from}; workspace.state {workspace_id, from, to, reason}.
+        {number, from}; workspace.state {workspace_id, from, to, reason};
+        item.created, the item; item.state {number, from, to, hold, event};
+        item.reassigned {number, owner {id, username}}. Every member sees
+        the item events.
       required: [id, at, type, data]
       properties:
         id: { type: integer }
@@ -3507,6 +3749,52 @@ components:
       properties:
         id: { type: string }
         username: { type: string }
+
+    Item:
+      type: object
+      required: [number, workspace, kind, title, text, state, hold, owner, package, branch, plan_approval, mode, created_at, updated_at]
+      properties:
+        number: { type: integer }
+        workspace:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        kind: { type: string, enum: [feature, defect, change] }
+        title: { type: string }
+        text: { type: string }
+        state: { type: string, enum: [new, planning, ready, implementing, reviewing, landing, verifying, publishing, done, abandoned] }
+        hold: { type: [string, "null"], enum: [paused, taken_over, null] }
+        owner: { $ref: "#/components/schemas/UserRef" }
+        package:
+          type: [object, "null"]
+          properties:
+            spec_id: { type: string }
+            spec_name: { type: string }
+            spec_dir: { type: string }
+            title: { type: string }
+            status: { type: string }
+            head: { type: string }
+        branch: { type: string }
+        plan_approval: { type: boolean }
+        mode: { type: string, enum: [full] }
+        issue:
+          type: object
+          properties:
+            number: { type: integer }
+            url: { type: string }
+        source_task: { type: integer }
+        parent: { type: integer }
+        change:
+          type: object
+          properties:
+            number: { type: integer }
+            url: { type: string }
+            node_id: { type: string }
+            draft: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
 
     Note:
       type: object
