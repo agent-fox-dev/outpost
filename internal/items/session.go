@@ -489,13 +489,20 @@ func (h *Handlers) end(ctx context.Context, s *session, text string, err error) 
 	if closed && err != nil {
 		return
 	}
-	var state string
-	if qerr := h.DB.SqlDB.QueryRowContext(ctx, `SELECT state FROM outpost_items WHERE number = ?`, s.item.Number).Scan(&state); qerr != nil {
+	var state, hold string
+	if qerr := h.DB.SqlDB.QueryRowContext(ctx, `SELECT state, hold FROM outpost_items WHERE number = ?`, s.item.Number).Scan(&state,
+		&hold); qerr != nil {
 		h.log().Warn("items: reading an item at its session's end", "item", s.item.Number, "error", qerr)
 		return
 	}
 	if final(state) {
 		h.closeSession(ctx, s, "failed", map[string]any{"reason": "the item is " + state})
+		return
+	}
+	// A session a take-over stopped is the person's to finish: no
+	// decision asks about it.
+	if hold == HoldTakenOver && err != nil {
+		h.closeSession(ctx, s, "failed", map[string]any{"reason": "the item was taken over"})
 		return
 	}
 	var ref *refusal

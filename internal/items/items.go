@@ -287,6 +287,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/resume", h.write(h.act(EventResume, "resumed")))
 	g.POST("/:n/abandon", h.write(h.act(EventAbandon, "abandoned")))
 	g.POST("/:n/give-back", h.write(h.act(EventGiveBack, "given back")))
+	g.POST("/:n/takeover", h.write(h.takeover))
 	g.POST("/:n/plan", h.write(h.plan))
 	g.POST("/:n/implement", h.write(h.implement))
 	g.POST("/:n/notes", h.write(h.postNote))
@@ -727,10 +728,11 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 	}
 }
 
-// givenBack has an item given back while it plans read its pushed head,
-// which reviews a package that validates there, else plans again.
+// givenBack has an item given back read its pushed head: while it plans,
+// a package that validates there is reviewed, else it plans again; ready,
+// implementing or reviewing, its work is counted (givenBackWork).
 func (h *Handlers) givenBack(ctx context.Context, tx *sql.Tx, it Item) error {
-	if it.State != StatePlanning {
+	if !slices.Contains(stepStates[StepGivenBack], it.State) {
 		return nil
 	}
 	return setDue(ctx, tx, it.Number, StepGivenBack)

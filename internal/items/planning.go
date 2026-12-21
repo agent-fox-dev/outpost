@@ -48,7 +48,7 @@ const (
 const StepGivenBack Step = "given_back"
 
 func init() {
-	stepStates[StepGivenBack] = []string{StatePlanning}
+	stepStates[StepGivenBack] = []string{StatePlanning, StateReady, StateImplementing, StateReviewing}
 	steps[StepPlanner] = stepRun{turn: plannerTurn, after: plannerAfter}
 	steps[StepGivenBack] = stepRun{check: givenBackCheck}
 	decisions.OnAnswer("session_failed", onSessionFailed)
@@ -393,10 +393,13 @@ func (h *Handlers) recordPackage(ctx context.Context, n int64, pkg *Package) err
 	})
 }
 
-// givenBackCheck reads the pushed head of an item given back: a package
-// of the item that validates there is recorded and reviewed, else the
-// item plans again.
+// givenBackCheck reads the pushed head of an item given back: while it
+// plans, a package of the item that validates there is recorded and
+// reviewed, else the item plans again; later its work is counted.
 func givenBackCheck(ctx context.Context, h *Handlers, s *session) error {
+	if s.item.State != StatePlanning {
+		return givenBackWork(ctx, h, s)
+	}
 	if s.item.PackageNumber != "" {
 		pkg, err := h.checkPushed(ctx, s)
 		if err == nil {
@@ -473,20 +476,33 @@ func (h *Handlers) abandon(ctx context.Context, n int64, by string) error {
 // takeOver holds item n for its owner, with the notice of where to push
 // its branch: the clone URL of its repository, without credentials.
 func (h *Handlers) takeOver(ctx context.Context, n int64, by string) error {
+	_, _, err := h.handOver(ctx, n, by)
+	return err
+}
+
+// handOver holds item n taken over by the member by, with a notice
+// naming its branch and where to push it, and stops its running session;
+// it answers the branch and the remote.
+func (h *Handlers) handOver(ctx context.Context, n int64, by string) (string, string, error) {
 	it, err := Load(ctx, h.DB.SqlDB, n)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	remote, err := h.remoteOf(ctx, it)
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		if err := Move(ctx, tx, n, EventTakeOver); err != nil {
 			return err
 		}
 		return addNotice(ctx, tx, n, fmt.Sprintf("taken over by %s: push to %s on %s", by, it.Branch, remote))
 	})
+	if err != nil {
+		return "", "", err
+	}
+	h.stopSession(n)
+	return it.Branch, remote, nil
 }
 
 // remoteOf is where item it's branch is pushed: its fork on Parley, else

@@ -3,7 +3,7 @@
   "spec_id": "12",
   "spec_name": "implementation_gate_and_review",
   "schema_version": 3,
-  "updated_at": "2026-12-21T20:47:10Z",
+  "updated_at": "2026-12-21T20:53:08Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
@@ -537,7 +537,53 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "changed_after_red": "the Parley case now waits for the implementer's prompt before taking the item over: the fork it names is made at the first checkout",
+          "tests": [
+            {
+              "test": "./internal/items:TestItem_TakeOverAndGiveBack",
+              "failed": {
+                "at": "2026-12-21T20:48:48Z",
+                "tree": "19b761943d4ccf754c9e42b4d1ecef071f3a21d7",
+                "commit": "c7ceae1ca4cf16f17861c73baeb3a13a6c6152ee",
+                "patch": "d4ff7f43bad102713a182a8ff999e4be40e0c4be9d2a57db84ab947100e80706"
+              },
+              "passed": {
+                "at": "2026-12-21T20:53:01Z",
+                "tree": "8a5931090c51e2d02580e00672fe305a39647d24"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/takeover_test.go",
+              "red": "9553a0c64df468659c2f3b9122f9b7b55af4a7decc8826af5994d3f4f1b6478a",
+              "green": "0a800c0dd6a0765f819e22153b3e45b61983049da1b7a590436bb5911a490224"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "8792b192e9268e39847684deee8f731b07916bb1a8088c702dad5a9f458aa75f"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "sha256": "a5aebb367dd64015364baf0f9661ce4fca972e8a88806e04986929ff2d9a23b9"
+        },
+        {
+          "path": "internal/items/takeover.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/takeover_test.go",
+          "sha256": "9553a0c64df468659c2f3b9122f9b7b55af4a7decc8826af5994d3f4f1b6478a"
+        }
+      ]
     },
     {
       "id": 6,

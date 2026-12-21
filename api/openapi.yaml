@@ -3013,9 +3013,44 @@ paths:
         The owner or an Admin clears the hold taken_over; any other answers
         409 "item is <state or hold>". An item given back while it plans
         reads its pushed head: a package of the item that validates there
-        is reviewed, else the item plans again.
+        is reviewed, else the item plans again. A ready, implementing or
+        reviewing item reads the head of its branch on the hub: a head past
+        its last version (the commit its work started from before the
+        first) with no task of its package pending or in progress is
+        counted as its next version; the same head with every task done
+        has its last version gated and reviewed again; anything else starts
+        the implementer.
       responses:
         "200": { $ref: "#/components/responses/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/takeover:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: takeOverItem
+      summary: Take a work item over
+      description: |
+        The owner or an Admin sets the hold taken_over and stops the item's
+        running session, which raises no decision. The answer names the
+        item's branch and where to push it: its fork's clone URL on Parley,
+        else the workspace's, without credentials. A done or abandoned item,
+        or one already held, answers 409 "item is <state or hold>". A
+        decision answered take_over does the same.
+      responses:
+        "200":
+          description: The item's branch and its remote
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [branch, remote]
+                properties:
+                  branch: { type: string }
+                  remote: { type: string }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
