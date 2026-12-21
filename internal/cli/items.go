@@ -28,6 +28,34 @@ func newItemsCmd() *cobra.Command {
 		itemCmd("abandon <n>", "Abandon item n, cancelling its requests and decisions", http.MethodPost, "/abandon"),
 		itemCmd("give-back <n>", "Give item n, taken over, back to Outpost", http.MethodPost, "/give-back"),
 		&cobra.Command{
+			Use:   "implement <n>",
+			Short: "Start implementing ready item n",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return call(cmd, http.MethodPost, itemPath(args[0], "/implement"), nil, func(w io.Writer, v any) {
+					fmt.Fprintf(w, "item %s %s\n", number(v, "number"), field(v, "state"))
+				})
+			},
+		},
+		&cobra.Command{
+			Use:   "versions <n>",
+			Short: "List item n's versions with their gate and review",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return call(cmd, http.MethodGet, itemPath(args[0], "/versions"), nil, printVersions)
+			},
+		},
+		&cobra.Command{
+			Use:   "takeover <n>",
+			Short: "Take item n over: its session stops and its branch is yours to push until give-back",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return call(cmd, http.MethodPost, itemPath(args[0], "/takeover"), nil, func(w io.Writer, v any) {
+					fmt.Fprintf(w, "git push %s HEAD:%s\n", field(v, "remote"), field(v, "branch"))
+				})
+			},
+		},
+		&cobra.Command{
 			Use:   "reassign <n> <member>",
 			Short: "Give item n to another member, by id or username (an Admin only)",
 			Args:  cobra.ExactArgs(2),
@@ -218,6 +246,19 @@ func printItem(w io.Writer, v any) {
 		line += " (" + hold + ")"
 	}
 	fmt.Fprintln(w, line)
+}
+
+// printVersions prints an item's versions, one a line: its number, its
+// head cut to 7 characters, its gate and its review.
+func printVersions(w io.Writer, v any) {
+	list, _ := v.([]any)
+	for _, e := range list {
+		sha := field(e, "sha")
+		if len(sha) > 7 {
+			sha = sha[:7]
+		}
+		fmt.Fprintf(w, "%s %s gate %s review %s\n", number(e, "version"), sha, field(e, "gate"), field(e, "review"))
+	}
 }
 
 // printItemThread prints an item's thread, one entry a line.

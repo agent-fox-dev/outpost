@@ -3,7 +3,7 @@
   "spec_id": "12",
   "spec_name": "implementation_gate_and_review",
   "schema_version": 3,
-  "updated_at": "2026-12-21T20:53:08Z",
+  "updated_at": "2026-12-21T20:59:08Z",
   "activation": {
     "profile": "full",
     "intent_hash": "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966",
@@ -587,7 +587,71 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestImplementCommands",
+              "failed": {
+                "at": "2026-12-21T20:53:54Z",
+                "tree": "9919648de28ebbb5ad8a72cc038e0354ebc8e0d6",
+                "commit": "d81f566371d0d0e9488e0d93e66032606fe1a382",
+                "patch": "9ed72fd91b453e72c008acc6db4fd126a25f828a80beb7f7933ca29382282a5b"
+              },
+              "passed": {
+                "at": "2026-12-21T20:59:05Z",
+                "tree": "7689f67c02bb095c35636ecd71b7a43d50a3acfb"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "c82f8468b356572ab6f8ab627c6a954cc27e1c54a51087b617464d8657756302"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestImplementCommands_Errors",
+              "failed": {
+                "at": "2026-12-21T20:53:54Z",
+                "tree": "9919648de28ebbb5ad8a72cc038e0354ebc8e0d6",
+                "commit": "d81f566371d0d0e9488e0d93e66032606fe1a382",
+                "patch": "9ed72fd91b453e72c008acc6db4fd126a25f828a80beb7f7933ca29382282a5b"
+              },
+              "passed": {
+                "at": "2026-12-21T20:59:05Z",
+                "tree": "7689f67c02bb095c35636ecd71b7a43d50a3acfb"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "c82f8468b356572ab6f8ab627c6a954cc27e1c54a51087b617464d8657756302"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "e8e7511926986fe57b7f1982ba1df0486d378d321c8d26cdd2a2772a193dc864"
+        },
+        {
+          "path": "internal/cli/items.go",
+          "sha256": "aed6b7ecd8f4fba30da397a022a33c5fc72d498fe7191f55d199dda04105080c"
+        },
+        {
+          "path": "internal/cli/items_test.go",
+          "sha256": "c82f8468b356572ab6f8ab627c6a954cc27e1c54a51087b617464d8657756302"
+        }
+      ]
     },
     {
       "id": 7,
