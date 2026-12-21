@@ -2958,7 +2958,8 @@ paths:
       description: |
         The owner or an Admin ends the item: it is abandoned with no hold,
         its running session is stopped and its container removed, and its
-        open requests and decisions are cancelled. A done item answers 409
+        open requests and decisions are cancelled. Its volume is kept
+        until 30 days after the abandon, when it is deleted. A done item answers 409
         "item is done", an abandoned one 409 "item is abandoned".
       responses:
         "200": { $ref: "#/components/responses/Item" }

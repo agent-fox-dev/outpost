@@ -149,9 +149,9 @@ func OnState(fn func(ctx context.Context, n int64, from, to, event string)) {
 
 // Move is the one writer of an item's state and hold: it moves item n by
 // the event in tx, as Next allows, publishes item.state {number, from,
-// to, hold, event}, and then calls every function OnState added. An
-// abandon also clears the step due. A move Next refuses is its
-// *StateError, and changes nothing.
+// to, hold, event}, and then calls every function OnState added. A move
+// to done or abandoned sets ended_at, and an abandon also clears the step
+// due. A move Next refuses is its *StateError, and changes nothing.
 func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
 	var state, hold string
 	err := tx.QueryRowContext(ctx, `SELECT state, hold FROM outpost_items WHERE number = ?`, n).Scan(&state, &hold)
@@ -166,11 +166,17 @@ func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
 		return err
 	}
 	now := format(clock.From(ctx)())
-	query := `UPDATE outpost_items SET state = ?, hold = ?, updated_at = ? WHERE number = ?`
-	if event == EventAbandon {
-		query = `UPDATE outpost_items SET state = ?, hold = ?, updated_at = ?, step_due = '' WHERE number = ?`
+	// A move to done or abandoned is the item's end, from which the sweep
+	// counts its volume's retention.
+	var ended any
+	if final(to) {
+		ended = now
 	}
-	if _, err := tx.ExecContext(ctx, query, to, toHold, now, n); err != nil {
+	query := `UPDATE outpost_items SET state = ?, hold = ?, updated_at = ?, ended_at = COALESCE(?, ended_at) WHERE number = ?`
+	if event == EventAbandon {
+		query = `UPDATE outpost_items SET state = ?, hold = ?, updated_at = ?, ended_at = COALESCE(?, ended_at), step_due = '' WHERE number = ?`
+	}
+	if _, err := tx.ExecContext(ctx, query, to, toHold, now, ended, n); err != nil {
 		return err
 	}
 	var held any
