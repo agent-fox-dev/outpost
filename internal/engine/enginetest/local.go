@@ -58,7 +58,8 @@ type Local struct {
 	// failExec maps a part of a command line to the error of an exec
 	// whose command line holds it.
 	failExec   map[string]string
-	removeHold *removeHold // holds the next Remove, see HoldRemove
+	removeHold *hold // holds the next Remove, see HoldRemove
+	execHold   *hold // holds the next exec it matches, see HoldExec
 	containers []*container
 	execs      []ExecRecord
 	nextID     int
@@ -485,21 +486,48 @@ func (l *Local) FailExec(match, msg string) {
 	l.failExec[match] = msg
 }
 
-// removeHold is a Remove held by HoldRemove.
-type removeHold struct {
+// hold is a call held by HoldRemove or HoldExec: started is closed when
+// the call begins to wait, and release ends the wait. match is the part
+// of the command line of the exec HoldExec holds.
+type hold struct {
+	match   string
 	started chan struct{}
 	release chan struct{}
+}
+
+// newHold is a hold of the call match names, its started channel and its
+// release, which may be called more than once.
+func newHold(match string) (*hold, <-chan struct{}, func()) {
+	h := &hold{match: match, started: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	return h, h.started, func() { once.Do(func() { close(h.release) }) }
+}
+
+// wait closes started and waits until the hold is released.
+func (h *hold) wait() {
+	close(h.started)
+	<-h.release
 }
 
 // HoldRemove makes the next Remove wait, before it does anything, until
 // release is called; started is closed when that Remove begins to wait.
 func (l *Local) HoldRemove() (started <-chan struct{}, release func()) {
-	h := &removeHold{started: make(chan struct{}), release: make(chan struct{})}
+	h, started, release := newHold("")
 	l.mu.Lock()
 	l.removeHold = h
 	l.mu.Unlock()
-	var once sync.Once
-	return h.started, func() { once.Do(func() { close(h.release) }) }
+	return started, release
+}
+
+// HoldExec makes the next exec whose command line, its words joined by
+// spaces, contains match wait, once recorded and before it runs, until
+// release is called; started is closed when that exec begins to wait.
+func (l *Local) HoldExec(match string) (started <-chan struct{}, release func()) {
+	h, started, release := newHold(match)
+	l.mu.Lock()
+	l.execHold = h
+	l.mu.Unlock()
+	return started, release
 }
 
 // Clear undoes FailPull and FailStart.
@@ -645,8 +673,7 @@ func (l *Local) Remove(ctx context.Context, id string) error {
 	l.removeHold = nil
 	l.mu.Unlock()
 	if h != nil {
-		close(h.started)
-		<-h.release
+		h.wait()
 	}
 	l.mu.Lock()
 	c := l.find(id)
@@ -691,7 +718,16 @@ func (l *Local) Exec(_ context.Context, id string, spec engine.ExecSpec) (engine
 	l.execs = append(l.execs, ExecRecord{
 		ContainerID: id, Cmd: slices.Clone(spec.Cmd), Env: maps.Clone(spec.Env), Workdir: spec.Workdir, User: spec.User, TTY: spec.TTY,
 	})
+	held := l.execHold
+	if held != nil && strings.Contains(strings.Join(spec.Cmd, " "), held.match) {
+		l.execHold = nil
+	} else {
+		held = nil
+	}
 	l.mu.Unlock()
+	if held != nil {
+		held.wait()
+	}
 
 	rewrite := rewriter(c.mounts)
 	args := make([]string, len(spec.Cmd))
