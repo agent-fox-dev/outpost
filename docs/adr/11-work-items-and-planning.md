@@ -27,6 +27,15 @@ where it lives.
 - A session's volume is `outpost-item-<n>`, mounted at `/outpost`, with
   the home `/outpost/home` and Outpost's files under
   `/outpost/home/.outpost`. (`items.Volume`, `VolumeMount`, `FilesDir`)
+- An item's volume is kept for 30 days (`tasks.VolumeRetention`, as an
+  archived task's) after the item became done or abandoned, for a person
+  to recover what it holds, for instance after a take-over. `items.Move`
+  sets `ended_at` on the move to either state; `items.SweepVolumes` takes
+  the items in them whose `ended_at` (or, for an item that ended before
+  the column was kept, `updated_at`) is strictly more than 30 days before
+  `now` and whose `files_deleted_at` is null, deletes the volume with
+  `tasks.RemoveVolume`, and sets `files_deleted_at`. It runs in the
+  server's task sweeper, after `tasks.SweepVolumes`. (`internal/items/sweep.go`)
 - Every session resets the working copy (`git reset --hard`, `git clean
   -fd`) before it checks out the item's branch: af-spec refuses a working
   tree with changes, so what a failed session left would fail every retry.

@@ -201,7 +201,7 @@ func SweepVolumes(ctx context.Context, db *sql.DB, eng engine.Engine, now time.T
 	var errs []error
 	deletedAt := now.UTC().Format(audit.TimeLayout)
 	for _, s := range due {
-		if err := removeVolume(ctx, eng, ContainerName(s.number)); err != nil {
+		if err := RemoveVolume(ctx, eng, ContainerName(s.number)); err != nil {
 			errs = append(errs, fmt.Errorf("deleting the volume of task %d: %w", s.number, err))
 			continue
 		}
@@ -212,11 +212,11 @@ func SweepVolumes(ctx context.Context, db *sql.DB, eng engine.Engine, now time.T
 	return errors.Join(errs...)
 }
 
-// removeVolume removes the named volume. The engine's interface cannot
+// RemoveVolume removes the named volume. The engine's interface cannot
 // tell a missing volume from one it failed to remove, so after a failed
 // removal the volume is ensured: one the engine had to create did not
 // exist, and goes again.
-func removeVolume(ctx context.Context, eng engine.Engine, name string) error {
+func RemoveVolume(ctx context.Context, eng engine.Engine, name string) error {
 	err := eng.RemoveVolume(ctx, name)
 	if err == nil || errors.Is(err, engine.ErrUnreachable) {
 		return err
@@ -227,11 +227,14 @@ func removeVolume(ctx context.Context, eng engine.Engine, name string) error {
 	return eng.RemoveVolume(ctx, name)
 }
 
-// StartSweeper runs SweepVolumes at the time now gives every interval,
-// until ctx ends or stop is called. stop waits for a running sweep to
-// finish and may be called more than once. An interval that is not
-// positive is SweepEvery.
-func StartSweeper(ctx context.Context, db *sql.DB, eng engine.Engine, every time.Duration, now func() time.Time) (stop func()) {
+// Sweep deletes what is kept no longer at now, as SweepVolumes does.
+type Sweep func(ctx context.Context, db *sql.DB, eng engine.Engine, now time.Time) error
+
+// StartSweeper runs SweepVolumes, and then every sweep of also, at the
+// time now gives every interval, until ctx ends or stop is called. stop
+// waits for a running sweep to finish and may be called more than once.
+// An interval that is not positive is SweepEvery.
+func StartSweeper(ctx context.Context, db *sql.DB, eng engine.Engine, every time.Duration, now func() time.Time, also ...Sweep) (stop func()) {
 	if every <= 0 {
 		every = SweepEvery
 	}
@@ -246,8 +249,14 @@ func StartSweeper(ctx context.Context, db *sql.DB, eng engine.Engine, every time
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := SweepVolumes(ctx, db, eng, now()); err != nil && ctx.Err() == nil {
+				at := now()
+				if err := SweepVolumes(ctx, db, eng, at); err != nil && ctx.Err() == nil {
 					slog.Warn("deleting the volumes of tasks archived long ago", "error", err)
+				}
+				for _, sweep := range also {
+					if err := sweep(ctx, db, eng, at); err != nil && ctx.Err() == nil {
+						slog.Warn("deleting volumes kept no longer", "error", err)
+					}
 				}
 			}
 		}

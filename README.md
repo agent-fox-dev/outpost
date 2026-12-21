@@ -459,7 +459,8 @@ member with no role on it is answered 404 `task not found`.
   409 `task is archived` the second time). At every start and every 24
   hours the server deletes the volumes of tasks archived more than 30 days
   ago and sets their `files_deleted_at`; the task and its transcript stay
-  readable.
+  readable. The same sweep deletes the volumes of items that became done
+  or abandoned more than 30 days ago; the item and its thread stay.
 
 ## Sharing, driving and take-over
 

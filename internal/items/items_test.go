@@ -15,6 +15,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/asks"
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/items"
@@ -494,6 +495,138 @@ func TestItems_Abandon(t *testing.T) {
 	if r.Status != http.StatusOK || v.State != "abandoned" || v.Hold != nil {
 		t.Fatalf("abandon of a paused item: status %d: %s", r.Status, r.Body)
 	}
+}
+
+const day = 24 * time.Hour
+
+// abandonAt abandons item n with the fixture's clock at when, and puts the
+// clock back.
+func (f *fixture) abandonAt(t *testing.T, n int64, when time.Time) {
+	t.Helper()
+	now := f.clock.Now()
+	f.clock.Set(when)
+	defer f.clock.Set(now)
+	if r := f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(n, 10)+"/abandon", f.a.Key, nil); r.Status != http.StatusOK {
+		t.Fatalf("abandoning item %d: status %d: %s", n, r.Status, r.Body)
+	}
+}
+
+// withVolume gives item n its volume on the local engine, as its first
+// session would.
+func (f *fixture) withVolume(t *testing.T, n int64) {
+	t.Helper()
+	if _, err := f.local.EnsureVolume(context.Background(), items.Volume(n)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestItems_VolumeKeptThirtyDays(t *testing.T) {
+	t.Parallel()
+
+	t.Run("while the server runs", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, servertest.WithOptions(func(o *server.Options) { o.SweepEvery = 50 * time.Millisecond }))
+		now := time.Now()
+		old := f.newItem(t, f.a, "w", "abandoned 31 days ago").Number
+		recent := f.newItem(t, f.a, "w", "abandoned 29 days ago").Number
+		open := f.newItem(t, f.a, "w", "not finished").Number
+		for _, n := range []int64{old, recent, open} {
+			f.withVolume(t, n)
+		}
+		f.abandonAt(t, old, now.Add(-31*day))
+		f.abandonAt(t, recent, now.Add(-29*day))
+		f.exec(t, `UPDATE outpost_items SET updated_at = ? WHERE number = ?`, now.Add(-31*day).UTC().Format(audit.TimeLayout), open)
+
+		deadline := time.Now().Add(time.Second)
+		for f.local.VolumeDir(items.Volume(old)) != "" {
+			if time.Now().After(deadline) {
+				t.Fatal("the running server kept the volume of an item abandoned 31 days ago for a second")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// A few more sweeps leave the others.
+		time.Sleep(200 * time.Millisecond)
+		for _, n := range []int64{recent, open} {
+			if f.local.VolumeDir(items.Volume(n)) == "" {
+				t.Errorf("the running server deleted the volume of item %d (%s)", n, f.item(t, n).Title)
+			}
+		}
+	})
+	t.Run("the sweep", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		now := f.clock.Now()
+		stamp := func(t time.Time) string { return t.UTC().Format(audit.TimeLayout) }
+		cases := []struct {
+			name    string
+			end     func(n int64)
+			deleted bool
+		}{
+			{"abandoned 31 days ago", func(n int64) { f.abandonAt(t, n, now.Add(-31*day)) }, true},
+			{"abandoned 30 days and a minute ago", func(n int64) { f.abandonAt(t, n, now.Add(-30*day-time.Minute)) }, true},
+			{"abandoned 30 days less a minute ago", func(n int64) { f.abandonAt(t, n, now.Add(-30*day+time.Minute)) }, false},
+			{"done 31 days ago", func(n int64) {
+				f.exec(t, `UPDATE outpost_items SET state = 'done', ended_at = ?, updated_at = ? WHERE number = ?`,
+					stamp(now.Add(-31*day)), stamp(now), n)
+			}, true},
+			{"done 29 days ago", func(n int64) {
+				f.exec(t, `UPDATE outpost_items SET state = 'done', ended_at = ? WHERE number = ?`, stamp(now.Add(-29*day)), n)
+			}, false},
+			{"abandoned before ended_at was kept, updated 31 days ago", func(n int64) {
+				f.abandonAt(t, n, now.Add(-31*day))
+				f.exec(t, `UPDATE outpost_items SET ended_at = NULL WHERE number = ?`, n)
+			}, true},
+			{"planning, updated 31 days ago", func(n int64) {
+				move(t, f, n, items.EventPlan)
+				f.exec(t, `UPDATE outpost_items SET updated_at = ? WHERE number = ?`, stamp(now.Add(-31*day)), n)
+			}, false},
+		}
+		numbers := make([]int64, len(cases))
+		for i, c := range cases {
+			numbers[i] = f.newItem(t, f.a, "w", c.name).Number
+			f.withVolume(t, numbers[i])
+			c.end(numbers[i])
+		}
+		// An abandon records when the item ended.
+		var ended sql.NullString
+		if err := f.DB().SqlDB.QueryRow(`SELECT ended_at FROM outpost_items WHERE number = ?`, numbers[0]).Scan(&ended); err != nil {
+			t.Fatal(err)
+		}
+		if want := stamp(now.Add(-31 * day)); ended.String != want {
+			t.Fatalf("ended_at of the item abandoned 31 days ago is %q, want %q", ended.String, want)
+		}
+
+		if err := items.SweepVolumes(context.Background(), f.DB().SqlDB, f.local, now); err != nil {
+			t.Fatalf("SweepVolumes: %v", err)
+		}
+		for i, c := range cases {
+			n := numbers[i]
+			gone := f.local.VolumeDir(items.Volume(n)) == ""
+			var deletedAt sql.NullString
+			if err := f.DB().SqlDB.QueryRow(`SELECT files_deleted_at FROM outpost_items WHERE number = ?`, n).Scan(&deletedAt); err != nil {
+				t.Fatal(err)
+			}
+			if gone != c.deleted || deletedAt.Valid != c.deleted {
+				t.Errorf("item %s: volume deleted %v, files_deleted_at %q; want deleted %v", c.name, gone, deletedAt.String, c.deleted)
+			}
+			if deletedAt.Valid && deletedAt.String != stamp(now) {
+				t.Errorf("item %s: files_deleted_at %q, want %q", c.name, deletedAt.String, stamp(now))
+			}
+		}
+		if got := f.item(t, numbers[0]); got.Title != cases[0].name {
+			t.Fatalf("the swept item is %+v, want it kept", got)
+		}
+
+		// A second sweep finds nothing more to do, and a volume already
+		// gone counts as deleted.
+		f.exec(t, `UPDATE outpost_items SET files_deleted_at = NULL WHERE number = ?`, numbers[0])
+		if err := items.SweepVolumes(context.Background(), f.DB().SqlDB, f.local, now); err != nil {
+			t.Fatalf("the second SweepVolumes: %v", err)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM outpost_items WHERE files_deleted_at IS NOT NULL`); n != 4 {
+			t.Fatalf("%d items have files_deleted_at after the second sweep, want 4", n)
+		}
+	})
 }
 
 func removed(l *enginetest.Local, id string) bool {

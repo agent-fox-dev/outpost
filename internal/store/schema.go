@@ -644,6 +644,11 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_workspaces", "spec_version", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_workspaces", "spec_supported", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_workspaces", "spec_problem", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_items.ended_at is when the item became done or abandoned,
+	// NULL before; files_deleted_at when the sweep deleted its volume,
+	// NULL before.
+	{"outpost_items", "ended_at", `TEXT`},
+	{"outpost_items", "files_deleted_at", `TEXT`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds
