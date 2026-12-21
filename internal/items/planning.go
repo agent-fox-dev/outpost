@@ -244,6 +244,11 @@ type afSpecResult struct {
 	Package struct {
 		Title string `json:"title"`
 	} `json:"package"`
+	RemainingScopes []struct {
+		Name    string `json:"name"`
+		Summary string `json:"summary"`
+		Text    string `json:"text"`
+	} `json:"remaining_scopes"`
 }
 
 // plannerAfter reads the planner's result file and checks the package on
@@ -268,6 +273,11 @@ func plannerAfter(ctx context.Context, h *Handlers, s *session, _ string) error 
 			reason = res.Outcome
 		}
 		return errors.New("af-spec refused: " + reason)
+	}
+	if s.step == StepPlanner && len(res.RemainingScopes) > 0 {
+		if err := h.split(ctx, s.item, res); err != nil {
+			return err
+		}
 	}
 	code, out, err = h.runExec(ctx, s.container, engine.ExecSpec{
 		Cmd: []string{"git", "status", "--porcelain", "--", ".specs"}, Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
@@ -517,4 +527,40 @@ func (h *Handlers) Middleware(next echo.HandlerFunc) echo.HandlerFunc {
 func handlersOf(ctx context.Context) *Handlers {
 	h, _ := ctx.Value(handlersKey{}).(*Handlers)
 	return h
+}
+
+// split makes one new item of each remaining scope of the planner's
+// result, owned by the item's owner, of its kind and workspace, the
+// scope's summary its title and its text its text, not planned; once, the
+// first time a result lists them.
+func (h *Handlers) split(ctx context.Context, it Item, res afSpecResult) error {
+	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		var done bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_items WHERE parent = ?)`, it.Number).Scan(&done); err != nil || done {
+			return err
+		}
+		var made []string
+		for _, scope := range res.RemainingScopes {
+			title := cut(strings.TrimSpace(scope.Summary), MaxTitle)
+			if title == "" {
+				title = cut(scope.Name, MaxTitle)
+			}
+			text := strings.TrimSpace(scope.Text)
+			if text == "" {
+				text = title
+			}
+			n, err := insert(ctx, tx, newItem{
+				workspace: it.WorkspaceID, kind: it.Kind, title: title, text: cut(text, MaxText), state: StateNew,
+				planApproval: it.PlanApproval, parent: it.Number,
+			}, it.OwnerID, "split from item "+strconv.FormatInt(it.Number, 10))
+			if err != nil {
+				return err
+			}
+			made = append(made, strconv.FormatInt(n, 10))
+		}
+		if len(made) == 0 {
+			return nil
+		}
+		return addNotice(ctx, tx, it.Number, "split into items "+strings.Join(made, ", "))
+	})
 }

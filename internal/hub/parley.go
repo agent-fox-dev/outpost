@@ -383,6 +383,26 @@ func ruleName(raw json.RawMessage) string {
 // maxPages bounds how many pages a listing reads.
 const maxPages = 1000
 
+// Issue reads the issue of the number with its body and state; a 404,
+// or a pull request, wraps ErrIssueNotFound.
+func (p *parley) Issue(ctx context.Context, number int64) (Issue, error) {
+	var is struct {
+		Number int64  `json:"number"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		State  string `json:"state"`
+		URL    string `json:"url"`
+		IsPR   bool   `json:"is_pr"`
+	}
+	if _, err := p.call.json(ctx, http.MethodGet, p.url("/issues/"+strconv.FormatInt(number, 10)), nil, nil, &is); err != nil {
+		return Issue{}, issueNotFound(number, err)
+	}
+	if is.IsPR {
+		return Issue{}, fmt.Errorf("issue %d is a pull request: %w", number, ErrIssueNotFound)
+	}
+	return Issue{Number: is.Number, Title: is.Title, URL: is.URL, Body: is.Body, State: is.State}, nil
+}
+
 // Issues reads every page of the open issues, leaving out pull requests.
 func (p *parley) Issues(ctx context.Context) ([]Issue, error) {
 	var out []Issue

@@ -1746,6 +1746,47 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/promote:
+    parameters:
+      - $ref: "#/components/parameters/TaskNumber"
+    post:
+      operationId: promoteTask
+      summary: Make a work item of a task
+      description: |
+        The task's owner only (a watcher or driver gets 403 "only the
+        owner can change this"); a member with no role is answered 404
+        "task not found". A personal access token needs tasks:read and
+        items:write. The item is the caller's, on the task's workspace
+        (409 with its items_reason when it takes no items), records the
+        task's number as source_task, and its text is the task's
+        conversation: every user and agent text in order, each under
+        "## <the sender's username>" or "## agent". An archived task is
+        promoted as well. With plan true (the default) the item is
+        planning at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, title]
+              properties:
+                kind: { type: string, enum: [feature, defect, change] }
+                title: { type: string, description: 1 to 200 characters (Unicode code points). }
+                plan: { type: boolean, default: true }
+                plan_approval: { type: boolean, default: true }
+      responses:
+        "201":
+          description: The item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Item" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /tasks/{n}/stop:
     parameters:
       - $ref: "#/components/parameters/TaskNumber"
@@ -2747,6 +2788,18 @@ paths:
         planner waits for the loop. item.created is published to every
         member. A personal access token needs items:write, else 403 "this
         token lacks scope items:write".
+
+        The item is made of exactly one source: title and text; an issue
+        of the workspace's hub, whose title (cut to 199 characters and
+        "…" past 200) and body become the item's, an empty body giving
+        "Imported from issue <n>: <title>" (404 "issue <n> not found", 409
+        "no issues on this hub" on plain Git); or a package active on the
+        default branch, read with speca in a probe container, which makes
+        the item ready with that package and its title, without planning
+        (404 "package <NN> not found on <branch>", 409 "package <NN> is
+        <status>, not active"). issue with text answers 400 "give either
+        text or issue"; package with another source 400 "give only one of
+        text, issue and package".
       requestBody:
         required: true
         content:
@@ -2759,6 +2812,8 @@ paths:
                 kind: { type: string, enum: [feature, defect, change] }
                 title: { type: string, description: 1 to 200 characters (Unicode code points). }
                 text: { type: string, description: 1 to 100000 characters (Unicode code points). }
+                issue: { type: integer, minimum: 1, description: The number of an issue of the workspace's hub, in place of title and text. }
+                package: { type: string, description: The number of a package active on the default branch, in place of title and text. }
                 plan: { type: boolean, default: true }
                 plan_approval: { type: boolean, default: true, description: Whether the plan waits for the owner's decision. }
       responses:

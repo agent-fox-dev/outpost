@@ -168,6 +168,11 @@ func (g *git) Issues(context.Context) ([]Issue, error) {
 	return nil, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
 }
 
+// Issue answers a *CapabilityError: plain Git has no issues.
+func (g *git) Issue(context.Context, int64) (Issue, error) {
+	return Issue{}, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+}
+
 // Capabilities: plain Git has no issues, no CI and no forks.
 func (g *git) Capabilities() map[string]Capability {
 	return map[string]Capability{

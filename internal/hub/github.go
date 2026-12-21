@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -199,6 +200,30 @@ func (g *gitHub) WriteRule(context.Context, Rule) error { return nil }
 
 // RemoveRule writes nothing, as WriteRule.
 func (g *gitHub) RemoveRule(context.Context, string) error { return nil }
+
+// Issue reads the issue of the number with its body and state; a 404,
+// or a pull request, wraps ErrIssueNotFound.
+func (g *gitHub) Issue(ctx context.Context, number int64) (Issue, error) {
+	var is struct {
+		Number      int64           `json:"number"`
+		Title       string          `json:"title"`
+		Body        *string         `json:"body"`
+		State       string          `json:"state"`
+		HTMLURL     string          `json:"html_url"`
+		PullRequest json.RawMessage `json:"pull_request"`
+	}
+	if _, err := g.call.json(ctx, http.MethodGet, g.url("/issues/"+strconv.FormatInt(number, 10)), nil, nil, &is); err != nil {
+		return Issue{}, issueNotFound(number, err)
+	}
+	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
+		return Issue{}, fmt.Errorf("issue %d is a pull request: %w", number, ErrIssueNotFound)
+	}
+	out := Issue{Number: is.Number, Title: is.Title, URL: is.HTMLURL, State: is.State}
+	if is.Body != nil {
+		out.Body = *is.Body
+	}
+	return out, nil
+}
 
 // Issues reads every page of the open issues, following the Link header's
 // rel="next", and leaves out the pull requests among them.

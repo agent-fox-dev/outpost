@@ -156,6 +156,22 @@ type Issue struct {
 	Title  string `json:"title"`
 	// URL is the issue's web page.
 	URL string `json:"url"`
+	// Body and State are read by Issue alone.
+	Body  string `json:"-"`
+	State string `json:"-"`
+}
+
+// ErrIssueNotFound is wrapped by Issue's error for an issue the hub does
+// not hold, a pull request included.
+var ErrIssueNotFound = errors.New("issue not found")
+
+// issueNotFound maps a 404 of the hub to ErrIssueNotFound.
+func issueNotFound(number int64, err error) error {
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return fmt.Errorf("issue %d: %w", number, ErrIssueNotFound)
+	}
+	return err
 }
 
 // Requirement is what the policy's default, or a rule, demands of a
@@ -260,6 +276,10 @@ type Hub interface {
 	// Issues lists the open issues, pull requests left out, ordered by
 	// number.
 	Issues(ctx context.Context) ([]Issue, error)
+	// Issue reads the issue of the number, its body and state included;
+	// one the hub does not hold, or a pull request, wraps
+	// ErrIssueNotFound. A hub without issues answers a *CapabilityError.
+	Issue(ctx context.Context, number int64) (Issue, error)
 	// Capabilities reports CapIssues, CapCI and CapForks.
 	Capabilities() map[string]Capability
 	// Guarantee is who can land a change without Outpost's checks.

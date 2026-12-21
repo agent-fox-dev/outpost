@@ -280,6 +280,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.POST("/:n/plan", h.write(h.plan))
 	g.POST("/:n/notes", h.write(h.postNote))
 	g.GET("/:n/thread", h.read(h.thread))
+	h.registerPromote(api)
 }
 
 // scope wraps a handler with the check of the scope items:<action>.
@@ -395,6 +396,10 @@ type newItem struct {
 	parent       int64
 	pkg          *Package
 	state        string
+	// issueNumber and packageRef are the issue or the package the item is
+	// made of; 0 and "" for an item of text.
+	issueNumber int64
+	packageRef  string
 }
 
 // validKind reports whether kind is an item's kind.
@@ -451,6 +456,9 @@ func (h *Handlers) create(c echo.Context) error {
 	if ni.workspace, err = workspaceFor(ctx, h.DB.SqlDB, ni.workspace); err != nil {
 		return err
 	}
+	if err := h.resolveSource(ctx, &ni); err != nil {
+		return err
+	}
 	var n int64
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		var err error
@@ -474,7 +482,7 @@ func (h *Handlers) readNewItem(f map[string]json.RawMessage) (newItem, error) {
 		return ni, bad(MsgBadKind)
 	}
 	ni.kind = kind
-	if err := readText(f, &ni); err != nil {
+	if err := readSource(f, &ni); err != nil {
 		return ni, err
 	}
 	var err error

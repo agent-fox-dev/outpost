@@ -34,6 +34,7 @@ const (
 	RouteCommit         = "GET /repos/{owner}/{repo}/commits/{ref...}"
 	RouteCheckRuns      = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	RouteCreatePull     = "POST /repos/{owner}/{repo}/pulls"
+	RouteIssue          = "GET /repos/{owner}/{repo}/issues/{number}"
 	// RouteGit is every request of git over HTTP, /<owner>/<repo>.git/...
 	RouteGit = "git"
 )
@@ -75,6 +76,7 @@ type Protection struct {
 type Issue struct {
 	Number int64
 	Title  string
+	Body   string
 	// State is open or closed; empty is open.
 	State string
 	// PullRequest makes the item a pull request: it carries a pull_request
@@ -333,6 +335,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCommit, h.route(RouteCommit, h.getCommit))
 	mux.HandleFunc(RouteCheckRuns, h.route(RouteCheckRuns, h.listCheckRuns))
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
+	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ".git/") || strings.HasSuffix(r.URL.Path, ".git") {
 			h.route(RouteGit, h.git)(w, r)
@@ -724,4 +727,43 @@ func (h *Hub) createPull(w http.ResponseWriter, r *http.Request) {
 		"number": pull.Number, "node_id": pull.NodeID, "html_url": pull.URL, "state": "open", "draft": pull.Draft,
 		"title": pull.Title, "body": pull.Body, "head": map[string]any{"ref": pull.Head}, "base": map[string]any{"ref": pull.Base},
 	})
+}
+
+// getIssue answers the issue or pull request of the number, 404 for none.
+func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if err != nil {
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	h.mu.Lock()
+	var found *Issue
+	for i := range repo.issues {
+		if repo.issues[i].Number == number {
+			is := repo.issues[i]
+			found = &is
+		}
+	}
+	h.mu.Unlock()
+	if found == nil {
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	var body any
+	if found.Body != "" {
+		body = found.Body
+	}
+	item := map[string]any{
+		"id": 1000 + found.Number, "number": found.Number, "title": found.Title, "body": body, "state": found.State,
+		"html_url": found.HTMLURL, "url": fmt.Sprintf("%s/repos/%s/issues/%d", h.URL(), repo.full, found.Number),
+		"user": map[string]any{"login": "someone"}, "labels": []any{},
+	}
+	if found.PullRequest {
+		item["pull_request"] = map[string]any{"url": fmt.Sprintf("%s/repos/%s/pulls/%d", h.URL(), repo.full, found.Number)}
+	}
+	answer(w, http.StatusOK, item)
 }

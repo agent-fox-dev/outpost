@@ -40,6 +40,7 @@ const (
 	RouteRef          = "GET /api/v1/workspaces/{slug}/scm/refs/{name...}"
 	RouteChanges      = "GET /api/v1/workspaces/{slug}/changes"
 	RouteCreateChange = "POST /api/v1/workspaces/{slug}/changes"
+	RouteIssue        = "GET /api/v1/workspaces/{slug}/issues/{number}"
 	RouteChecks       = "GET /api/v1/workspaces/{slug}/changes/{number}/checks"
 	// RouteGit is every request of git over HTTP, under /git/.
 	RouteGit = "git"
@@ -406,6 +407,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteRef, h.route(RouteRef, h.getRef))
 	mux.HandleFunc(RouteChanges, h.route(RouteChanges, h.listChanges))
 	mux.HandleFunc(RouteCreateChange, h.route(RouteCreateChange, h.createChange))
+	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
 	mux.HandleFunc(RouteChecks, h.route(RouteChecks, h.listChecks))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -1074,5 +1076,32 @@ func (h *Hub) createChange(w http.ResponseWriter, r *http.Request) {
 		"state": c.State, "target_branch": gitrepo.DefaultBranch, "title": c.Title, "intent": c.Intent,
 		"source":  map[string]any{"workspace_slug": c.SourceWorkspace, "branch": c.SourceBranch},
 		"version": c.Version, "head_sha": c.HeadSHA,
+	})
+}
+
+// getIssue answers the issue of the number, 404 for none.
+func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.mu.Lock()
+	var found *Issue
+	for i := range ws.issues {
+		if err == nil && ws.issues[i].Number == number {
+			is := ws.issues[i]
+			found = &is
+		}
+	}
+	h.mu.Unlock()
+	if found == nil {
+		fail(w, http.StatusNotFound, "not_found", "issue not found")
+		return
+	}
+	answer(w, http.StatusOK, map[string]any{
+		"number": found.Number, "title": found.Title, "body": found.Body, "state": found.State,
+		"url": found.URL, "author": map[string]any{"login": "someone"}, "labels": []string{},
+		"created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z", "is_pr": found.IsPR,
 	})
 }
