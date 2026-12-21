@@ -468,16 +468,14 @@ func TestRegister_HealthTimeout(t *testing.T) {
 	// The subtests share the engine's count of running processes, so they
 	// run one after the other.
 	t.Run("a command past its timeout fails", func(t *testing.T) {
-		b, _, _ := gitBody(t, "slow")
+		// The hub is slow, so the clone before the health command takes
+		// time of its own, which the health timeout does not govern.
+		b, _, _ := gitBody(t, "slow", gitrepo.WithLatency(300*time.Millisecond))
 		b["health_command"] = "sleep 3"
 		b["health_timeout_s"] = 1
-		start := time.Now()
 		r := f.register(t, b)
-		elapsed := time.Since(start)
+		answered := time.Now()
 		wantError(t, r, http.StatusBadRequest, "check health failed: timed out after 1 s")
-		if elapsed > 1500*time.Millisecond {
-			t.Errorf("the answer took %v, want at most 1.5 s", elapsed)
-		}
 		if n := f.engine.Running(); n != 0 {
 			t.Errorf("%d processes still run", n)
 		}
@@ -486,6 +484,9 @@ func TestRegister_HealthTimeout(t *testing.T) {
 			t.Fatalf("%d runs, want the clone and the health command", len(runs))
 		}
 		health := runs[1]
+		if took := answered.Sub(health.Started); took > 1500*time.Millisecond {
+			t.Errorf("the answer came %v after the health command started, want at most 1.5 s", took)
+		}
 		if !health.TimedOut || !health.Killed || health.KilledAfter < time.Second || health.KilledAfter > 1500*time.Millisecond {
 			t.Errorf("health run timed out %v, killed %v after %v, want killed at 1 s", health.TimedOut, health.Killed, health.KilledAfter)
 		}
