@@ -141,7 +141,9 @@ func Members(ctx context.Context, q Querier) ([]string, error) {
 }
 
 func init() {
-	// A notification is its member's alone.
+	// A notification is its member's alone, and needs tasks:read: most
+	// carry a task's or a decision's text, and none is sent without it.
+	events.RequireTasksRead(EventPrefix)
 	events.RegisterVisibility(EventPrefix, func(_ context.Context, _ *apikit.DB, userID string, e events.Event) bool {
 		return e.OwnerID != "" && e.OwnerID == userID
 	})

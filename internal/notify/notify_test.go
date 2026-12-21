@@ -379,3 +379,43 @@ func TestNotify_Events(t *testing.T) {
 		t.Fatalf("the first POST is %s (%v)", rc.got()[0].Body, err)
 	}
 }
+
+func TestNotify_EventsNeedTasksRead(t *testing.T) {
+	f := newFixture(t)
+	noTasks := eventstest.Open(t, f.URL, f.CreatePAT(t, f.A.Key, servertest.ScopesBut("tasks:read")...), eventstest.Options{})
+	full := eventstest.Open(t, f.URL, f.A.Key, eventstest.Options{})
+
+	// A request and a decision to A, carrying a task's question and a
+	// decision's title and body, then the workspace turning red.
+	if r := f.Do(t, http.MethodPost, "/api/v1/tasks/1/requests", f.tok, map[string]any{"kind": "question", "question": "Secret?"}); r.Status != 201 {
+		t.Fatalf("asking: status %d", r.Status)
+	}
+	f.decide(t, decisions.New{Kind: "plan", TaskNumber: 1, Title: "Plan", Body: "the plan"})
+	f.TurnWorkspaceRed(t)
+
+	// A credential with tasks:read streams each notification.
+	var types []string
+	for _, p := range streamed(t, full, 3) {
+		types = append(types, p.Type)
+	}
+	if want := []string{"notification.request", "notification.decision", "notification.workspace_red"}; !slices.Equal(types, want) {
+		t.Fatalf("a credential with tasks:read streamed %v, want %v", types, want)
+	}
+
+	// One without it streams the workspace's state and no notification.
+	sawState := false
+	for {
+		e, ok := noTasks.Next(time.Second)
+		if !ok {
+			break
+		}
+		p := e.Decode(t)
+		if strings.HasPrefix(p.Type, "notification.") {
+			t.Fatalf("a credential without tasks:read streamed %s: %v", p.Type, p.Data)
+		}
+		sawState = sawState || p.Type == events.WorkspaceState
+	}
+	if !sawState {
+		t.Fatal("a credential without tasks:read streamed no workspace.state event")
+	}
+}
