@@ -535,11 +535,13 @@ func (r *Runner) start(ctx context.Context, n int64) {
 	}
 	r.mu.Unlock()
 	r.notice(ctx, t, msg)
+	// The session's tokens go before the task shows failed, so that no
+	// reader sees a failed task whose token still works.
+	r.revoke(ctx, n)
 	if _, err := r.moveState(ctx, n, StateFailed, msg); err != nil {
 		r.log.Warn("recording a failed start", "task", n, "error", err)
 		return
 	}
-	r.revoke(ctx, n)
 	r.admitWaiting(ctx)
 }
 
