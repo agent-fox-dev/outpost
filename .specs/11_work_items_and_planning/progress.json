@@ -3,7 +3,7 @@
   "spec_id": "11",
   "spec_name": "work_items_and_planning",
   "schema_version": 3,
-  "updated_at": "2026-12-21T08:22:42Z",
+  "updated_at": "2026-12-21T08:34:55Z",
   "activation": {
     "profile": "full",
     "intent_hash": "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad",
@@ -917,7 +917,128 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemCommands",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "71553ad08223bd47f33e6b8b5affdefb53b53dd76bd84cd847bfe15a54ffd7e2"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemCommands_Errors",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "71553ad08223bd47f33e6b8b5affdefb53b53dd76bd84cd847bfe15a54ffd7e2"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            },
+            {
+              "test": "./internal/items:TestItems_MCP",
+              "failed": {
+                "at": "2026-12-21T08:25:21Z",
+                "tree": "7780bcb852193b66325ba6758ce116b6bf4bbd93",
+                "commit": "8172c3f000d71e0293bb0c3e8089f3f04b6f519a",
+                "patch": "dc1abae5fd53d93e8ed478275cdc08b5905bbe5ba15a77f89d4e4c85a417b2ca"
+              },
+              "passed": {
+                "at": "2026-12-21T08:34:50Z",
+                "tree": "1010f2d2e6bde7f92ec1bc631cdb562371156506"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "f1d9466252345bfef4b800e19b546de1dbfbd5d5f1d4e5be965b9a21e522b5e6"
+            },
+            {
+              "path": "internal/items/items_test.go",
+              "red": "c2b483d9493e243f2b9448eb43448396a2595be762f46af71114da99c542026a"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "c9990d60aef77283b5ce99ecd2f4864dc92ad3403a76df5ebc9570a9ea6e6135"
+        },
+        {
+          "path": "internal/cli/items.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/items_test.go",
+          "sha256": "71553ad08223bd47f33e6b8b5affdefb53b53dd76bd84cd847bfe15a54ffd7e2"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "1bc7219716ac18c95bcf324e6d8e6dec317b18cada1743333a67f389e7abb14d"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "7a62c1b86dff858e85d1aad157b218791bb12752c299b1018a500b5af7343f47"
+        },
+        {
+          "path": "internal/items/mcp.go",
+          "absent": true
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "f1d9466252345bfef4b800e19b546de1dbfbd5d5f1d4e5be965b9a21e522b5e6"
+        }
+      ]
     },
     {
       "id": 7,

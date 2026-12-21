@@ -21,6 +21,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
+	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
 
@@ -580,5 +581,126 @@ func TestItems_NotesAndThread(t *testing.T) {
 	p.JSON(t, &v)
 	if p.Status != http.StatusOK || v.Owner != (ref{ID: f.b.ID, Username: "b"}) {
 		t.Fatalf("reassign: status %d: %s", p.Status, p.Body)
+	}
+}
+
+// toolResult is a tools/call result.
+type toolResult struct {
+	Text    string
+	IsError bool
+}
+
+// callTool calls the MCP tool with the arguments through the credential.
+func (f *fixture) callTool(t *testing.T, credential, name string, args map[string]any) toolResult {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args}})
+	r := f.DoRaw(t, http.MethodPost, "/api/v1/mcp", credential, body)
+	var a struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+		Error any `json:"error"`
+	}
+	if r.Status != http.StatusOK || json.Unmarshal(r.Body, &a) != nil || a.Error != nil || len(a.Result.Content) != 1 {
+		t.Fatalf("tools/call %s: status %d: %s", name, r.Status, r.Body)
+	}
+	return toolResult{Text: a.Result.Content[0].Text, IsError: a.Result.IsError}
+}
+
+// toolSchemas are the MCP tools' input schemas, by name.
+func (f *fixture) toolSchemas(t *testing.T, credential string) map[string]map[string]any {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	r := f.DoRaw(t, http.MethodPost, "/api/v1/mcp", credential, body)
+	var a struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if r.Status != http.StatusOK || json.Unmarshal(r.Body, &a) != nil {
+		t.Fatalf("tools/list: status %d: %s", r.Status, r.Body)
+	}
+	out := map[string]map[string]any{}
+	for _, tl := range a.Result.Tools {
+		out[tl.Name] = tl.InputSchema
+	}
+	return out
+}
+
+func TestItems_MCP(t *testing.T) {
+	f := newFixture(t)
+	pat := f.CreatePAT(t, f.a.Key, "items:read", "items:write")
+	created := f.callTool(t, pat, "create_item", map[string]any{"workspace": "w", "kind": "feature", "title": "Greet", "text": "x", "plan": false})
+	var v items.View
+	if created.IsError || json.Unmarshal([]byte(created.Text), &v) != nil || v.Number != 1 || v.Title != "Greet" || v.State != items.StateNew {
+		t.Fatalf("create_item answered %+v", created)
+	}
+	if got := f.callTool(t, pat, "get_item", map[string]any{"number": 1}); got.IsError || !strings.Contains(got.Text, `"title":"Greet"`) {
+		t.Fatalf("get_item answered %+v", got)
+	}
+	if got := f.callTool(t, pat, "list_items", map[string]any{"state": "new"}); got.IsError || !strings.Contains(got.Text, `"number":1`) {
+		t.Fatalf("list_items answered %+v", got)
+	}
+
+	// A task's session token reaches its task alone.
+	f.seedTask(t, 1, f.wID, f.a.ID, false, "hi")
+	token, err := sessions.Issue(context.Background(), f.DB().SqlDB, f.a.ID, 1, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.callTool(t, token, "create_item", map[string]any{"workspace": "w", "kind": "feature", "title": "t", "text": "x"}); !got.IsError ||
+		!strings.Contains(got.Text, "this token is limited to task 1") {
+		t.Fatalf("create_item with a session token answered %+v", got)
+	}
+
+	// A token that reads items cannot create one.
+	reader := f.CreatePAT(t, f.a.Key, "items:read")
+	if got := f.callTool(t, reader, "create_item", map[string]any{"workspace": "w", "kind": "feature", "title": "t", "text": "x"}); !got.IsError ||
+		!strings.Contains(got.Text, "this token lacks scope items:write") {
+		t.Fatalf("create_item with items:read answered %+v", got)
+	}
+	for name, args := range map[string]map[string]any{"list_items": {}, "get_item": {"number": 1}} {
+		if got := f.callTool(t, reader, name, args); got.IsError {
+			t.Fatalf("%s with items:read answered %+v", name, got)
+		}
+	}
+
+	schemas := f.toolSchemas(t, f.a.Key)
+	for name, want := range map[string]struct {
+		props    map[string]string
+		required []string
+	}{
+		"create_item": {map[string]string{"workspace": "string", "kind": "string", "title": "string", "text": "string", "issue": "integer",
+			"package": "string", "plan": "boolean", "plan_approval": "boolean"}, []string{"workspace", "kind"}},
+		"list_items": {map[string]string{"state": "string", "workspace": "string", "mine": "boolean"}, nil},
+		"get_item":   {map[string]string{"number": "integer"}, []string{"number"}},
+	} {
+		s := schemas[name]
+		props, _ := s["properties"].(map[string]any)
+		if len(props) != len(want.props) {
+			t.Fatalf("%s has the properties %v, want %v", name, props, want.props)
+		}
+		for p, typ := range want.props {
+			if prop, _ := props[p].(map[string]any); prop["type"] != typ {
+				t.Fatalf("%s.%s is %v, want %s", name, p, props[p], typ)
+			}
+		}
+		var required []string
+		if r, ok := s["required"].([]any); ok {
+			for _, x := range r {
+				required = append(required, x.(string))
+			}
+		}
+		slices.Sort(required)
+		if !slices.Equal(required, slices.Sorted(slices.Values(want.required))) {
+			t.Fatalf("%s requires %v, want %v", name, required, want.required)
+		}
 	}
 }
