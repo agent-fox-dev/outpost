@@ -3663,7 +3663,7 @@ components:
 
     Workspace:
       type: object
-      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, allowed_hosts, warnings]
+      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, allowed_hosts, spec, warnings]
       properties:
         id: { type: string }
         name: { type: string }
@@ -3718,6 +3718,23 @@ components:
         allowed_hosts:
           type: array
           items: { type: string }
+        spec:
+          type: object
+          description: |
+            What Outpost last found of the default branch's spec root and of
+            the image's speca: on registering, on a recheck, and on every
+            item session's start.
+          required: [root, version, supported, problem]
+          properties:
+            root: { type: boolean, description: Whether the default branch holds .specs/. }
+            version: { type: string, nullable: true, description: "speca --version's version; null when none was found." }
+            supported: { type: boolean, description: "Whether item sessions can run: a version >= 1.6.3, < 2.0." }
+            problem:
+              type: string
+              description: |
+                Empty when supported; else why not, such as "spec <version> is
+                not supported; supported: >= 1.6.3, < 2.0" or "spec not found
+                in the workspace image".
         warnings:
           type: array
           items: { type: string }
