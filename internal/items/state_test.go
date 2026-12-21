@@ -61,6 +61,7 @@ func checkMove(t *rapid.T, state, hold, event string) (string, string) {
 }
 
 func TestNext_Transitions(t *testing.T) {
+	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
 		state, hold := "new", ""
 		for _, event := range rapid.SliceOfN(rapid.SampledFrom(itemEvents), 1, 30).Draw(t, "events") {

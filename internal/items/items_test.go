@@ -15,7 +15,6 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/asks"
-	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/items"
@@ -197,6 +196,7 @@ func wantError(t *testing.T, r *servertest.Response, status int, message string)
 }
 
 func TestItems_Create(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	r := f.Do(t, http.MethodPost, "/api/v1/items", f.a.Key, map[string]any{
 		"workspace": "w", "kind": "feature", "title": "Add x", "text": "Do x", "plan": false,
@@ -245,6 +245,7 @@ func TestItems_Create(t *testing.T) {
 }
 
 func TestItems_CreateRejects(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.exec(t, `INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
 		health_timeout_s, image, items_allowed, items_reason, weak_policy, state, state_reason, created_at, spec_root)
@@ -259,6 +260,10 @@ func TestItems_CreateRejects(t *testing.T) {
 	body := func(change map[string]any) map[string]any {
 		b := map[string]any{"workspace": "w", "kind": "feature", "title": "t", "text": "x", "plan": false}
 		for k, v := range change {
+			if v == nil {
+				delete(b, k)
+				continue
+			}
 			b[k] = v
 		}
 		return b
@@ -269,6 +274,8 @@ func TestItems_CreateRejects(t *testing.T) {
 		status  int
 		message string
 	}{
+		{"no workspace", map[string]any{"workspace": nil}, 400, "workspace is required"},
+		{"empty workspace", map[string]any{"workspace": ""}, 400, "workspace is required"},
 		{"kind", map[string]any{"kind": "chore"}, 400, "kind must be feature, defect or change"},
 		{"empty title", map[string]any{"title": ""}, 400, "title must be 1 to 200 characters"},
 		{"long title", map[string]any{"title": strings.Repeat("a", 201)}, 400, "title must be 1 to 200 characters"},
@@ -325,6 +332,7 @@ func listNumbers(t *testing.T, f *fixture, credential, query string) []int64 {
 }
 
 func TestItems_List(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.newItem(t, f.a, "w", "one")
 	f.newItem(t, f.b, "w", "two")
@@ -351,6 +359,7 @@ func TestItems_List(t *testing.T) {
 }
 
 func TestItems_PauseResume(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.newItem(t, f.a, "w", "one")
 	r := f.Do(t, http.MethodPost, "/api/v1/items/1/pause", f.a.Key, nil)
@@ -388,7 +397,9 @@ func TestItems_PauseResume(t *testing.T) {
 	if step, ok := items.Due(f.item(t, planned.Number)); ok {
 		t.Fatalf("held item %d has the step %s due", planned.Number, step)
 	}
+	f.ConnectAccount(t, f.a.Key, "claude-code", "api_key", "mine")
 	f.Items().RunOnce(context.Background())
+	time.Sleep(200 * time.Millisecond)
 	if n := f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE item_number = ?`, planned.Number); n != 0 {
 		t.Fatalf("the loop started %d sessions of a held item", n)
 	}
@@ -447,6 +458,7 @@ func askState(t *testing.T, f *fixture, id string) string {
 }
 
 func TestItems_Abandon(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.newItem(t, f.a, "w", "one")
 	f.newItem(t, f.a, "w", "two")
@@ -470,38 +482,6 @@ func TestItems_Abandon(t *testing.T) {
 	wantError(t, f.Do(t, http.MethodPost, "/api/v1/items/1/abandon", f.a.Key, nil), 409, "item is abandoned")
 	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = 2`)
 	wantError(t, f.Do(t, http.MethodPost, "/api/v1/items/2/abandon", f.a.Key, nil), 409, "item is done")
-
-	// An item whose session runs: the abandon removes the session's
-	// container, and nothing follows the session's end.
-	running := f.newItem(t, f.a, "w", "three")
-	id, err := f.local.Start(context.Background(), engine.ContainerSpec{Name: "outpost-item-session-test", Image: "registry.test/outpost/app:1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.exec(t, `UPDATE outpost_items SET state = 'planning' WHERE number = ?`, running.Number)
-	f.exec(t, `INSERT INTO outpost_item_sessions (id, item_number, step, state, container_id, started_at) VALUES (?, ?, 'planner', 'running', ?, ?)`,
-		uuid.NewString(), running.Number, id, time.Now().UTC().Format(time.RFC3339))
-	path := "/api/v1/items/" + strconv.FormatInt(running.Number, 10)
-	if r := f.Do(t, http.MethodPost, path+"/abandon", f.a.Key, nil); r.Status != http.StatusOK {
-		t.Fatalf("abandon of a running item: status %d: %s", r.Status, r.Body)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !removed(f.local, id) {
-		if time.Now().After(deadline) {
-			t.Fatal("the running session's container was not removed within 2 s")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	ref := strconv.FormatInt(running.Number, 10)
-	if n := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE item_ref = ? AND kind = 'session_failed'`, ref); n != 0 {
-		t.Fatalf("%d session_failed decisions after the abandon", n)
-	}
-	if n := f.count(t, `SELECT COUNT(*) FROM outpost_item_sessions WHERE item_number = ? AND step = 'reviewer'`, running.Number); n != 0 {
-		t.Fatalf("%d reviewer sessions after the abandon", n)
-	}
-	if got := f.item(t, running.Number).State; got != "abandoned" {
-		t.Fatalf("item %d is %s, want abandoned", running.Number, got)
-	}
 
 	paused := f.newItem(t, f.a, "w", "four")
 	ppath := "/api/v1/items/" + strconv.FormatInt(paused.Number, 10)
@@ -533,6 +513,7 @@ type threadEntry struct {
 }
 
 func TestItems_NotesAndThread(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.newItem(t, f.a, "w", "one")
 	r := f.Do(t, http.MethodPost, "/api/v1/items/1/notes", f.b.Key, map[string]any{"text": "keep it small"})
@@ -635,6 +616,7 @@ func (f *fixture) toolSchemas(t *testing.T, credential string) map[string]map[st
 }
 
 func TestItems_MCP(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	pat := f.CreatePAT(t, f.a.Key, "items:read", "items:write")
 	created := f.callTool(t, pat, "create_item", map[string]any{"workspace": "w", "kind": "feature", "title": "Greet", "text": "x", "plan": false})

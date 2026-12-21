@@ -46,6 +46,7 @@ const (
 const (
 	MsgNotFound          = "item not found"
 	MsgWorkspaceNotFound = "workspace not found"
+	MsgNoWorkspace       = "workspace is required"
 	MsgBadKind           = "kind must be feature, defect or change"
 	MsgBadTitle          = "title must be 1 to 200 characters"
 	MsgBadText           = "text must be 1 to 100000 characters"
@@ -472,11 +473,15 @@ func (h *Handlers) create(c echo.Context) error {
 	return h.answerItem(c, http.StatusCreated, n)
 }
 
-// readNewItem reads and checks the body's fields of a new item: kind,
-// title, text, then the flags.
+// readNewItem reads and checks the body's fields of a new item:
+// workspace, kind, the source, then the flags.
 func (h *Handlers) readNewItem(f map[string]json.RawMessage) (newItem, error) {
 	ni := newItem{state: StateNew}
-	ni.workspace, _, _ = text(f, "workspace")
+	workspace, _, ok := text(f, "workspace")
+	if !ok || workspace == "" {
+		return ni, bad(MsgNoWorkspace)
+	}
+	ni.workspace = workspace
 	kind, _, ok := text(f, "kind")
 	if !ok || !validKind(kind) {
 		return ni, bad(MsgBadKind)

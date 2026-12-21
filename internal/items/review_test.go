@@ -1,6 +1,7 @@
 package items_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
+	"github.com/agent-fox-dev/outpost/internal/server"
+	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
@@ -121,6 +124,7 @@ func (f *fixture) reviewItem(t *testing.T, title string, reviews ...agenttest.Re
 }
 
 func TestReview_Runs(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	f.exec(t, `UPDATE outpost_workspaces SET models = '{"planner":{"model":"claude-planner-1"},"reviewer":{"model":"claude-reviewer-1"}}' WHERE id = ?`, f.wID)
 	n := f.reviewItem(t, "one", agree)
@@ -179,6 +183,7 @@ func TestReview_Runs(t *testing.T) {
 }
 
 func TestReview_Rounds(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 
 	// Two objections are revised; the agreement asks the owner.
@@ -225,6 +230,7 @@ func (f *fixture) protect(t *testing.T, ref string, body map[string]any) {
 }
 
 func TestPlanDecision_Body(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	f.protect(t, "w", map[string]any{"glob": "docs/**", "approver": f.b.ID})
 	f.protect(t, "w", map[string]any{"glob": "internal/x/**", "block": true})
@@ -267,6 +273,7 @@ func TestPlanDecision_Body(t *testing.T) {
 }
 
 func TestPlanDecision_Parley(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	p := fakeparley.New(t)
 	repo := p.AddWorkspace(t, "web")
@@ -307,6 +314,7 @@ func TestPlanDecision_Parley(t *testing.T) {
 }
 
 func TestPlanDecision_GitHub(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	g := fakegithub.New(t)
 	repo := g.AddRepo(t, "acme/gh")
@@ -345,13 +353,17 @@ func gitOut(t *testing.T, repo *gitrepo.Repo, args ...string) string {
 }
 
 func TestPlanDecision_Answers(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 
 	// approve activates the package on the item's branch.
+	// The activation runs no agent: it needs no account of the owner.
 	n := f.reviewItem(t, "approve", agree)
 	eventually(t, 30*time.Second, "the plan decision is open", func() bool { return f.openPlans(t, n) == 1 })
+	f.exec(t, `DELETE FROM outpost_agent_accounts WHERE owner_id = ?`, f.a.ID)
 	f.answerPlan(t, n, "approve", "")
 	eventually(t, 30*time.Second, "the item is ready", func() bool { return f.item(t, n).State == items.StateReady })
+	f.ConnectAccount(t, f.a.Key, "claude-code", "api_key", "mine")
 	branch := items.Branch(n)
 	if msg := gitOut(t, f.repoW, "log", "-1", "--format=%s", branch); msg != "chore: activate package 02_greeting" {
 		t.Fatalf("the head of %s is %q", branch, msg)
@@ -399,6 +411,20 @@ func TestPlanDecision_Answers(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no item.state event to ready")
+	}
+	// An activation run again after its push, as after a stop of the
+	// server, finds the package active on the branch: the item is ready
+	// again and the branch keeps its head.
+	head := f.repoW.Head(branch)
+	f.exec(t, `UPDATE outpost_items SET state = 'planning' WHERE number = ?`, n)
+	if err := f.Items().StartSession(context.Background(), n, items.StepActivation); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.item(t, n).State; s != items.StateReady {
+		t.Fatalf("after the activation ran again the item is %s (%q), want ready", s, f.failedDecisions(t, n, f.a.ID))
+	}
+	if got := f.repoW.Head(branch); got != head {
+		t.Fatalf("the activation run again moved %s from %s to %s", branch, head, got)
 	}
 
 	// revise runs a revision with the comment as a person's finding.
@@ -452,6 +478,7 @@ func TestPlanDecision_Answers(t *testing.T) {
 }
 
 func TestPlan_NoApproval(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	n := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "Auto", "text": "x", "plan": false,
 		"plan_approval": false}).Number
@@ -472,5 +499,35 @@ func TestPlan_NoApproval(t *testing.T) {
 	eventually(t, 60*time.Second, "the plan decision is open", func() bool { return f.openPlans(t, stuck) == 1 })
 	if s := f.item(t, stuck).State; s != items.StatePlanning {
 		t.Fatalf("the item is %s, want planning", s)
+	}
+}
+
+func TestReview_FailedAskKeepsRound(t *testing.T) {
+	t.Parallel()
+	f := newPlanFixture(t, servertest.WithOptions(func(o *server.Options) { o.ItemTick = -1 }))
+	ctx := context.Background()
+	n := f.reviewItem(t, "kept", agree, agree)
+	if err := f.Items().StartSession(ctx, n, items.StepPlanner); err != nil {
+		t.Fatal(err)
+	}
+	branch := items.Branch(n)
+	tasks := ".specs/02_greeting/tasks.json"
+	good := gitOut(t, f.repoW, "show", branch+":"+tasks)
+	f.repoW.Commit(t, branch, map[string]string{tasks: "not json"}, "break the tasks")
+	if err := f.Items().StartSession(ctx, n, items.StepReviewer); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.failedDecisions(t, n, f.a.ID); len(d) != 1 {
+		t.Fatalf("session_failed decisions %q, want the failed ask's", d)
+	}
+	f.repoW.Commit(t, branch, map[string]string{tasks: good}, "mend the tasks")
+	if err := f.Items().StartSession(ctx, n, items.StepReviewer); err != nil {
+		t.Fatal(err)
+	}
+	if f.openPlans(t, n) != 1 {
+		t.Fatal("no plan decision after the review ran again")
+	}
+	if r := f.item(t, n).ReviewRound; r != 1 {
+		t.Fatalf("the item's review round is %d, want 1: the failed ask used none", r)
 	}
 }

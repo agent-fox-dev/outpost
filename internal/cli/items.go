@@ -213,7 +213,7 @@ func newListItemsCmd() *cobra.Command {
 // printItem prints an item as one line: its number, state and title, and
 // its hold.
 func printItem(w io.Writer, v any) {
-	line := field(v, "number") + " " + field(v, "state") + " " + field(v, "title")
+	line := number(v, "number") + " " + field(v, "state") + " " + field(v, "title")
 	if hold := field(v, "hold"); hold != "" {
 		line += " (" + hold + ")"
 	}

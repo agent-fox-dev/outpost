@@ -11,7 +11,7 @@ where it lives.
   placeholders, never a credential, so a session that bypassed the proxy
   could not authenticate. The item's proxy credentials are the client
   `i<n>` and a proxy secret of its own, stored on the item when its first
-  session is due and kept while it lives; the session gets the proxy's
+  session begins and kept while it lives; the session gets the proxy's
   URL with them, the proxy's CA, and `NO_PROXY=localhost,127.0.0.1`.
   (`internal/items/session.go`: `outpostEnv`, `noProxy`;
   `internal/server/server.go`: `startGuard`)
@@ -27,6 +27,14 @@ where it lives.
 - A session's volume is `outpost-item-<n>`, mounted at `/outpost`, with
   the home `/outpost/home` and Outpost's files under
   `/outpost/home/.outpost`. (`items.Volume`, `VolumeMount`, `FilesDir`)
+- Every session resets the working copy (`git reset --hard`, `git clean
+  -fd`) before it checks out the item's branch: af-spec refuses a working
+  tree with changes, so what a failed session left would fail every retry.
+  (`Handlers.checkout`)
+- A session's end writes nothing for an item that ended meanwhile: the
+  session_failed decision, the recorded package and the split items are
+  each written only in a transaction that finds the item neither done nor
+  abandoned. (`live`)
 
 ## The item loop
 
@@ -35,9 +43,11 @@ where it lives.
   that a test drives each step itself. `OUTPOST_ITEM_TICK` sets it in the
   local engine's test build. (`internal/server/server.go`,
   `cmd/outpost/engine_local.go`)
-- A session is started only for an owner who has a claude-code account;
-  until then the item stays due, and the notice `planning waits: connect
-  an account for claude-code` is added once. (`internal/items/planning.go`)
+- A session that runs an agent is started only for an owner who has a
+  claude-code account; until then the item stays due, and the notice
+  `planning waits: connect an account for claude-code` is added once. The
+  steps that run no agent, activation and `given_back`, start without one.
+  (`Handlers.RunOnce`)
 
 ## Planning and review
 
@@ -59,7 +69,14 @@ where it lives.
   the body says `none; Git has no changes, so the plan is on the branch
   item-<n>`. (`draftChange`)
 - Activation commits as `Outpost <outpost@outpost.invalid>`, so that it
-  needs no identity in the image's git configuration. (`activate`)
+  needs no identity in the image's git configuration. It first reads the
+  package's status with `speca <NN>`: run again on a branch whose package
+  is already active (after a stop between its push and its record), it
+  skips the status move and the commit, and records the package.
+  (`activate`, `packageStatus`)
+- A review round is counted in the transaction that stores its outcome:
+  a review whose outcome could not be stored runs again as the same
+  round. (`reviewed`, `setRound`)
 - A package is read from the default branch, for an item made of a
   package, by a probe of its own (container and volume
   `outpost-package-<uuid>`), which clones the branch and runs `speca

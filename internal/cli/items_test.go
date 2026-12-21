@@ -220,6 +220,15 @@ func TestItemCommands(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &page); err != nil || strings.Count(stdout, "\n") != len(page.Items) {
 		t.Fatalf("items list printed %d lines for %d items:\n%s", strings.Count(stdout, "\n"), len(page.Items), stdout)
 	}
+
+	// A large number prints whole.
+	n, _ := f.item(t, "")
+	if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_items SET number = 1000000 WHERE number = ?`, n); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := run(t, f.s.URL, f.miaKey, "items", "show", "1000000"); code != 0 || !strings.HasPrefix(stdout, "1000000 new ") {
+		t.Fatalf("items show 1000000: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
 }
 
 func TestItemCommands_Errors(t *testing.T) {

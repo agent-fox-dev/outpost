@@ -217,9 +217,14 @@ func (h *Handlers) RunOnce(ctx context.Context) {
 	var numbers []int64
 	for rows.Next() {
 		var n int64
-		if err := rows.Scan(&n); err == nil {
-			numbers = append(numbers, n)
+		if err := rows.Scan(&n); err != nil {
+			h.log().Warn("items: reading the due steps", "error", err)
+			continue
 		}
+		numbers = append(numbers, n)
+	}
+	if err := rows.Err(); err != nil {
+		h.log().Warn("items: reading the due steps", "error", err)
 	}
 	rows.Close()
 	for _, n := range numbers {
@@ -231,9 +236,9 @@ func (h *Handlers) RunOnce(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		if step != StepGivenBack {
-			// A session's agent runs on the owner's account; without one,
-			// the item waits.
+		if steps[step].turn != nil {
+			// A step whose session runs an agent runs it on the owner's
+			// account; without one, the item waits.
 			has, err := h.hasAccount(ctx, it.OwnerID)
 			if err != nil {
 				h.log().Warn("items: reading an owner's account", "item", n, "error", err)
@@ -302,9 +307,14 @@ func (h *Handlers) failRunning(ctx context.Context, cond string, args ...any) {
 	var found []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.container); err == nil {
-			found = append(found, r)
+		if err := rows.Scan(&r.id, &r.container); err != nil {
+			h.log().Warn("items: reading the running sessions", "error", err)
+			continue
 		}
+		found = append(found, r)
+	}
+	if err := rows.Err(); err != nil {
+		h.log().Warn("items: reading the running sessions", "error", err)
 	}
 	rows.Close()
 	now := format(clock.From(ctx)())

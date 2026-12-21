@@ -88,6 +88,9 @@ func (h *Handlers) askPlan(ctx context.Context, s *session, v Verdict, round int
 	}
 
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if err := setRound(ctx, tx, it.Number, round); err != nil {
+			return err
+		}
 		if change != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET change = ? WHERE number = ?`, jsonColumn(change), it.Number); err != nil {
 				return err
@@ -296,23 +299,52 @@ func activationCheck(ctx context.Context, h *Handlers, s *session) error {
 	return nil
 }
 
+// packageStatus is the status speca reads of package id on the session's
+// working copy.
+func (h *Handlers) packageStatus(ctx context.Context, s *session, id string) (string, error) {
+	code, out, err := h.runExec(ctx, s.container, engine.ExecSpec{
+		Cmd: []string{"speca", id}, Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Status string `json:"status"`
+		} `json:"result"`
+	}
+	if code != 0 || json.Unmarshal([]byte(lastJSON(out)), &answer) != nil || !answer.OK {
+		return "", withOutput(fmt.Sprintf("speca %s: exit code %d", id, code), out)
+	}
+	return answer.Result.Status, nil
+}
+
 func (h *Handlers) activate(ctx context.Context, s *session) error {
 	pkg := s.item.Package
 	if pkg == nil {
 		return errors.New(msgNoPackage)
 	}
 	name := pkg.SpecID + "_" + pkg.SpecName
-	if err := h.must(ctx, s, "speca", engine.ExecSpec{
-		Cmd: []string{"speca", pkg.SpecID, "--status", "active"}, Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
-	}); err != nil {
+	status, err := h.packageStatus(ctx, s, pkg.SpecID)
+	if err != nil {
 		return err
 	}
-	if err := h.must(ctx, s, "commit", engine.ExecSpec{
-		Cmd: []string{"sh", "-c", `git add -A -- "$0" && git -c user.name="$1" -c user.email="$2" commit --quiet -m "$3"`,
-			pkg.SpecDir, committerName, committerEmail, "chore: activate package " + name},
-		Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
-	}); err != nil {
-		return err
+	// An activation run again after its push finds the package active on
+	// the branch, and only records it.
+	if status != "active" {
+		if err := h.must(ctx, s, "speca", engine.ExecSpec{
+			Cmd: []string{"speca", pkg.SpecID, "--status", "active"}, Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
+		}); err != nil {
+			return err
+		}
+		if err := h.must(ctx, s, "commit", engine.ExecSpec{
+			Cmd: []string{"sh", "-c", `git add -A -- "$0" && git -c user.name="$1" -c user.email="$2" commit --quiet -m "$3"`,
+				pkg.SpecDir, committerName, committerEmail, "chore: activate package " + name},
+			Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
+		}); err != nil {
+			return err
+		}
 	}
 	code, out, err := h.runExec(ctx, s.container, engine.ExecSpec{
 		Cmd: []string{"sh", "-c", `git push --quiet origin "HEAD:refs/heads/$0" && git fetch --quiet origin "+refs/heads/$0:refs/remotes/origin/$0"`,

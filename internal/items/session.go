@@ -299,7 +299,10 @@ func (h *Handlers) checkout(ctx context.Context, s *session) error {
 		}
 	}
 	return h.must(ctx, s, "checkout", engine.ExecSpec{
-		Cmd: []string{"sh", "-c", `if git ls-remote --exit-code --heads origin "$0" >/dev/null; then
+		// What an earlier session left in the working copy is dropped
+		// first: af-spec refuses a working tree with changes.
+		Cmd: []string{"sh", "-c", `git reset --quiet --hard && git clean -fdq || exit
+if git ls-remote --exit-code --heads origin "$0" >/dev/null; then
   git fetch --quiet origin "+refs/heads/$0:refs/remotes/origin/$0" && git checkout --quiet -B "$0" "origin/$0"
 else
   rc=$?; [ "$rc" -eq 2 ] || exit "$rc"; git checkout --quiet -B "$0" && git push --quiet origin "$0"
@@ -530,6 +533,9 @@ func (h *Handlers) refuse(ctx context.Context, s *session, r *refusal) error {
 func (h *Handlers) fail(ctx context.Context, s *session, reason string) error {
 	h.closeSession(ctx, s, "failed", map[string]any{"reason": reason})
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if ok, err := live(ctx, tx, s.item.Number); err != nil || !ok {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET step_due = '', failed_step = ?, updated_at = ? WHERE number = ?`,
 			string(s.step), format(clock.From(ctx)()), s.item.Number); err != nil {
 			return err
@@ -544,6 +550,16 @@ func (h *Handlers) fail(ctx context.Context, s *session, reason string) error {
 		})
 		return err
 	})
+}
+
+// live reads in tx whether item n has not ended: an item abandoned while
+// its session ran gets nothing from that session's end.
+func live(ctx context.Context, tx *sql.Tx, n int64) (bool, error) {
+	var state string
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM outpost_items WHERE number = ?`, n).Scan(&state); err != nil {
+		return false, err
+	}
+	return !final(state), nil
 }
 
 // must runs an exec of the session and fails unless it exits 0.

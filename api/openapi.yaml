@@ -2781,7 +2781,8 @@ paths:
       description: |
         A member creates an item on a workspace that allows items and has
         a spec root, numbered across the install, owned by the caller, in
-        state new. The body is checked first (400 naming the field), then
+        state new. The body is checked first (400 naming the field: an
+        absent workspace answers "workspace is required"), then
         the workspace (404 "workspace not found"; 409 with its items_reason
         or "initialise spec first"); nothing is stored on a refusal. With
         plan true (the default) the item is planning at once and its

@@ -86,6 +86,7 @@ func wantSpec(t *testing.T, got specView, root bool, version string, supported b
 }
 
 func TestWorkspace_SpecProbe(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.registerFiles(t, "s", basePackage)
 	wantSpec(t, f.spec(t, "s"), true, "1.6.3", true, "")
@@ -168,6 +169,7 @@ func (f *fixture) execsHolding(s string) int {
 }
 
 func TestSession_RefusesSpec(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	f.speca.SetSpecaVersion("speca v2.0.1")

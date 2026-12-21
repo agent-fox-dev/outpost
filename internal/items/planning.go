@@ -379,6 +379,9 @@ func containsString(list []string, s string) bool {
 // makes its reviewer due.
 func (h *Handlers) recordPackage(ctx context.Context, n int64, pkg *Package) error {
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if ok, err := live(ctx, tx, n); err != nil || !ok {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET package = ?, failed_step = '', updated_at = ? WHERE number = ?`,
 			jsonColumn(pkg), format(clock.From(ctx)()), n); err != nil {
 			return err
@@ -535,6 +538,9 @@ func handlersOf(ctx context.Context) *Handlers {
 // first time a result lists them.
 func (h *Handlers) split(ctx context.Context, it Item, res afSpecResult) error {
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		if ok, err := live(ctx, tx, it.Number); err != nil || !ok {
+			return err
+		}
 		var done bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_items WHERE parent = ?)`, it.Number).Scan(&done); err != nil || done {
 			return err

@@ -130,16 +130,16 @@ func reviewerAfter(ctx context.Context, h *Handlers, s *session, text string) er
 // activated; anything else asks the owner the plan decision.
 func (h *Handlers) reviewed(ctx context.Context, s *session, v Verdict) error {
 	it := s.item
+	// The round is counted with its outcome: a review whose outcome
+	// could not be stored is run again as the same round.
 	round := it.ReviewRound + 1
-	if _, err := h.DB.SqlDB.ExecContext(ctx, `UPDATE outpost_items SET review_round = ?, failed_step = '' WHERE number = ?`,
-		round, it.Number); err != nil {
-		return err
-	}
-	s.item.ReviewRound = round
 	switch {
 	case v.Verdict == "object" && round < MaxReviewRounds:
 		findings := reviewFindings(round, v.Findings)
 		return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+			if err := setRound(ctx, tx, it.Number, round); err != nil {
+				return err
+			}
 			if err := setFindings(ctx, tx, it.Number, findings); err != nil {
 				return err
 			}
@@ -151,6 +151,9 @@ func (h *Handlers) reviewed(ctx context.Context, s *session, v Verdict) error {
 		})
 	case v.Verdict == "agree" && !it.PlanApproval:
 		return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+			if err := setRound(ctx, tx, it.Number, round); err != nil {
+				return err
+			}
 			if err := setDue(ctx, tx, it.Number, StepActivation); err != nil {
 				return err
 			}
@@ -158,6 +161,13 @@ func (h *Handlers) reviewed(ctx context.Context, s *session, v Verdict) error {
 		})
 	}
 	return h.askPlan(ctx, s, v, round)
+}
+
+// setRound records in tx that item n's review round round has its
+// outcome.
+func setRound(ctx context.Context, tx *sql.Tx, n int64, round int) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_items SET review_round = ?, failed_step = '' WHERE number = ?`, round, n)
+	return err
 }
 
 // reviewFindings are a review's findings as a findings file holds them:

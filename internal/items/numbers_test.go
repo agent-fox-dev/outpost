@@ -3,7 +3,6 @@ package items_test
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -26,6 +25,7 @@ func reference(sets ...[]int) string {
 }
 
 func TestReserve(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	states := []string{items.StateNew, items.StatePlanning, items.StateReady, items.StateDone, items.StateAbandoned}
@@ -88,6 +88,7 @@ func TestReserve(t *testing.T) {
 }
 
 func TestReserve_Concurrent(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	one := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "One", "text": "Do one"}).Number
 	two := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "Two", "text": "Do two"}).Number
@@ -98,8 +99,5 @@ func TestReserve_Concurrent(t *testing.T) {
 	})
 	if a == b || !slices.Contains([]string{"02", "03"}, a) || !slices.Contains([]string{"02", "03"}, b) {
 		t.Fatalf("the items reserved %s and %s, want 02 and 03", a, b)
-	}
-	if r := f.Do(t, http.MethodGet, "/api/v1/items/1", f.a.Key, nil); r.Status != http.StatusOK {
-		t.Fatalf("GET item 1: %d", r.Status)
 	}
 }

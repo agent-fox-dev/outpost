@@ -171,6 +171,7 @@ func (f *fixture) plan(t *testing.T, credential string, n int64) *servertest.Res
 }
 
 func TestPlan_Starts(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	f.exec(t, `UPDATE outpost_workspaces SET models = '{"planner":{"model":"claude-planner-1"}}' WHERE id = ?`, f.wID)
 	one := f.create(t, f.a.Key, map[string]any{"workspace": "w", "kind": "feature", "title": "Greet", "text": "Greet the reader", "plan": false})
@@ -255,6 +256,11 @@ func TestPlan_Starts(t *testing.T) {
 	f.script(t, slow.Number, agenttest.AfSpecFile, agenttest.AfSpec{Sleep: 30})
 	f.plan(t, f.a.Key, slow.Number)
 	eventually(t, 20*time.Second, "the slow planner ran", func() bool { return len(f.prompts(slow.Number)) > 0 })
+	// The branch is on the hub while the planner still works: Outpost
+	// pushed it before the agent ran.
+	if f.repoW.Head(items.Branch(slow.Number)) == "" {
+		t.Fatalf("%s is not on the hub while its planner runs", items.Branch(slow.Number))
+	}
 	if r := f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(slow.Number, 10)+"/abandon", f.a.Key, nil); r.Status != http.StatusOK {
 		t.Fatalf("abandon: %d %s", r.Status, r.Body)
 	}
@@ -266,6 +272,16 @@ func TestPlan_Starts(t *testing.T) {
 		}
 		return true
 	})
+	time.Sleep(200 * time.Millisecond)
+	if d := f.failedDecisions(t, slow.Number, f.a.ID); len(d) != 0 {
+		t.Fatalf("session_failed decisions %q after the abandon", d)
+	}
+	if f.sessions(t, slow.Number, items.StepReviewer) != 0 {
+		t.Fatal("a reviewer started after the abandon")
+	}
+	if s := f.item(t, slow.Number).State; s != items.StateAbandoned {
+		t.Fatalf("the slow item is %s, want abandoned", s)
+	}
 
 	// A planner model of another provider runs claude-code's default.
 	f.exec(t, `UPDATE outpost_workspaces SET models = '{"planner":{"model":"o3","provider":"openai"}}' WHERE id = ?`, f.wID)
@@ -294,6 +310,7 @@ func TestPlan_Starts(t *testing.T) {
 }
 
 func TestPlan_Parley(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	p := fakeparley.New(t)
 	repo := p.AddWorkspace(t, "web")
@@ -316,6 +333,7 @@ func TestPlan_Parley(t *testing.T) {
 }
 
 func TestPlan_Written(t *testing.T) {
+	t.Parallel()
 	// The hub takes pushes only with its credential, which the agent never
 	// holds.
 	f := newPlanFixture(t)
@@ -382,9 +400,14 @@ func TestPlan_Written(t *testing.T) {
 	if f.sessions(t, dirty, items.StepReviewer) != 0 {
 		t.Fatal("a reviewer started on a package left uncommitted")
 	}
+	// Its retry starts from a clean working copy, as af-spec requires.
+	f.script(t, dirty, agenttest.AfSpecFile, agenttest.AfSpec{})
+	f.answerFailed(t, dirty, "retry")
+	eventually(t, 20*time.Second, "the retried planner's package is recorded", func() bool { return f.item(t, dirty).Package != nil })
 }
 
 func TestPlan_NoPackage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		script   agenttest.AfSpec
@@ -436,6 +459,7 @@ func (f *fixture) answerFailed(t *testing.T, n int64, option string) {
 }
 
 func TestSessionFailed_Answers(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	ctx := context.Background()
 

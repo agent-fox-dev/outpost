@@ -80,6 +80,11 @@ func plan(text string) string {
 	if outcome == "" {
 		outcome = "written"
 	}
+	if status, err := exec.Command("git", "status", "--porcelain").Output(); err == nil && len(status) > 0 &&
+		!strings.HasPrefix(outcome, "refused_") {
+		// af-spec refuses a working tree with changes.
+		outcome, script.Reason = "refused_dirty", "the working tree has uncommitted changes"
+	}
 	name := number + "_" + agenttest.PackageName
 	res := map[string]any{"skill": "af-spec", "mode": "unattended", "outcome": outcome}
 	if script.Reason != "" {

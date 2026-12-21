@@ -67,6 +67,7 @@ func created(t *testing.T, r *servertest.Response) items.View {
 }
 
 func TestItems_FromIssue(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	p := f.parleyWorkspace(t)
 	p.AddIssue("web", fakeparley.Issue{Number: 7, Title: "Fix y", Body: "y breaks"})
@@ -109,6 +110,7 @@ var draftPackage = map[string]string{
 }
 
 func TestItems_FromPackage(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.repoW.Commit(t, "main", draftPackage, "add a draft")
 	post := func(body map[string]any) *servertest.Response {
@@ -169,6 +171,7 @@ func (f *fixture) seedTask(t *testing.T, n int64, workspaceID, owner string, arc
 }
 
 func TestItems_Promote(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	cID, cKey := f.MakeMember(t, "c")
 	f.seedTask(t, 1, f.wID, f.a.ID, false, "add x", "echo: add x")
@@ -198,6 +201,7 @@ func TestItems_Promote(t *testing.T) {
 }
 
 func TestItems_Split(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t)
 	n := f.create(t, f.a.Key, map[string]any{"workspace": "v", "kind": "defect", "title": "Big", "text": "do A, B and C", "plan": false}).Number
 	f.script(t, n, agenttest.AfSpecFile, agenttest.AfSpec{RemainingScopes: []agenttest.Scope{

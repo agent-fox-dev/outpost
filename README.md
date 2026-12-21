@@ -711,7 +711,8 @@ every item session checks `speca --version` again and records what it
 found.
 
 - **Create.** `POST /api/v1/items` with `{workspace, kind}` (`kind`
-  `feature`, `defect` or `change`) and exactly one source: `title` and
+  `feature`, `defect` or `change`; an absent `workspace` answers 400
+  `workspace is required`) and exactly one source: `title` and
   `text` (1 to 200 and 1 to 100000 characters); `issue`, the number of an
   issue of the workspace's hub, whose title and body become the item's (404
   `issue <n> not found`, 409 `no issues on this hub` on plain Git); or
@@ -762,8 +763,11 @@ found.
   configuration and no session token. The planner runs `/af-spec <the
   item's text> --unattended --number <NN> --no-activate --result <file>`
   (with `--defect` for a defect, then the item's pending notes) on the
-  branch `item-<n>`, which it pushes; a package it leaves uncommitted, or
-  no result, fails the session. A scope the planner leaves for later
+  branch `item-<n>`; Outpost pushes the branch after the agent ends, in an
+  exec of its own with the hub's credential, which the agent never gets. A
+  package the planner leaves uncommitted, or no result, fails the session.
+  Each session starts from the branch's pushed head, with what an earlier
+  session left uncommitted dropped. A scope the planner leaves for later
   becomes a new item of its own, and the notice `split into items <n>,
   ...` is added.
 - **Review.** A reviewer session then reads the package and answers a
@@ -781,7 +785,9 @@ found.
   item.
 - **Activation** runs `speca <NN> --status active` on the branch, commits
   `chore: activate package <NN_name>` as Outpost and pushes it, and the
-  item is `ready` with its package `active` at that head.
+  item is `ready` with its package `active` at that head. It runs no
+  agent and needs no account; run again on a branch whose package is
+  already active, it only records it.
 
 ## Requests, decisions and notifications
 
