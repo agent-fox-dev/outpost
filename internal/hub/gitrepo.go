@@ -225,3 +225,6 @@ func (g *git) MarkReady(context.Context, Change) error { return nil }
 
 // ReportCheck records nothing: Git has no checks.
 func (g *git) ReportCheck(context.Context, Check) error { return nil }
+
+// Revert answers ErrRevertHere: Outpost makes the revert commit itself.
+func (g *git) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }

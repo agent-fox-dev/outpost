@@ -456,3 +456,6 @@ func (g *gitHub) ReportCheck(ctx context.Context, c Check) error {
 	}, nil, nil)
 	return err
 }
+
+// Revert answers ErrRevertHere: Outpost makes the revert commit itself.
+func (g *gitHub) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }

@@ -160,6 +160,31 @@ func (r *Repo) Merge(from *Repo, branch, sha, message string) (string, error) {
 	return commit, nil
 }
 
+// Revert commits on top of base's head a commit that undoes the merge
+// commit merge against its first parent, as git revert -m 1 does, under
+// branch, created or moved, and returns it.
+func (r *Repo) Revert(branch, base, merge, message string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	head := r.head("refs/heads/" + base)
+	if head == "" {
+		return "", fmt.Errorf("no branch %s", base)
+	}
+	tree, err := run(r.Dir, "", "merge-tree", "--write-tree", "--no-messages", "--merge-base="+merge, head, merge+"^1")
+	if err != nil {
+		return "", fmt.Errorf("reverting %s on %s: %w", merge, base, ErrConflict)
+	}
+	tree, _, _ = strings.Cut(tree, "\n")
+	commit, err := run(r.Dir, "", "commit-tree", tree, "-p", head, "-m", message)
+	if err != nil {
+		return "", err
+	}
+	if _, err := run(r.Dir, "", "update-ref", "refs/heads/"+branch, commit); err != nil {
+		return "", err
+	}
+	return commit, nil
+}
+
 // Branches returns the names of the repository's branches, sorted.
 func (r *Repo) Branches() []string {
 	out, err := run(r.Dir, "", "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/")

@@ -107,8 +107,9 @@ type Handlers struct {
 	// probeFailed are the items whose dependency probe failed, with the
 	// head it read and when.
 	probeFailed map[int64]probeFailure
-	// landing are the workspaces whose landing pass runs.
-	landing map[string]bool
+	// landing are the workspaces whose landing pass runs, with what
+	// cancels it.
+	landing map[string]context.CancelFunc
 	closed  bool
 	wg      sync.WaitGroup
 	wake    chan struct{}
@@ -188,8 +189,8 @@ func (h *Handlers) Wake() {
 	}
 }
 
-// Stop stops the loop and the sessions running, and waits for them until
-// ctx ends.
+// Stop stops the loop, the sessions running and the landing passes, and
+// waits for them until ctx ends.
 func (h *Handlers) Stop(ctx context.Context) error {
 	h.mu.Lock()
 	h.closed = true
@@ -199,6 +200,9 @@ func (h *Handlers) Stop(ctx context.Context) error {
 	}
 	for _, r := range h.sessions {
 		r.cancel()
+	}
+	for _, cancel := range h.landing {
+		cancel()
 	}
 	h.mu.Unlock()
 	done := make(chan struct{})

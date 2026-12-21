@@ -273,6 +273,8 @@ func TestLand_FastForwardedTip(t *testing.T) {
 	if w := f.workspaceRow(t, f.pID); w.HealthySHA != t2 {
 		t.Fatalf("the healthy head is %s, want t2 %s", w.HealthySHA, t2)
 	}
+	// The next attempt is a tick after the first one's record.
+	eventually(t, 30*time.Second, "the first attempt is recorded", func() bool { return len(f.lands(t, first)) == 1 })
 	f.clock.Advance(time.Second)
 	eventually(t, 30*time.Second, "the first item lands", func() bool { return f.item(t, first).State != items.StateLanding })
 	if got := landRequests(f.p); !slices.Equal(got, []int{2, 2}) {

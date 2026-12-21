@@ -1177,3 +1177,37 @@ func TestHub_Land(t *testing.T) {
 		t.Fatalf("a merged pull request: %v, want ErrConflict (405)", err)
 	}
 }
+
+func TestHub_Revert(t *testing.T) {
+	t.Parallel()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	head := repo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	p.AddChange("web", fakeparley.Change{Number: 5, State: "open", SourceWorkspace: "web", SourceBranch: "item-1", Version: 1, HeadSHA: head})
+	ph := parleyHub(t, p, "web")
+	if _, err := ph.Revert(ctx(), 5); err == nil {
+		t.Fatal("parley Revert of a change that has not landed: no error")
+	}
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ph.Revert(ctx(), 5)
+	if err != nil || c.Number != 6 || c.HubVersion != 1 || c.SHA != repo.Head("revert-5") {
+		t.Fatalf("parley Revert(5) = %+v, %v; want change 6 at version 1, its head %s", c, err, repo.Head("revert-5"))
+	}
+	reqs := p.RequestsTo(fakeparley.RouteRevert)
+	if last := reqs[len(reqs)-1]; !strings.HasSuffix(last.Path, "/workspaces/web/changes/5/revert") {
+		t.Fatalf("revert request %s", last.Path)
+	}
+
+	g := fakegithub.New(t)
+	g.AddRepo(t, "acme/web")
+	if _, err := githubHub(t, g, "acme/web").Revert(ctx(), 3); !errors.Is(err, hub.ErrRevertHere) {
+		t.Fatalf("github Revert: %v, want ErrRevertHere", err)
+	}
+	r := gitrepo.New(t)
+	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", r)
+	if _, err := open(t, hub.Spec{Kind: hub.KindGit, Repo: srv.RepoURL()}).Revert(ctx(), 0); !errors.Is(err, hub.ErrRevertHere) {
+		t.Fatalf("git Revert: %v, want ErrRevertHere", err)
+	}
+}

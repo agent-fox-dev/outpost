@@ -146,11 +146,13 @@ type DraftChange struct {
 }
 
 // Change is a change the hub opened: its number, its URL and, on GitHub,
-// its node id.
+// its node id; a revert change on Parley also gives its version and head.
 type Change struct {
-	Number int
-	URL    string
-	NodeID string
+	Number     int
+	URL        string
+	NodeID     string
+	HubVersion int
+	SHA        string
 }
 
 // CapChanges is the capability of draft changes.
@@ -360,7 +362,16 @@ type Hub interface {
 	// under LandTimeout, on GitHub the pull request's merge of exactly
 	// l.SHA. Git has no hub to land through and answers ErrLandHere.
 	Land(ctx context.Context, l Land) (Landed, error)
+	// Revert opens the change that reverts the landing of the landed
+	// change: on Parley the hub's revert, answering the revert change
+	// with its version and head. GitHub and Git have none and answer
+	// ErrRevertHere.
+	Revert(ctx context.Context, change int) (Change, error)
 }
+
+// ErrRevertHere is Revert's error on a hub that reverts nothing: Outpost
+// makes the revert commit itself.
+var ErrRevertHere = errors.New("the hub does not revert; revert here")
 
 // The results of a sync of a branch.
 const (

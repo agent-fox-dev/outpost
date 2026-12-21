@@ -246,6 +246,10 @@ func onPlanAnswer(ctx context.Context, d decisions.Decision, a decisions.Answer)
 	by := usernameOf(ctx, h.DB.SqlDB, a.By)
 	switch a.Option {
 	case "approve":
+		// A reverted item's plan is approved by re-applying its change.
+		if it, err := Load(ctx, h.DB.SqlDB, n); err == nil && it.State == StatePlanning && it.RevertedAt != "" {
+			return h.reapply(ctx, it, by)
+		}
 		err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 			if it, err := Load(ctx, tx, n); err != nil || it.State != StatePlanning {
 				return err

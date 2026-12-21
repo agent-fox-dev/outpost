@@ -221,11 +221,12 @@ func before(ctx context.Context, q Querier, m int64, it Item) bool {
 }
 
 // landPass verifies the landed items of each workspace that has some,
-// then attempts the landing of its first waiting item, in a goroutine of
+// reverts the landings due to be, then attempts the landing of its first
+// waiting item, in a goroutine of
 // the workspace's own unless one runs; with wait it waits for them.
 func (h *Handlers) landPass(ctx context.Context, wait bool) {
 	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT DISTINCT workspace_id FROM outpost_items WHERE (`+waitsClause+`)
-		OR `+verifying+` ORDER BY workspace_id`)
+		OR `+verifying+` OR revert_due = 1 ORDER BY workspace_id`)
 	if err != nil {
 		h.log().Warn("items: reading the landings", "error", err)
 		return
@@ -242,14 +243,16 @@ func (h *Handlers) landPass(ctx context.Context, wait bool) {
 	started := 0
 	for _, id := range ids {
 		h.mu.Lock()
-		if h.closed || h.landing[id] {
+		if _, running := h.landing[id]; h.closed || running {
 			h.mu.Unlock()
 			continue
 		}
 		if h.landing == nil {
-			h.landing = map[string]bool{}
+			h.landing = map[string]context.CancelFunc{}
 		}
-		h.landing[id] = true
+		// The pass outlives the tick that started it; Stop cancels it.
+		wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		h.landing[id] = cancel
 		h.wg.Add(1)
 		h.mu.Unlock()
 		started++
@@ -259,11 +262,14 @@ func (h *Handlers) landPass(ctx context.Context, wait bool) {
 				h.mu.Lock()
 				delete(h.landing, id)
 				h.mu.Unlock()
+				cancel()
 				done <- struct{}{}
 			}()
-			wctx := context.WithoutCancel(ctx)
 			if err := h.verifyWorkspace(wctx, id); err != nil {
 				h.log().Warn("items: verifying a landing", "workspace", id, "error", err)
+			}
+			if err := h.revertWorkspace(wctx, id); err != nil {
+				h.log().Warn("items: reverting a landing", "workspace", id, "error", err)
 			}
 			if err := h.landWorkspace(wctx, id); err != nil {
 				h.log().Warn("items: a landing", "workspace", id, "error", err)

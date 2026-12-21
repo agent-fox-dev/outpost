@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-12-21T22:32:46Z",
+  "updated_at": "2026-12-21T22:52:57Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -428,7 +428,163 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "planDecision queries the plan decisions itself: openDecisions asserts session_failed's options",
+          "tests": [
+            {
+              "test": "./internal/items:TestRepair_Heals",
+              "failed": {
+                "at": "2026-12-21T22:38:02Z",
+                "tree": "9ebdcb913b1c39e13dbc42ac045379037d6a9840",
+                "commit": "246ba486b369508b3d903845ff0ca69f6dfacf13",
+                "patch": "09523ae70feac53dc318313508e08f34596bfba8f4ea9ec746e556d89f649a5c"
+              },
+              "passed": {
+                "at": "2026-12-21T22:52:52Z",
+                "tree": "e6729c2b3f1e7bd01f1dd5e7dbc60aed7191f581"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/repair_test.go",
+              "red": "64b0b115c5e324b00bbdb2b876e4e55646e9c79f27c60661416512d4fa72e9b8",
+              "green": "5dbe14e146161f0df2bbe59ba41d392d17d4687826bda3400b5b7ea1a25d071a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "planDecision queries the plan decisions itself: openDecisions asserts session_failed's options",
+          "tests": [
+            {
+              "test": "./internal/items:TestRepair_Fails",
+              "failed": {
+                "at": "2026-12-21T22:38:02Z",
+                "tree": "9ebdcb913b1c39e13dbc42ac045379037d6a9840",
+                "commit": "246ba486b369508b3d903845ff0ca69f6dfacf13",
+                "patch": "09523ae70feac53dc318313508e08f34596bfba8f4ea9ec746e556d89f649a5c"
+              },
+              "passed": {
+                "at": "2026-12-21T22:52:52Z",
+                "tree": "e6729c2b3f1e7bd01f1dd5e7dbc60aed7191f581"
+              }
+            },
+            {
+              "test": "./internal/items:TestRepair_FailsOnGitHubAndGit",
+              "failed": {
+                "at": "2026-12-21T22:38:02Z",
+                "tree": "9ebdcb913b1c39e13dbc42ac045379037d6a9840",
+                "commit": "246ba486b369508b3d903845ff0ca69f6dfacf13",
+                "patch": "09523ae70feac53dc318313508e08f34596bfba8f4ea9ec746e556d89f649a5c"
+              },
+              "passed": {
+                "at": "2026-12-21T22:52:52Z",
+                "tree": "e6729c2b3f1e7bd01f1dd5e7dbc60aed7191f581"
+              }
+            },
+            {
+              "test": "./internal/hub:TestHub_Revert",
+              "failed": {
+                "at": "2026-12-21T22:38:02Z",
+                "tree": "9ebdcb913b1c39e13dbc42ac045379037d6a9840",
+                "commit": "246ba486b369508b3d903845ff0ca69f6dfacf13",
+                "patch": "09523ae70feac53dc318313508e08f34596bfba8f4ea9ec746e556d89f649a5c"
+              },
+              "passed": {
+                "at": "2026-12-21T22:52:52Z",
+                "tree": "e6729c2b3f1e7bd01f1dd5e7dbc60aed7191f581"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/repair_test.go",
+              "red": "64b0b115c5e324b00bbdb2b876e4e55646e9c79f27c60661416512d4fa72e9b8",
+              "green": "5dbe14e146161f0df2bbe59ba41d392d17d4687826bda3400b5b7ea1a25d071a"
+            },
+            {
+              "path": "internal/hub/hub_test.go",
+              "red": "3658efb6de7379b1f6a4241e719a0c4fefebdf819c5393745d20a19183e5e0b0"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "planDecision queries the plan decisions itself: openDecisions asserts session_failed's options",
+          "tests": [
+            {
+              "test": "./internal/items:TestRepair_RevertDoesNotHeal",
+              "failed": {
+                "at": "2026-12-21T22:38:02Z",
+                "tree": "9ebdcb913b1c39e13dbc42ac045379037d6a9840",
+                "commit": "246ba486b369508b3d903845ff0ca69f6dfacf13",
+                "patch": "09523ae70feac53dc318313508e08f34596bfba8f4ea9ec746e556d89f649a5c"
+              },
+              "passed": {
+                "at": "2026-12-21T22:52:52Z",
+                "tree": "e6729c2b3f1e7bd01f1dd5e7dbc60aed7191f581"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/repair_test.go",
+              "red": "64b0b115c5e324b00bbdb2b876e4e55646e9c79f27c60661416512d4fa72e9b8",
+              "green": "5dbe14e146161f0df2bbe59ba41d392d17d4687826bda3400b5b7ea1a25d071a"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "58f65aa9873da7806ab560b4b441b3fb62478641601a4c8aeed9ef3cef85cfe9"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "726144e77f568f52bccaaa92b0f21967ffafb864537b6d30e05a11d2b586a372"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "9645204b5e72091f307f2501cd92ee8805c3f91838bce6258554351b0a7cd3ec"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "9f8b113dc0aeeb6d5fc6afebe0e90b5a9d5b0b67134638fc69b60948f61acb7f"
+        },
+        {
+          "path": "internal/items/decide.go",
+          "sha256": "8a3516c77caea7cbdbbd63952d74afeb132893faee60277d64c659866068a191"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "b3452fc7bc8116006534fb03637741fd4deaa48d2f8db6b91f99c5716a55c5fd"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "sha256": "f5ed78250b220ce2a33393a8fb1c85a63af474680c445dc2e5ce8db26b4bffc8"
+        },
+        {
+          "path": "internal/items/repair.go",
+          "absent": true
+        },
+        {
+          "path": "internal/items/repair_test.go",
+          "sha256": "64b0b115c5e324b00bbdb2b876e4e55646e9c79f27c60661416512d4fa72e9b8"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "fd23cb6a8fcc6bd6c7356742ebaa242d63d40f399dc67f4e7b251cd53dc96d38"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "3af9bad88d307fef70b773be19f599d45ffad7d8507bf90b9ebd489af61dd4ff"
+        }
+      ]
     },
     {
       "id": 5,

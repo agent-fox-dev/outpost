@@ -11,8 +11,10 @@ import (
 )
 
 // verifying selects the verifying items the landing pass checks: those
-// no repair item was made for, whose repair decides them.
-const verifying = `state = 'verifying' AND NOT EXISTS (SELECT 1 FROM outpost_items r WHERE r.repair_of = outpost_items.number)`
+// with no repair item under way, whose repair decides them, and no revert
+// due.
+const verifying = `state = 'verifying' AND revert_due = 0 AND NOT EXISTS (SELECT 1 FROM outpost_items r
+	WHERE r.repair_of = outpost_items.number AND r.state NOT IN ('done', 'abandoned'))`
 
 // verifyWorkspace runs the health command on the landed commit of each
 // verifying item of the workspace, in landing order.
@@ -53,7 +55,8 @@ func (h *Handlers) verifyWorkspace(ctx context.Context, wsID string) error {
 // verify runs the health command on item n's landed commit: when it
 // passes the item moves on to publishing and the commit is the
 // workspace's healthy head; when it fails the workspace turns red with
-// the reason and a repair item is made, planned ahead of every other.
+// the reason and a repair item is made, planned ahead of every other. A
+// repair item's verification settles the repair (repaired).
 // An engine or hub that does not answer records nothing: the next tick
 // tries again.
 func (h *Handlers) verify(ctx context.Context, ws workspaces.Session, hb hub.Hub, n int64) error {
@@ -72,7 +75,10 @@ func (h *Handlers) verify(ctx context.Context, ws workspaces.Session, hb hub.Hub
 		if now, err := Load(ctx, tx, n); err != nil || now.State != StateVerifying {
 			return err
 		}
-		if ok {
+		switch {
+		case it.RepairOf != 0:
+			return h.repaired(ctx, tx, ws, it, ok, reason)
+		case ok:
 			return healthy(ctx, tx, ws.ID, it)
 		}
 		return h.broken(ctx, tx, ws, it, reason)
@@ -105,6 +111,9 @@ func healthFailed(sha, reason string) string {
 // text is the output and the landed change.
 func (h *Handlers) broken(ctx context.Context, tx *sql.Tx, ws workspaces.Session, it Item, reason string) error {
 	if err := workspaces.SetState(ctx, tx, ws.ID, workspaces.StateRed, healthFailed(it.LandedSHA, reason)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET health_output = ? WHERE number = ?`, reason, it.Number); err != nil {
 		return err
 	}
 	change := ""

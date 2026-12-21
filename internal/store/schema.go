@@ -733,6 +733,13 @@ var columns = []struct{ table, column, decl string }{
 	{"outpost_items", "reverted_at", `TEXT`},
 	{"outpost_items", "land_failures", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_items", "conflicts", `INTEGER NOT NULL DEFAULT 0`},
+	// health_output is the health command's failure that the item's
+	// landing caused ('' for none), revert_due 1 while its landing waits
+	// to be reverted, and revert_sha the commit that reverted it ('' for
+	// none), which a re-applied plan reverts in turn.
+	{"outpost_items", "health_output", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "revert_due", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "revert_sha", `TEXT NOT NULL DEFAULT ''`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

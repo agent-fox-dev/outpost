@@ -779,3 +779,21 @@ func (p *parley) ReportCheck(ctx context.Context, c Check) error {
 		map[string]any{"status": c.Status, "version": c.HubVersion, "summary": c.Summary}, nil)
 	return err
 }
+
+// Revert opens the change reverting the landed change's landing through
+// POST /changes/{n}/revert and answers it with its version and head.
+func (p *parley) Revert(ctx context.Context, change int) (Change, error) {
+	var c struct {
+		Number  int    `json:"number"`
+		URL     string `json:"url"`
+		Version int    `json:"version"`
+		HeadSHA string `json:"head_sha"`
+	}
+	if _, err := p.call.json(ctx, http.MethodPost, p.url(fmt.Sprintf("/changes/%d/revert", change)), map[string]any{}, nil, &c); err != nil {
+		return Change{}, err
+	}
+	if c.URL == "" {
+		c.URL = p.url("/changes/" + strconv.Itoa(c.Number))
+	}
+	return Change{Number: c.Number, URL: c.URL, HubVersion: c.Version, SHA: c.HeadSHA}, nil
+}

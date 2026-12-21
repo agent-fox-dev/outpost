@@ -55,6 +55,8 @@ const (
 	// RouteLand lands a change's version; RouteLandStatus reads a landing.
 	RouteLand       = "POST /api/v1/workspaces/{slug}/changes/{number}/land"
 	RouteLandStatus = "GET /api/v1/workspaces/{slug}/lands/{id}"
+	// RouteRevert opens a change that reverts a landed change's landing.
+	RouteRevert = "POST /api/v1/workspaces/{slug}/changes/{number}/revert"
 )
 
 // The answers QueueLand scripts for a land request.
@@ -189,6 +191,8 @@ type Change struct {
 	// shas are the heads of the change's versions, the first version's
 	// first.
 	shas []string
+	// landed is the merge commit of the change's landing.
+	landed string
 }
 
 // CheckResult is a check's result on a version of a change.
@@ -478,6 +482,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RoutePutCheck, h.route(RoutePutCheck, h.putCheck))
 	mux.HandleFunc(RouteLand, h.route(RouteLand, h.land))
 	mux.HandleFunc(RouteLandStatus, h.route(RouteLandStatus, h.landStatus))
+	mux.HandleFunc(RouteRevert, h.route(RouteRevert, h.revert))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -1445,10 +1450,61 @@ func (h *Hub) merge(w http.ResponseWriter, ws *workspace, number int, id string)
 	}
 	h.mu.Lock()
 	if c := ws.change(number); c != nil {
-		c.State = "landed"
+		c.State, c.landed = "landed", landed
 	}
 	h.mu.Unlock()
 	answer(w, http.StatusOK, map[string]any{"id": id, "state": "landed", "landed_sha": landed})
+}
+
+// revert opens the change that reverts a landed change: the branch
+// revert-<n> of the workspace, one commit on main undoing the landing's
+// merge, as an open change at version 1; a change that has not landed
+// answers 409 not_landed.
+func (h *Hub) revert(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	c := ws.change(number)
+	var landed string
+	if c != nil {
+		landed = c.landed
+	}
+	h.mu.Unlock()
+	switch {
+	case c == nil:
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	case landed == "":
+		fail(w, http.StatusConflict, "not_landed", "the change has not landed")
+		return
+	}
+	branch := fmt.Sprintf("revert-%d", number)
+	head, err := ws.repo.Revert(branch, gitrepo.DefaultBranch, landed, fmt.Sprintf("Revert change %d", number))
+	if errors.Is(err, gitrepo.ErrConflict) {
+		fail(w, http.StatusConflict, "revert_conflict", "the revert conflicts with main")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h.mu.Lock()
+	rc := Change{Number: 1, State: "open", SourceWorkspace: ws.slug, SourceBranch: branch, Version: 1, HeadSHA: head,
+		Title: fmt.Sprintf("Revert change %d", number), shas: []string{head}}
+	for _, old := range ws.changes {
+		rc.Number = max(rc.Number, old.Number+1)
+	}
+	ws.changes = append(ws.changes, rc)
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, map[string]any{
+		"workspace_slug": ws.slug, "number": rc.Number, "ref": fmt.Sprintf("%s#%d", ws.slug, rc.Number),
+		"state": rc.State, "target_branch": gitrepo.DefaultBranch, "title": rc.Title, "intent": "",
+		"source":  map[string]any{"workspace_slug": rc.SourceWorkspace, "branch": rc.SourceBranch},
+		"version": rc.Version, "head_sha": rc.HeadSHA,
+	})
 }
 
 // change is the workspace's change of the number, nil for none. The

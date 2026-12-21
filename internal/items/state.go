@@ -269,11 +269,19 @@ func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
 
 // landingMoved keeps the landing's columns in step with a move of item n
 // from one state to another: a move into landing stamps landing_at, which
-// orders the landings, and a move to done, implementing, planning or
-// abandoned releases the workspace's landing the item held.
+// orders the landings; a move to done, implementing, planning or
+// abandoned releases the workspace's landing the item held; and a repair
+// item abandoned, by whatever path, makes the landing of the verifying
+// item it repairs due to be reverted.
 func landingMoved(ctx context.Context, tx *sql.Tx, n int64, from, to, now string) error {
 	if to == StateLanding && from != StateLanding {
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET landing_at = ? WHERE number = ?`, now, n); err != nil {
+			return err
+		}
+	}
+	if to == StateAbandoned {
+		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET revert_due = 1 WHERE state = ? AND reverted_at IS NULL
+			AND number = (SELECT repair_of FROM outpost_items WHERE number = ?)`, StateVerifying, n); err != nil {
 			return err
 		}
 	}
