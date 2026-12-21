@@ -3150,6 +3150,39 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /items/{n}/lands:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    get:
+      operationId: listItemLands
+      summary: List the item's land attempts
+      description: >
+        Every attempt to land a version of the item, the first first:
+        `attempt` counts the item's attempts, `result` is landed,
+        conflict, failed or policy_blocked, and `reason` is the hub's or
+        the merge's message ('' for a landing). An item is attempted at
+        most once a tick; three failures in a row ask every Admin about
+        origin, and a second conflict in a row asks the owner.
+      responses:
+        "200":
+          description: The land attempts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [item_number, version, attempt, result, reason, created_at]
+                  properties:
+                    item_number: { type: integer, minimum: 1 }
+                    version: { type: integer, minimum: 1 }
+                    attempt: { type: integer, minimum: 1 }
+                    result: { type: string, enum: [landed, conflict, failed, policy_blocked] }
+                    reason: { type: string }
+                    created_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:

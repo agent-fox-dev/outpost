@@ -1134,3 +1134,46 @@ func TestHub_Sync(t *testing.T) {
 		t.Fatalf("git Land: %v, want ErrLandHere", err)
 	}
 }
+
+func TestHub_Land(t *testing.T) {
+	defer hub.SetLandTimeouts(5*time.Second, 10*time.Millisecond)()
+	p := fakeparley.New(t)
+	repo := p.AddWorkspace(t, "web")
+	head := repo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	p.AddChange("web", fakeparley.Change{Number: 5, State: "open", SourceWorkspace: "web", SourceBranch: "item-1", Version: 1, HeadSHA: head})
+	ph := parleyHub(t, p, "web")
+	p.QueueLand("web", fakeparley.LandAnswer{Kind: fakeparley.LandConflict, Message: "main moved"},
+		fakeparley.LandAnswer{Kind: fakeparley.LandBlocked, Message: "a rule blocks it"},
+		fakeparley.LandAnswer{Kind: fakeparley.LandFailed}, fakeparley.LandAnswer{Kind: fakeparley.LandRunning})
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.Is(err, hub.ErrConflict) || !strings.Contains(err.Error(), "main moved") {
+		t.Fatalf("land_conflict: %v, want ErrConflict with the hub's message", err)
+	}
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.Is(err, hub.ErrPolicyBlocked) || !strings.Contains(err.Error(), "a rule blocks it") {
+		t.Fatalf("policy_blocked: %v, want ErrPolicyBlocked with the hub's message", err)
+	}
+	var se *hub.StatusError
+	if _, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1}); !errors.As(err, &se) || se.Status != 503 || se.Type != "land_failed" ||
+		errors.Is(err, hub.ErrConflict) {
+		t.Fatalf("land_failed: %v, want a 503 StatusError of type land_failed", err)
+	}
+	landed, err := ph.Land(ctx(), hub.Land{Change: 5, HubVersion: 1})
+	if err != nil || landed.SHA != repo.Head("main") {
+		t.Fatalf("a running landing: %+v, %v; want main's head %s", landed, err, repo.Head("main"))
+	}
+
+	g := fakegithub.New(t)
+	grepo := g.AddRepo(t, "acme/web")
+	sha := grepo.Commit(t, "item-1", map[string]string{"a.txt": "a\n"}, "a")
+	g.AddPull("acme/web", fakegithub.Pull{Number: 3, Head: "item-1", Base: "main"})
+	gh := githubHub(t, g, "acme/web")
+	if _, err := gh.Land(ctx(), hub.Land{Change: 3, SHA: "0000000"}); !errors.Is(err, hub.ErrConflict) {
+		t.Fatalf("a head that moved: %v, want ErrConflict", err)
+	}
+	landed, err = gh.Land(ctx(), hub.Land{Change: 3, SHA: sha})
+	if err != nil || landed.SHA != grepo.Head("main") {
+		t.Fatalf("github land: %+v, %v; want main's head", landed, err)
+	}
+	if _, err := gh.Land(ctx(), hub.Land{Change: 3, SHA: sha}); !errors.Is(err, hub.ErrConflict) {
+		t.Fatalf("a merged pull request: %v, want ErrConflict (405)", err)
+	}
+}

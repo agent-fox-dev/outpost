@@ -1,0 +1,496 @@
+diff --git a/internal/items/land_test.go b/internal/items/land_test.go
+index 1bed7fa..ba9fb1c 100644
+--- a/internal/items/land_test.go
++++ b/internal/items/land_test.go
+@@ -6,6 +6,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"net/http"
++	"os/exec"
+ 	"slices"
+ 	"strings"
+ 	"testing"
+@@ -22,6 +23,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+ )
+ 
+ // noTick runs no loop: the test runs the landing pass itself.
+@@ -415,3 +417,475 @@ func testPolicyChangedOnGitHub(t *testing.T) {
+ 		t.Fatalf("the workspace is %s after a recheck of the protection lacking a check, want held", w.State)
+ 	}
+ }
++
++// finish ends the landed item n, as its publishing would, releasing the
++// workspace's landing.
++func (f *fixture) finish(t *testing.T, n int64) {
++	t.Helper()
++	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, n)
++	f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE landing_item = ?`, n)
++}
++
++// storedFindings are item n's findings the next rework is given.
++func (f *fixture) storedFindings(t *testing.T, n int64) []items.Finding {
++	t.Helper()
++	var raw sql.NullString
++	if err := f.DB().SqlDB.QueryRow(`SELECT findings FROM outpost_items WHERE number = ?`, n).Scan(&raw); err != nil {
++		t.Fatal(err)
++	}
++	var out []items.Finding
++	if raw.Valid {
++		_ = json.Unmarshal([]byte(raw.String), &out)
++	}
++	return out
++}
++
++// landAttempt is a row of GET /items/:n/lands.
++type landAttempt struct {
++	ItemNumber int64  `json:"item_number"`
++	Version    int    `json:"version"`
++	Attempt    int    `json:"attempt"`
++	Result     string `json:"result"`
++	Reason     string `json:"reason"`
++	CreatedAt  string `json:"created_at"`
++}
++
++// lands reads item n's land attempts as A.
++func (f *fixture) lands(t *testing.T, n int64) []landAttempt {
++	t.Helper()
++	r := f.Do(t, http.MethodGet, fmt.Sprintf("/api/v1/items/%d/lands", n), f.a.Key, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("GET lands of item %d: %d %s", n, r.Status, r.Body)
++	}
++	var out []landAttempt
++	r.JSON(t, &out)
++	return out
++}
++
++// nextVersion commits on item n's branch and stores the version after
++// its last at that head, the gate and the review passed (the change's
++// next version on Parley), the item back at landing.
++func (f *fixture) nextVersion(t *testing.T, n int64, repo interface {
++	Commit(testing.TB, string, map[string]string, string) string
++}, parley bool, files map[string]string) string {
++	t.Helper()
++	head := repo.Commit(t, items.Branch(n), files, "rework")
++	var v int
++	if err := f.DB().SqlDB.QueryRow(`SELECT MAX(version) + 1 FROM outpost_item_versions WHERE item_number = ?`, n).Scan(&v); err != nil {
++		t.Fatal(err)
++	}
++	var hubVersion any
++	if parley {
++		hubVersion = v
++	}
++	f.exec(t, `INSERT INTO outpost_item_versions (item_number, version, sha, hub_version, gate, review, created_at)
++		VALUES (?, ?, ?, ?, 'passed', 'passed', '2026-12-01T00:00:00.000Z')`, n, v, head, hubVersion)
++	f.exec(t, `UPDATE outpost_items SET state = 'landing', step_due = '' WHERE number = ?`, n)
++	return head
++}
++
++// parents are the parents of the commit in the bare repository.
++func parents(t *testing.T, dir, commit string) []string {
++	t.Helper()
++	cmd := exec.Command("git", "rev-list", "--parents", "-n", "1", commit)
++	cmd.Dir, cmd.Env = dir, gitrepo.Env()
++	out, err := cmd.Output()
++	if err != nil {
++		t.Fatalf("git rev-list %s: %v", commit, err)
++	}
++	return strings.Fields(string(out))[1:]
++}
++
++func TestLand_PerHub(t *testing.T) {
++	t.Parallel()
++	f := newLandFixture(t, noTick)
++
++	// Parley: outpost-release passed on the version, then the land of
++	// exactly that version, polled while it runs.
++	n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 5, p: f.p})
++	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandRunning})
++	f.landOnce()
++	var seen []string
++	for _, r := range f.p.Requests() {
++		switch r.Route {
++		case fakeparley.RoutePutCheck, fakeparley.RouteLand, fakeparley.RouteLandStatus:
++			seen = append(seen, r.Route)
++		}
++	}
++	if !slices.Equal(seen, []string{fakeparley.RoutePutCheck, fakeparley.RouteLand, fakeparley.RouteLandStatus}) {
++		t.Fatalf("parley requests %v, want the check, the land and its read", seen)
++	}
++	put := f.p.RequestsTo(fakeparley.RoutePutCheck)[0]
++	var check map[string]any
++	_ = json.Unmarshal(put.Body, &check)
++	if !strings.HasSuffix(put.Path, "/changes/5/checks/outpost-release") || check["status"] != "passed" || check["version"] != float64(1) {
++		t.Fatalf("check report %s %s, want outpost-release passed on version 1 of change 5", put.Path, put.Body)
++	}
++	land := f.p.RequestsTo(fakeparley.RouteLand)[0]
++	if !strings.HasSuffix(land.Path, "/changes/5/land") || land.Query != "wait=60" || string(land.Body) != `{"expected_version":1}` {
++		t.Fatalf("land request %s?%s %s, want change 5 with wait=60 and expected_version 1", land.Path, land.Query, land.Body)
++	}
++	if it := f.item(t, n); it.State != items.StateVerifying || it.LandedSHA != f.pRepo.Head("main") {
++		t.Fatalf("item %d is %s landed at %q, want verifying at main's head %s", n, it.State, it.LandedSHA, f.pRepo.Head("main"))
++	}
++	if p := parents(t, f.pRepo.Dir, f.pRepo.Head("main")); len(p) != 2 || p[1] != f.pRepo.Head(items.Branch(n)) {
++		t.Fatalf("main's head has parents %v, want the version second", p)
++	}
++	found := false
++	for _, e := range f.itemEvents(t, f.a.ID, items.EventTypeState, n) {
++		found = found || e["from"] == "landing" && e["to"] == "verifying" && e["event"] == "landed"
++	}
++	if !found {
++		t.Fatalf("no item.state event of the landing: %v", f.itemEvents(t, f.a.ID, items.EventTypeState, n))
++	}
++
++	// GitHub: a success status of outpost-release on the version's sha,
++	// then the merge of exactly that sha.
++	g, gRepo, gID, _ := f.githubG(t, threeChecks, false)
++	n = f.landingItem(t, landing{workspace: gID, repo: gRepo, change: 7})
++	sha := gRepo.Head(items.Branch(n))
++	g.AddPull("acme/g", fakegithub.Pull{Number: 7, Head: items.Branch(n), Base: "main"})
++	f.landOnce()
++	statuses := g.RequestsTo(fakegithub.RouteCreateStatus)
++	merges := g.RequestsTo(fakegithub.RouteMergePull)
++	if len(statuses) != 1 || len(merges) != 1 {
++		t.Fatalf("%d statuses and %d merges, want one each", len(statuses), len(merges))
++	}
++	var status map[string]any
++	_ = json.Unmarshal(statuses[0].Body, &status)
++	if !strings.HasSuffix(statuses[0].Path, "/statuses/"+sha) || status["context"] != "outpost-release" || status["state"] != "success" {
++		t.Fatalf("status %s %s, want outpost-release success on %s", statuses[0].Path, statuses[0].Body, sha)
++	}
++	var merge map[string]any
++	_ = json.Unmarshal(merges[0].Body, &merge)
++	if !strings.HasSuffix(merges[0].Path, "/pulls/7/merge") || merge["sha"] != sha || merge["merge_method"] != "merge" {
++		t.Fatalf("merge %s %s, want pull request 7 at %s with merge_method merge", merges[0].Path, merges[0].Body, sha)
++	}
++	if it := f.item(t, n); it.State != items.StateVerifying || it.LandedSHA != gRepo.Head("main") {
++		t.Fatalf("item %d is %s landed at %q, want verifying at the merge %s", n, it.State, it.LandedSHA, gRepo.Head("main"))
++	}
++
++	// Git: a merge commit of the version, not of the branch's later head.
++	qRepo, qID, _ := f.gitQ(t)
++	n = f.landingItem(t, landing{workspace: qID, repo: qRepo})
++	version := qRepo.Head(items.Branch(n))
++	qRepo.Commit(t, items.Branch(n), map[string]string{"later.txt": "later\n"}, "a later commit")
++	f.landOnce()
++	head := qRepo.Head("main")
++	if p := parents(t, qRepo.Dir, head); len(p) != 2 || p[1] != version {
++		t.Fatalf("main's head %s has parents %v, want the version %s second", head, p, version)
++	}
++	if it := f.item(t, n); it.State != items.StateVerifying || it.LandedSHA != head {
++		t.Fatalf("item %d is %s landed at %q, want verifying at %s", n, it.State, it.LandedSHA, head)
++	}
++}
++
++func TestLand_Conflict(t *testing.T) {
++	t.Parallel()
++	f := newLandFixture(t, noTick)
++
++	// Parley: a conflict reworks the item with a conflict finding.
++	n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 5, p: f.p})
++	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandConflict, Message: "main moved under the change"})
++	f.landOnce()
++	attempts := f.lands(t, n)
++	if len(attempts) != 1 || attempts[0].Result != "conflict" || attempts[0].Reason == "" {
++		t.Fatalf("land attempts %+v, want one conflict with its reason", attempts)
++	}
++	want := []items.Finding{{ID: "C1-1", Source: "conflict", Text: "landing conflicts with main", Output: attempts[0].Reason}}
++	if it := f.item(t, n); it.State != items.StateImplementing || it.StepDue != items.StepRework || it.Conflicts != 1 ||
++		!slices.Equal(f.storedFindings(t, n), want) {
++		t.Fatalf("item %d is %s, step %q, %d conflicts, findings %+v; want a rework with %+v", n, it.State, it.StepDue,
++			it.Conflicts, f.storedFindings(t, n), want)
++	}
++	if !strings.Contains(attempts[0].Reason, "main moved under the change") {
++		t.Fatalf("the conflict's reason %q does not hold the hub's message", attempts[0].Reason)
++	}
++
++	// The reworked version conflicts again: the owner is asked instead.
++	f.nextVersion(t, n, f.pRepo, true, map[string]string{"rework.txt": "rework\n"})
++	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandConflict})
++	f.clock.Advance(time.Minute)
++	f.landOnce()
++	if open := f.openAdminDecisions(t, n, "conflict"); len(open) != 1 || !slices.Equal(open[f.a.ID], []string{"retry", "abandon", "take_over"}) {
++		t.Fatalf("open conflict decisions %v, want one to A offering retry, abandon, take_over", open)
++	}
++	if it := f.item(t, n); it.State != items.StateLanding || it.StepDue != "" || it.Conflicts != 2 {
++		t.Fatalf("item %d is %s, step %q, %d conflicts; want landing with no rework and 2 conflicts", n, it.State, it.StepDue, it.Conflicts)
++	}
++	// While the decision is open, nothing is attempted.
++	f.clock.Advance(time.Minute)
++	f.landOnce()
++	if got := len(landRequests(f.p)); got != 2 {
++		t.Fatalf("%d land requests with the conflict decision open, want 2", got)
++	}
++	// Retry: a new attempt, which lands and clears the count.
++	if r := f.answerAs(t, f.a, n, "conflict", "retry"); r.Status != http.StatusOK {
++		t.Fatalf("retry: %d %s", r.Status, r.Body)
++	}
++	f.clock.Advance(time.Minute)
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateVerifying || it.Conflicts != 0 {
++		t.Fatalf("item %d is %s with %d conflicts after the retry, want verifying with none", n, it.State, it.Conflicts)
++	}
++	f.finish(t, n)
++
++	// GitHub: a 405 is a conflict; a version landing after it resets the
++	// count.
++	g, gRepo, gID, _ := f.githubG(t, threeChecks, false)
++	n = f.landingItem(t, landing{workspace: gID, repo: gRepo, change: 7})
++	g.AddPull("acme/g", fakegithub.Pull{Number: 7, Head: items.Branch(n), Base: "main"})
++	g.SetError(fakegithub.RouteMergePull, http.StatusMethodNotAllowed, "Pull Request is not mergeable")
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateImplementing || it.Conflicts != 1 || len(f.storedFindings(t, n)) != 1 ||
++		f.storedFindings(t, n)[0].ID != "C1-1" {
++		t.Fatalf("item %d is %s with %d conflicts and findings %+v after a 405, want a conflict's rework", n, it.State,
++			it.Conflicts, f.storedFindings(t, n))
++	}
++	g.SetError(fakegithub.RouteMergePull, 0, "")
++	f.nextVersion(t, n, gRepo, false, map[string]string{"rework.txt": "rework\n"})
++	f.clock.Advance(time.Minute)
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateVerifying || it.Conflicts != 0 {
++		t.Fatalf("item %d is %s with %d conflicts, want verifying with the count reset", n, it.State, it.Conflicts)
++	}
++
++	// Git: a merge that conflicts is aborted and is a conflict; a refused
++	// push is a failure.
++	qRepo, qID, _ := f.gitQ(t)
++	n = f.landingItem(t, landing{workspace: qID, repo: qRepo, files: map[string]string{"README.md": "the item's\n"}})
++	main := qRepo.Commit(t, "main", map[string]string{"README.md": "main's\n"}, "main moves")
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateImplementing || it.Conflicts != 1 || qRepo.Head("main") != main {
++		t.Fatalf("item %d is %s with %d conflicts, main at %s; want a conflict's rework and main unchanged", n, it.State,
++			it.Conflicts, qRepo.Head("main"))
++	}
++	n = f.landingItem(t, landing{workspace: qID, repo: qRepo})
++	gitrepo.RefusePushes(qRepo.Dir, true)
++	f.landOnce()
++	gitrepo.RefusePushes(qRepo.Dir, false)
++	attempts = f.lands(t, n)
++	if it := f.item(t, n); it.State != items.StateLanding || it.LandFailures != 1 || it.Conflicts != 0 ||
++		len(attempts) != 1 || attempts[0].Result != "failed" || qRepo.Head("main") != main {
++		t.Fatalf("item %d is %s, %d failures, %d conflicts, attempts %+v; want a failure, still landing", n, it.State,
++			it.LandFailures, it.Conflicts, attempts)
++	}
++}
++
++func TestLand_Approval(t *testing.T) {
++	t.Parallel()
++	f := newLandFixture(t, noTick)
++	for _, rule := range []map[string]any{{"glob": "docs/**", "approver": f.b.ID}, {"glob": "ops/**", "approver": f.c.ID}} {
++		if r := f.Do(t, http.MethodPost, "/api/v1/workspaces/p/protected", f.admin.Key, rule); r.Status != http.StatusCreated {
++			t.Fatalf("protecting %s: %d %s", rule["glob"], r.Status, r.Body)
++		}
++	}
++	change := 4
++	item := func(files map[string]string) int64 {
++		change++
++		return f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: change, p: f.p, files: files})
++	}
++	docs := map[string]string{"docs/a.md": "a\n"}
++	sync := hub.SyncResult{Default: "up_to_date"}
++	policy := hub.Policy{Default: hub.Requirement{Checks: threeChecks}}
++	approvalTo := func(n int64, m member) string {
++		var body string
++		if err := f.DB().SqlDB.QueryRow(`SELECT body FROM outpost_asks WHERE kind = 'approval' AND item_ref = ? AND to_id = ?
++			AND state = 'open'`, items.Ref(n), m.ID).Scan(&body); err != nil {
++			t.Fatalf("no open approval of item %d to %s: %v", n, m.Login, err)
++		}
++		return body
++	}
++
++	// Approved: it lands.
++	n := item(docs)
++	f.landOnce()
++	if body := approvalTo(n, f.b); !strings.Contains(body, "docs/a.md") {
++		t.Fatalf("the approval %q does not name docs/a.md", body)
++	}
++	sync.Tip = f.pRepo.Head("main")
++	if reason, _ := items.WhyNotLand(context.Background(), f.DB().SqlDB, n, sync, policy); reason != "waiting for approval by b" {
++		t.Fatalf("WhyNotLand = %q, want waiting for approval by b", reason)
++	}
++	f.landOnce()
++	if got := landRequests(f.p); len(got) != 0 {
++		t.Fatalf("land requests %v before the approval", got)
++	}
++	if r := f.answerAs(t, f.b, n, "approval", "approve"); r.Status != http.StatusOK {
++		t.Fatalf("approve: %d %s", r.Status, r.Body)
++	}
++	f.landOnce()
++	if got := landRequests(f.p); !slices.Equal(got, []int{change}) {
++		t.Fatalf("land requests %v after the approval, want change %d", got, change)
++	}
++	f.finish(t, n)
++
++	// Rejected: a rework with the comment as a person's finding; the
++	// next version asks again.
++	n = item(docs)
++	f.landOnce()
++	var id string
++	if err := f.DB().SqlDB.QueryRow(`SELECT id FROM outpost_asks WHERE kind = 'approval' AND item_ref = ? AND state = 'open'`,
++		items.Ref(n)).Scan(&id); err != nil {
++		t.Fatal(err)
++	}
++	if r := f.Do(t, http.MethodPost, "/api/v1/decisions/"+id+"/answer", f.b.Key, map[string]any{"option": "reject", "comment": "not yet"}); r.Status != http.StatusOK {
++		t.Fatalf("reject: %d %s", r.Status, r.Body)
++	}
++	want := []items.Finding{{ID: "P1", Source: "person", Text: "not yet"}}
++	if it := f.item(t, n); it.State != items.StateImplementing || it.StepDue != items.StepRework || !slices.Equal(f.storedFindings(t, n), want) {
++		t.Fatalf("item %d is %s, step %q, findings %+v; want a rework with %+v", n, it.State, it.StepDue, f.storedFindings(t, n), want)
++	}
++	f.nextVersion(t, n, f.pRepo, true, map[string]string{"docs/a.md": "b\n"})
++	f.landOnce()
++	approvalTo(n, f.b)
++	f.exec(t, `UPDATE outpost_items SET state = 'abandoned' WHERE number = ?`, n)
++
++	// Abandoned.
++	n = item(docs)
++	f.landOnce()
++	if r := f.answerAs(t, f.b, n, "approval", "abandon"); r.Status != http.StatusOK {
++		t.Fatalf("abandon: %d %s", r.Status, r.Body)
++	}
++	if it := f.item(t, n); it.State != items.StateAbandoned {
++		t.Fatalf("item %d is %s, want abandoned", n, it.State)
++	}
++
++	// No protected path: no approval.
++	n = item(map[string]string{"internal/a.go": "package a\n"})
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateVerifying || f.decisionsOf(t, n, "approval") != 0 {
++		t.Fatalf("item %d is %s with %d approvals, want it landed with none", n, it.State, f.decisionsOf(t, n, "approval"))
++	}
++	f.finish(t, n)
++
++	// Two approvers: it lands only after both.
++	n = item(map[string]string{"docs/a.md": "c\n", "ops/x": "x\n"})
++	f.landOnce()
++	approvalTo(n, f.b)
++	approvalTo(n, f.c)
++	if r := f.answerAs(t, f.b, n, "approval", "approve"); r.Status != http.StatusOK {
++		t.Fatalf("approve: %d %s", r.Status, r.Body)
++	}
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateLanding {
++		t.Fatalf("item %d is %s with C's approval open, want landing", n, it.State)
++	}
++	if r := f.answerAs(t, f.c, n, "approval", "approve"); r.Status != http.StatusOK {
++		t.Fatalf("approve: %d %s", r.Status, r.Body)
++	}
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateVerifying {
++		t.Fatalf("item %d is %s after both approvals, want verifying", n, it.State)
++	}
++	f.finish(t, n)
++
++	// B's reject cancels C's open approval.
++	n = item(map[string]string{"docs/a.md": "d\n", "ops/x": "y\n"})
++	f.landOnce()
++	if r := f.answerAs(t, f.b, n, "approval", "reject"); r.Status != http.StatusOK {
++		t.Fatalf("reject: %d %s", r.Status, r.Body)
++	}
++	if c := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE kind = 'approval' AND item_ref = ? AND to_id = ? AND state = 'cancelled'`,
++		items.Ref(n), f.c.ID); c != 1 {
++		t.Fatalf("C's approval: %d cancelled after B's reject, want 1", c)
++	}
++}
++
++func TestLand_Failed(t *testing.T) {
++	t.Parallel()
++	f := newLandFixture(t, noTick)
++	n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 5, p: f.p})
++	failed := fakeparley.LandAnswer{Kind: fakeparley.LandFailed, Message: "the landing workers are down"}
++	f.p.QueueLand("p", failed, failed, failed, failed)
++
++	// One attempt per tick: none while the clock stands still.
++	f.landOnce()
++	f.landOnce()
++	if got := f.lands(t, n); len(got) != 1 || got[0].Result != "failed" || !strings.Contains(got[0].Reason, "the landing workers are down") {
++		t.Fatalf("attempts %+v, want one failed with the hub's message", got)
++	}
++	f.clock.Advance(items.ItemTick)
++	f.landOnce()
++	if it := f.item(t, n); it.State != items.StateLanding || it.LandFailures != 2 {
++		t.Fatalf("item %d is %s with %d failures, want landing with 2", n, it.State, it.LandFailures)
++	}
++
++	// The count survives a restart; the third failure raises origin.
++	f.Server = f.Restart(t, servertest.WithEngine(f.local), servertest.WithClock(f.clock), noTick)
++	f.clock.Advance(items.ItemTick)
++	f.landOnce()
++	open := f.openAdminDecisions(t, n, "origin")
++	if len(open) != 2 || !slices.Equal(open[f.admin.ID], []string{"retry"}) || !slices.Equal(open[f.y.ID], []string{"retry"}) {
++		t.Fatalf("open origin decisions %v, want one to each of X and Y offering retry", open)
++	}
++	var body string
++	if err := f.DB().SqlDB.QueryRow(`SELECT body FROM outpost_asks WHERE kind = 'origin' AND to_id = ?`, f.y.ID).Scan(&body); err != nil {
++		t.Fatal(err)
++	}
++	if strings.Count(body, "the landing workers are down") != 3 {
++		t.Fatalf("the origin decision %q does not give the three reasons", body)
++	}
++	f.clock.Advance(items.ItemTick)
++	f.landOnce()
++	if got := len(f.lands(t, n)); got != 3 {
++		t.Fatalf("%d attempts with origin open, want 3", got)
++	}
++
++	// Retry restarts the count: a fourth failure counts from 1, and the
++	// next attempt lands.
++	if r := f.answerAs(t, f.admin, n, "origin", "retry"); r.Status != http.StatusOK {
++		t.Fatalf("retry: %d %s", r.Status, r.Body)
++	}
++	if c := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE kind = 'origin' AND to_id = ? AND state = 'cancelled'`, f.y.ID); c != 1 {
++		t.Fatalf("Y's origin decision: %d cancelled after X's retry, want 1", c)
++	}
++	f.clock.Advance(items.ItemTick)
++	f.landOnce()
++	if it := f.item(t, n); it.LandFailures != 1 || f.decisionsOf(t, n, "origin") != 2 {
++		t.Fatalf("item %d has %d failures and %d origin decisions after the retry's failure, want 1 and 2", n, it.LandFailures,
++			f.decisionsOf(t, n, "origin"))
++	}
++	f.clock.Advance(items.ItemTick)
++	f.landOnce()
++	got := f.lands(t, n)
++	var results []string
++	for i, a := range got {
++		results = append(results, a.Result)
++		if a.ItemNumber != n || a.Version != 1 || a.Attempt != i+1 || a.CreatedAt == "" {
++			t.Fatalf("attempt %d is %+v", i+1, a)
++		}
++	}
++	if !slices.Equal(results, []string{"failed", "failed", "failed", "failed", "landed"}) {
++		t.Fatalf("attempts %v, want four failures and the landing", results)
++	}
++	if it := f.item(t, n); it.State != items.StateVerifying || it.LandFailures != 0 {
++		t.Fatalf("item %d is %s with %d failures, want verifying with none", n, it.State, it.LandFailures)
++	}
++	f.finish(t, n)
++
++	// Two failures then a landing raise nothing.
++	n = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 6, p: f.p})
++	f.p.QueueLand("p", failed, failed)
++	for range 3 {
++		f.clock.Advance(items.ItemTick)
++		f.landOnce()
++	}
++	if it := f.item(t, n); it.State != items.StateVerifying || f.decisionsOf(t, n, "origin") != 0 {
++		t.Fatalf("item %d is %s with %d origin decisions, want it landed with none", n, it.State, f.decisionsOf(t, n, "origin"))
++	}
++	f.finish(t, n)
++
++	// A policy the hub says blocks the landing holds the workspace.
++	n = f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 7, p: f.p})
++	f.p.QueueLand("p", fakeparley.LandAnswer{Kind: fakeparley.LandBlocked})
++	f.clock.Advance(items.ItemTick)
++	f.landOnce()
++	if w := f.workspaceRow(t, f.pID); w.State != "held" || len(f.openAdminDecisions(t, n, "policy")) != 2 {
++		t.Fatalf("after policy_blocked the workspace is %s with policy decisions %v, want held and one to each Admin",
++			w.State, f.openAdminDecisions(t, n, "policy"))
++	}
++	if got := f.lands(t, n); len(got) != 1 || got[0].Result != "policy_blocked" {
++		t.Fatalf("attempts %+v, want one policy_blocked", got)
++	}
++}

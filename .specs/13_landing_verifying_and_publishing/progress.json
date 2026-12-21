@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-12-21T22:12:48Z",
+  "updated_at": "2026-12-21T22:22:37Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -188,7 +188,159 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "changed_after_red": "TestLand_Approval's items now commit contents of their own: two items committing the same docs/a.md made an empty diff",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_PerHub",
+              "failed": {
+                "at": "2026-12-21T22:16:10Z",
+                "tree": "4378b3cb815a5aa509234cfe6b5fcfdd86ffe630",
+                "commit": "1aac5ba84e085c0cea58bbc34f721190be117ac6",
+                "patch": "799a07a73d064a28af2a43eed8cc497f69f6b1867464d0abf821aad7bc6aece1"
+              },
+              "passed": {
+                "at": "2026-12-21T22:22:33Z",
+                "tree": "e48c0baadaf8feb34132ebab90e9ff0c9f8c250d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "ab988142d6f6432cbaadcb0165912bb7d7562fedf9a43cd401697ab76413fe16",
+              "green": "5f16e31656f3402f4465860969ffe86807a8b09b5d80f4f16c854629f1260a7a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "changed_after_red": "TestLand_Approval's items now commit contents of their own: two items committing the same docs/a.md made an empty diff",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_Conflict",
+              "failed": {
+                "at": "2026-12-21T22:16:10Z",
+                "tree": "4378b3cb815a5aa509234cfe6b5fcfdd86ffe630",
+                "commit": "1aac5ba84e085c0cea58bbc34f721190be117ac6",
+                "patch": "799a07a73d064a28af2a43eed8cc497f69f6b1867464d0abf821aad7bc6aece1"
+              },
+              "passed": {
+                "at": "2026-12-21T22:22:33Z",
+                "tree": "e48c0baadaf8feb34132ebab90e9ff0c9f8c250d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "ab988142d6f6432cbaadcb0165912bb7d7562fedf9a43cd401697ab76413fe16",
+              "green": "5f16e31656f3402f4465860969ffe86807a8b09b5d80f4f16c854629f1260a7a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "changed_after_red": "its items now commit contents of their own: two items committing the same docs/a.md made an empty diff",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_Approval",
+              "failed": {
+                "at": "2026-12-21T22:16:10Z",
+                "tree": "4378b3cb815a5aa509234cfe6b5fcfdd86ffe630",
+                "commit": "1aac5ba84e085c0cea58bbc34f721190be117ac6",
+                "patch": "799a07a73d064a28af2a43eed8cc497f69f6b1867464d0abf821aad7bc6aece1"
+              },
+              "passed": {
+                "at": "2026-12-21T22:22:33Z",
+                "tree": "e48c0baadaf8feb34132ebab90e9ff0c9f8c250d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "ab988142d6f6432cbaadcb0165912bb7d7562fedf9a43cd401697ab76413fe16",
+              "green": "5f16e31656f3402f4465860969ffe86807a8b09b5d80f4f16c854629f1260a7a"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "changed_after_red": "TestLand_Approval's items now commit contents of their own: two items committing the same docs/a.md made an empty diff",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_Failed",
+              "failed": {
+                "at": "2026-12-21T22:16:10Z",
+                "tree": "4378b3cb815a5aa509234cfe6b5fcfdd86ffe630",
+                "commit": "1aac5ba84e085c0cea58bbc34f721190be117ac6",
+                "patch": "799a07a73d064a28af2a43eed8cc497f69f6b1867464d0abf821aad7bc6aece1"
+              },
+              "passed": {
+                "at": "2026-12-21T22:22:33Z",
+                "tree": "e48c0baadaf8feb34132ebab90e9ff0c9f8c250d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "ab988142d6f6432cbaadcb0165912bb7d7562fedf9a43cd401697ab76413fe16",
+              "green": "5f16e31656f3402f4465860969ffe86807a8b09b5d80f4f16c854629f1260a7a"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "b60cdae173bcd8bf4aeb7f60b35adccf346a8d3964e7c1c6731ba9447749b6b0"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "1eeca173a6f6bfe6a62ee662db019f2f45e20a98e87f3f1ad77a249225e7944a"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "7f7732fc22b034d4852a573c3b143174139bcb44b79c977a5b4e90d5f48800a9"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "7a11c41c48c07034aa13a5c5424ae83f4c6b0eae566352041bf020b272cb1052"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "2b9cdd8bbfe40bb4ce114cb2e194e9dbd400c7129988f17126a1d8fecefb3172"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "57704ef11f7153da0dc5607ae365ebe439e64d4701290e4617a5677fd76e38bb"
+        },
+        {
+          "path": "internal/items/land.go",
+          "sha256": "e24e41ee7971433709ba5ae4f18bf1a12ccab9017cb38d42fd62f5d37f1f0904"
+        },
+        {
+          "path": "internal/items/land_test.go",
+          "sha256": "ab988142d6f6432cbaadcb0165912bb7d7562fedf9a43cd401697ab76413fe16"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "babb6573b77c2111b00e20a527947efd3e5e0b1f9dd71643b42623405ecc0666"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "efffe6666a9ee946c82d761a12a795aa709cafbce4fb2e56fd8247f8675d16be"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "01c522acf28b1801b616a3de63e5229c0693d6e198232759feade9c64e97eb3b"
+        }
+      ]
     },
     {
       "id": 3,

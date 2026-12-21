@@ -101,6 +101,9 @@ func (e *UnreachableError) Is(target error) bool { return target == ErrUnreachab
 type StatusError struct {
 	Status  int
 	Message string
+	// Type is the name of the error where the hub gives one (Parley's
+	// error_type), "" otherwise.
+	Type string
 }
 
 func (e *StatusError) Error() string {
@@ -394,6 +397,14 @@ type Landed struct {
 // included.
 const LandTimeout = 75 * time.Second
 
+// ErrConflict is wrapped by Land's error for a version that does not
+// merge into the default branch, with the hub's message.
+var ErrConflict = errors.New("landing conflicts with the default branch")
+
+// ErrPolicyBlocked is wrapped by Land's error for a landing the hub's
+// policy refuses, with the hub's message.
+var ErrPolicyBlocked = errors.New("the policy blocks the landing")
+
 // ErrLandHere is Land's error on a hub that lands nothing: Outpost merges
 // and pushes the version itself.
 var ErrLandHere = errors.New("the hub does not land; merge and push here")
@@ -534,6 +545,9 @@ type caller struct {
 	header http.Header
 	// message reads the hub's error message from an error answer's body.
 	message func(body []byte) string
+	// errorType reads the name of the error from an error answer's body;
+	// nil where the hub names none.
+	errorType func(body []byte) string
 }
 
 // answer is a hub's answer with a status below 400.
@@ -590,7 +604,11 @@ func (c caller) do(ctx context.Context, method, url string, body any, header htt
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
-		return answer{}, &StatusError{Status: resp.StatusCode, Message: msg}
+		se := &StatusError{Status: resp.StatusCode, Message: msg}
+		if c.errorType != nil {
+			se.Type = c.errorType(data)
+		}
+		return answer{}, se
 	}
 	return answer{header: resp.Header, body: data}, nil
 }

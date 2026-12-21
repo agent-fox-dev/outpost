@@ -30,9 +30,10 @@ type parley struct {
 func newParley(spec Spec) *parley {
 	p := &parley{spec: spec, base: strings.TrimRight(spec.HubURL, "/")}
 	p.call = caller{
-		name:    spec.HubURL,
-		header:  http.Header{"Authorization": {"Bearer " + string(spec.Credential)}, "Accept": {"application/json"}},
-		message: parleyMessage,
+		name:      spec.HubURL,
+		header:    http.Header{"Authorization": {"Bearer " + string(spec.Credential)}, "Accept": {"application/json"}},
+		message:   parleyMessage,
+		errorType: parleyErrorType,
 	}
 	return p
 }
@@ -49,6 +50,17 @@ func parleyMessage(body []byte) string {
 		return envelope.Error.Message
 	}
 	return string(body)
+}
+
+// parleyErrorType reads the error_type of Parley's error envelope.
+func parleyErrorType(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Type string `json:"error_type"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &envelope)
+	return envelope.Error.Type
 }
 
 func (p *parley) url(path string) string {
@@ -132,6 +144,21 @@ func (p *parley) Sync(ctx context.Context, branch string) (SyncResult, error) {
 	return SyncResult{}, fmt.Errorf("branch %s not found", branch)
 }
 
+// parleyLandError maps Parley's land_conflict to ErrConflict and its
+// policy_blocked to ErrPolicyBlocked, each with Parley's message.
+func parleyLandError(err error) error {
+	var se *StatusError
+	if errors.As(err, &se) {
+		switch se.Type {
+		case "land_conflict":
+			return fmt.Errorf("%w: %s", ErrConflict, se.Message)
+		case "policy_blocked":
+			return fmt.Errorf("%w: %s", ErrPolicyBlocked, se.Message)
+		}
+	}
+	return err
+}
+
 // landState is Parley's answer to a land and to a read of it.
 type landState struct {
 	ID        string `json:"id"`
@@ -149,7 +176,7 @@ func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
 	var st landState
 	path := fmt.Sprintf("/changes/%d/land?wait=60", l.Change)
 	if _, err := p.call.json(ctx, http.MethodPost, p.url(path), map[string]any{"expected_version": l.HubVersion}, nil, &st); err != nil {
-		return Landed{}, err
+		return Landed{}, parleyLandError(err)
 	}
 	for st.State == "running" {
 		select {
@@ -161,7 +188,7 @@ func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
 		_, err := p.call.json(rctx, http.MethodGet, p.url("/lands/"+url.PathEscape(st.ID)), nil, nil, &st)
 		rcancel()
 		if err != nil {
-			return Landed{}, err
+			return Landed{}, parleyLandError(err)
 		}
 	}
 	if st.State != "landed" {

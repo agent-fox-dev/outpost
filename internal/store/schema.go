@@ -609,6 +609,32 @@ var schema = []string{
 	data TEXT NOT NULL,
 	created_at TEXT NOT NULL
 )`,
+	// outpost_item_lands holds every land attempt of an item: the version
+	// it tried, its attempt number across the item's attempts, its result
+	// (landed, conflict, failed or policy_blocked) and the hub's reason.
+	`CREATE TABLE IF NOT EXISTS outpost_item_lands (
+	item_number INTEGER NOT NULL,
+	version INTEGER NOT NULL,
+	attempt INTEGER NOT NULL,
+	result TEXT NOT NULL CHECK (result IN ('landed', 'conflict', 'failed', 'policy_blocked')),
+	reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (item_number, attempt)
+)`,
+	// outpost_item_approvals holds the approvals a version of an item
+	// needs before it lands: one per approver of the protected paths it
+	// touches, with those of its paths (a JSON array), the decision asked
+	// and its state, open, approved or rejected.
+	`CREATE TABLE IF NOT EXISTS outpost_item_approvals (
+	item_number INTEGER NOT NULL,
+	version INTEGER NOT NULL,
+	approver_id TEXT NOT NULL,
+	paths TEXT NOT NULL,
+	decision_id TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('open', 'approved', 'rejected')),
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (item_number, version, approver_id)
+)`,
 }
 
 // columns are the columns added to tables that released databases already

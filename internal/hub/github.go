@@ -117,13 +117,19 @@ func (g *gitHub) Sync(ctx context.Context, branch string) (SyncResult, error) {
 }
 
 // Land merges the pull request l.Change with a merge commit, only while
-// its head is l.SHA.
+// its head is l.SHA; a pull request GitHub cannot merge (405) or whose
+// head moved (409) is a conflict.
 func (g *gitHub) Land(ctx context.Context, l Land) (Landed, error) {
 	var res struct {
 		SHA string `json:"sha"`
 	}
 	path := fmt.Sprintf("/pulls/%d/merge", l.Change)
 	if _, err := g.call.json(ctx, http.MethodPut, g.url(path), map[string]any{"sha": l.SHA, "merge_method": "merge"}, nil, &res); err != nil {
+		// 405: not mergeable; 409: the head is no longer the version.
+		var se *StatusError
+		if errors.As(err, &se) && (se.Status == http.StatusMethodNotAllowed || se.Status == http.StatusConflict) {
+			return Landed{}, fmt.Errorf("%w: %s", ErrConflict, se.Message)
+		}
 		return Landed{}, err
 	}
 	return Landed{SHA: res.SHA}, nil
