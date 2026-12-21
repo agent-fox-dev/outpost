@@ -307,6 +307,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	g.GET("/:n/thread", h.read(h.thread))
 	g.GET("/:n/versions", h.read(h.listVersions))
 	g.GET("/:n/lands", h.read(h.listLands))
+	g.POST("/:n/land", h.write(h.landNow))
 	h.registerPromote(api)
 	h.registerDone(api)
 }

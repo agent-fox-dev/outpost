@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -300,6 +301,23 @@ func TestImplementCommands(t *testing.T) {
 			return fixture{args: []string{"items", "versions", n}, key: f.miaKey, method: http.MethodGet, path: itemPath(n, "/versions"),
 				names: "1 0123456 gate failed review pending\n2 fedcba9 gate passed review pending\n"}
 		}},
+		{"land", func(t *testing.T) fixture {
+			n, _ := f.item(t, "")
+			// A landing item of a green workspace whose tip passed the
+			// health command, the only one: the setup runs once per run of
+			// the command.
+			if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_items SET state = 'abandoned' WHERE state = 'landing'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_items SET state = 'landing' WHERE number = ?`, n); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.DB().SqlDB.Exec(`UPDATE outpost_workspaces SET healthy_sha = ? WHERE name = 'w'`, f.headOf(t, "w")); err != nil {
+				t.Fatal(err)
+			}
+			return fixture{args: []string{"items", "land", n}, key: f.miaKey, method: http.MethodPost, path: itemPath(n, "/land"),
+				names: "item " + n + " landing"}
+		}},
 		{"takeover", func(t *testing.T) fixture {
 			n, _ := f.item(t, "")
 			return fixture{args: []string{"items", "takeover", n}, key: f.miaKey, method: http.MethodPost, path: itemPath(n, "/takeover"),
@@ -318,4 +336,24 @@ func TestImplementCommands_Errors(t *testing.T) {
 	if code != 1 || !strings.Contains(stdout, "item is new") {
 		t.Fatalf("items implement %s: exit %d, stdout\n%s\nwant 1 and item is new", n, code, stdout)
 	}
+	code, stdout, _ = run(t, f.s.URL, f.miaKey, "items", "land", n)
+	if code != 1 || !strings.Contains(stdout, "item is new") {
+		t.Fatalf("items land %s: exit %d, stdout\n%s\nwant 1 and item is new", n, code, stdout)
+	}
+}
+
+// headOf is the head of the default branch of the workspace's repository.
+func (f *itemFixture) headOf(t *testing.T, workspace string) string {
+	t.Helper()
+	var remote string
+	if err := f.s.DB().SqlDB.QueryRow(`SELECT repo FROM outpost_workspaces WHERE name = ?`, workspace).Scan(&remote); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "ls-remote", remote, "refs/heads/main")
+	cmd.Env = gitrepo.Env()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-remote %s: %v", remote, err)
+	}
+	return strings.Fields(string(out))[0]
 }

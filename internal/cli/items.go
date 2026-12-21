@@ -38,6 +38,16 @@ func newItemsCmd() *cobra.Command {
 			},
 		},
 		&cobra.Command{
+			Use:   "land <n>",
+			Short: "Land item n now, or say which condition keeps it from landing",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return call(cmd, http.MethodPost, itemPath(args[0], "/land"), nil, func(w io.Writer, v any) {
+					fmt.Fprintf(w, "item %s %s\n", number(v, "number"), field(v, "state"))
+				})
+			},
+		},
+		&cobra.Command{
 			Use:   "versions <n>",
 			Short: "List item n's versions with their gate and review",
 			Args:  cobra.ExactArgs(1),

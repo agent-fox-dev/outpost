@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-12-21T23:06:33Z",
+  "updated_at": "2026-12-21T23:11:56Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -701,7 +701,95 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "changed_after_red": "the CLI land case abandons the landing items of its earlier run: its setup runs once per output mode",
+          "tests": [
+            {
+              "test": "./internal/items:TestLand_Now",
+              "failed": {
+                "at": "2026-12-21T23:08:04Z",
+                "tree": "ab6a05e180e6e5d70cce9231f0e2e8f1813f8d31",
+                "commit": "cfa720f6c56d2cab89a013b024a527e47be309ac",
+                "patch": "d31978c734d489d0fe0c05ae9055ceba7a24ad3776f9a3cf7a814fbf96fc7bef"
+              },
+              "passed": {
+                "at": "2026-12-21T23:11:50Z",
+                "tree": "0a4b28b38e91f52154d92a2e77e53bd2fd236b5d"
+              }
+            },
+            {
+              "test": "./internal/cli:TestImplementCommands/land",
+              "failed": {
+                "at": "2026-12-21T23:08:04Z",
+                "tree": "ab6a05e180e6e5d70cce9231f0e2e8f1813f8d31",
+                "commit": "cfa720f6c56d2cab89a013b024a527e47be309ac",
+                "patch": "d31978c734d489d0fe0c05ae9055ceba7a24ad3776f9a3cf7a814fbf96fc7bef"
+              },
+              "passed": {
+                "at": "2026-12-21T23:11:50Z",
+                "tree": "0a4b28b38e91f52154d92a2e77e53bd2fd236b5d"
+              }
+            },
+            {
+              "test": "./internal/cli:TestImplementCommands_Errors",
+              "failed": {
+                "at": "2026-12-21T23:08:04Z",
+                "tree": "ab6a05e180e6e5d70cce9231f0e2e8f1813f8d31",
+                "commit": "cfa720f6c56d2cab89a013b024a527e47be309ac",
+                "patch": "d31978c734d489d0fe0c05ae9055ceba7a24ad3776f9a3cf7a814fbf96fc7bef"
+              },
+              "passed": {
+                "at": "2026-12-21T23:11:50Z",
+                "tree": "0a4b28b38e91f52154d92a2e77e53bd2fd236b5d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/items/land_test.go",
+              "red": "85f12f787457c7d1acca11bf5123f17cb9bbb5a46a80d3a62b42a79e1c193c32"
+            },
+            {
+              "path": "internal/cli/items_test.go",
+              "red": "4b4e122aaecf7742c7628b363b4f8308b5fd6c4d9719a97151cbdf5052752efa",
+              "green": "281d494982ede1173278f118a14d470a1a41fdf9f75d1089966fde297356cb57"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "66aa39f5bfce95a02927463e4413e66f5b7d03a62337e972fa681612b382b998"
+        },
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "b28abd9ec8ffba7907edf71fd179189072f1ce72df6e347480467643290d3097"
+        },
+        {
+          "path": "internal/cli/items.go",
+          "sha256": "048cbe187ef751fe7672c6ff7a06f66b54fb32fd2e088a1889f28cfa3b056265"
+        },
+        {
+          "path": "internal/cli/items_test.go",
+          "sha256": "4b4e122aaecf7742c7628b363b4f8308b5fd6c4d9719a97151cbdf5052752efa"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "fabfd8eeba3539a3df0e84aab0c61a8629e17611d1ed62626a2fe246c88b3a47"
+        },
+        {
+          "path": "internal/items/land.go",
+          "sha256": "2ca187a2cc086d4acb52082db9f24591157ad642a23e7fdb376a84f5effbf985"
+        },
+        {
+          "path": "internal/items/land_test.go",
+          "sha256": "85f12f787457c7d1acca11bf5123f17cb9bbb5a46a80d3a62b42a79e1c193c32"
+        }
+      ]
     },
     {
       "id": 7,

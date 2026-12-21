@@ -3172,6 +3172,35 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /items/{n}/land:
+    parameters:
+      - $ref: "#/components/parameters/ItemNumber"
+    post:
+      operationId: landItem
+      summary: Land the item now
+      description: >
+        The item's owner or an Admin. The route reads the workspace's
+        policy and syncs its default branch, then answers 202 with the
+        item when it may land, the loop woken to land it within a tick;
+        otherwise 409 with the first condition it does not meet: "item
+        is <state or hold>", "workspace <name> is paused", "workspace
+        <name> is <state>", "policy no longer requires <check>", "item
+        <m> is landing", "item <m> lands first", "waiting for approval
+        by <username>", "waiting for the <kind> decision", "origin has
+        diverged", "the sync of <branch> answered <result>" or "the
+        health command has not passed on <sha7>". A hub that does not
+        answer is 502.
+      responses:
+        "202":
+          description: The item, whose landing starts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Item" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /items/{n}/lands:
     parameters:
       - $ref: "#/components/parameters/ItemNumber"

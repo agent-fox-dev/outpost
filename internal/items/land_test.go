@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -895,4 +896,92 @@ func TestLand_Failed(t *testing.T) {
 	if got := f.lands(t, n); len(got) != 1 || got[0].Result != "policy_blocked" {
 		t.Fatalf("attempts %+v, want one policy_blocked", got)
 	}
+}
+
+// landNow posts item n's land as the member.
+func (f *fixture) landNow(t *testing.T, m member, n int64) *servertest.Response {
+	t.Helper()
+	return f.Do(t, http.MethodPost, "/api/v1/items/"+strconv.FormatInt(n, 10)+"/land", m.Key, nil)
+}
+
+func TestLand_Now(t *testing.T) {
+	t.Parallel()
+	// The loop runs only when woken.
+	f := newLandFixture(t, servertest.WithOptions(func(o *server.Options) { o.ItemTick = time.Hour }))
+	n := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 5, p: f.p})
+	cancelAsks := func() { f.exec(t, `UPDATE outpost_asks SET state = 'cancelled' WHERE state = 'open'`) }
+
+	f.exec(t, `UPDATE outpost_workspaces SET state = 'red' WHERE id = ?`, f.pID)
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "workspace p is red")
+	f.exec(t, `UPDATE outpost_workspaces SET state = 'green' WHERE id = ?`, f.pID)
+
+	f.exec(t, `UPDATE outpost_items SET hold = 'paused' WHERE number = ?`, n)
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "item is paused")
+	f.exec(t, `UPDATE outpost_items SET hold = '' WHERE number = ?`, n)
+
+	f.exec(t, `UPDATE outpost_workspaces SET paused = 1 WHERE id = ?`, f.pID)
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "workspace p is paused")
+	f.exec(t, `UPDATE outpost_workspaces SET paused = 0 WHERE id = ?`, f.pID)
+
+	// The route reads the policy itself; the pass then holds the
+	// workspace.
+	f.p.SetPolicy("p", fakeparley.Policy{Revision: 2, Default: fakeparley.Requirement{Checks: threeChecks[:2], FreshChecks: true}})
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "policy no longer requires outpost-release")
+	f.landOnce()
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "workspace p is held")
+	f.p.SetPolicy("p", fakeparley.Policy{Revision: 3, Default: fakeparley.Requirement{Checks: threeChecks, FreshChecks: true}})
+	f.exec(t, `UPDATE outpost_workspaces SET state = 'green', state_reason = '' WHERE id = ?`, f.pID)
+	cancelAsks()
+
+	other := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 6, p: f.p})
+	f.exec(t, `UPDATE outpost_items SET hold = 'paused' WHERE number = ?`, other)
+	f.exec(t, `UPDATE outpost_workspaces SET landing_item = ? WHERE id = ?`, other, f.pID)
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, fmt.Sprintf("item %d is landing", other))
+	f.exec(t, `UPDATE outpost_workspaces SET landing_item = NULL WHERE id = ?`, f.pID)
+
+	// The route syncs itself; the pass then asks origin.
+	f.p.SetSync("p", fakeparley.SyncBranch{Name: "main", Result: "diverged", LocalSHA: f.pRepo.Head("main"), OriginSHA: "0abc"})
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "origin has diverged")
+	f.landOnce()
+	wantError(t, f.landNow(t, f.a, n), http.StatusConflict, "waiting for the origin decision")
+	f.p.SetSync("p")
+	cancelAsks()
+
+	wantError(t, f.landNow(t, f.c, n), http.StatusForbidden, items.MsgOwnerOrAdmin)
+	if len(landRequests(f.p)) != 0 {
+		t.Fatalf("land requests %v before an item could land", landRequests(f.p))
+	}
+
+	// It may land: 202 with the item, and the landing within a tick.
+	r := f.landNow(t, f.a, n)
+	var v itemView
+	r.JSON(t, &v)
+	if r.Status != http.StatusAccepted || v.Number != n || v.State != items.StateLanding {
+		t.Fatalf("land: %d %s, want 202 with the item landing", r.Status, r.Body)
+	}
+	eventually(t, 30*time.Second, "the landing", func() bool { return slices.Equal(landRequests(f.p), []int{5}) })
+	eventually(t, 30*time.Second, "the item is done", func() bool { return f.item(t, n).State == items.StateDone })
+
+	// The Admin X, who is not the owner, may ask too.
+	m := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 7, p: f.p})
+	if r := f.landNow(t, f.admin, m); r.Status != http.StatusAccepted {
+		t.Fatalf("land as X: %d %s", r.Status, r.Body)
+	}
+	eventually(t, 30*time.Second, "X's landing", func() bool { return slices.Equal(landRequests(f.p), []int{5, 7}) })
+	eventually(t, 30*time.Second, "X's item is done", func() bool { return f.item(t, m).State == items.StateDone })
+
+	// The order, an approval and an origin decision.
+	f.exec(t, `UPDATE outpost_items SET hold = '' WHERE number = ?`, other)
+	later := f.landingItem(t, landing{workspace: f.pID, repo: f.pRepo, change: 8, p: f.p, landingAt: "2026-12-02T00:00:00.000Z"})
+	wantError(t, f.landNow(t, f.a, later), http.StatusConflict, fmt.Sprintf("item %d lands first", other))
+	f.openApproval(t, other, f.b.ID)
+	wantError(t, f.landNow(t, f.a, other), http.StatusConflict, "waiting for approval by b")
+	cancelAsks()
+	ctx := clock.With(context.Background(), f.clock.Now)
+	if err := events.WithTx(ctx, f.DB().SqlDB, func(tx *sql.Tx) error {
+		return items.AskAdmins(ctx, tx, "origin", items.Ref(other), "Origin", "origin stops it", nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantError(t, f.landNow(t, f.a, other), http.StatusConflict, "waiting for the origin decision")
 }

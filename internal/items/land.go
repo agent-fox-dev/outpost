@@ -129,13 +129,10 @@ func whyNot(ctx context.Context, q Querier, n int64, sync *hub.SyncResult, polic
 	if err != nil {
 		return "", err
 	}
-	repair := it.RepairOf != 0
-	switch {
-	case w.paused:
-		return msgWorkspacePaused(w.name), nil
-	case w.state != workspaces.StateGreen && !repair:
-		return fmt.Sprintf("workspace %s is %s", w.name, w.state), nil
+	if reason := workspaceStops(w, it); reason != "" {
+		return reason, nil
 	}
+	repair := it.RepairOf != 0
 	if policy != nil {
 		if check := policyLacks(w, *policy); check != "" {
 			return "policy no longer requires " + check, nil
@@ -181,6 +178,76 @@ func whyNot(ctx context.Context, q Querier, n int64, sync *hub.SyncResult, polic
 		}
 	}
 	return "", nil
+}
+
+// workspaceStops is why the workspace stops the item's landing before
+// its policy is read: it is paused, or, for an item that is not a repair
+// item, not green; "" when it does not.
+func workspaceStops(w landingWorkspace, it Item) string {
+	switch {
+	case w.paused:
+		return msgWorkspacePaused(w.name)
+	case w.state != workspaces.StateGreen && it.RepairOf == 0:
+		return fmt.Sprintf("workspace %s is %s", w.name, w.state)
+	}
+	return ""
+}
+
+// landNow serves POST /items/:n/land for the owner or an Admin: 202 with
+// the item when it may land, the loop woken to land it; else 409 with the
+// first condition it does not meet, the policy read and the default
+// branch synced for the answer. A hub that does not answer is 502.
+func (h *Handlers) landNow(c echo.Context) error {
+	me, err := h.callerOf(c)
+	if err != nil {
+		return err
+	}
+	it, err := h.ownerOrAdmin(c, me)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	switch {
+	case it.Hold != "":
+		return conflict((&StateError{Is: it.Hold}).Error())
+	case it.State != StateLanding:
+		return conflict((&StateError{Is: it.State}).Error())
+	}
+	w, err := readLandingWorkspace(ctx, h.DB.SqlDB, it.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if reason := workspaceStops(w, it); reason != "" {
+		return conflict(reason)
+	}
+	ws, err := workspaces.ForSession(ctx, h.DB.SqlDB, h.Vault, it.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	hb, err := h.OpenHub(ws.Spec)
+	if err != nil {
+		return err
+	}
+	policy, err := hb.Policy(ctx)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, firstLine("reading the policy: "+err.Error()))
+	}
+	// The conditions up to the sync's are answered before the sync runs.
+	if reason, err := whyNot(ctx, h.DB.SqlDB, it.Number, nil, &policy); err != nil || reason != "" {
+		if err != nil {
+			return err
+		}
+		return conflict(reason)
+	}
+	sync, err := hb.Sync(ctx, ws.DefaultBranch)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, firstLine("syncing "+ws.DefaultBranch+": "+err.Error()))
+	}
+	if reason, ok := WhyNotLand(ctx, h.DB.SqlDB, it.Number, sync, policy); !ok {
+		return conflict(reason)
+	}
+	h.Wake()
+	return h.answerItem(c, http.StatusAccepted, it.Number)
 }
 
 // landingOrder orders a workspace's landing items: repair items first,
