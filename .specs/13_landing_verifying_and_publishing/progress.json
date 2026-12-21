@@ -3,7 +3,7 @@
   "spec_id": "13",
   "spec_name": "landing_verifying_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-12-21T23:11:56Z",
+  "updated_at": "2026-12-21T23:16:47Z",
   "activation": {
     "profile": "full",
     "intent_hash": "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013",
@@ -793,7 +793,47 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke test of a path whose steps tasks 1-6 delivered; it runs them together and passes on the finished code",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_LandAndPublish",
+              "passed": {
+                "at": "2026-12-21T23:16:40Z",
+                "tree": "a5f18ebe12d6556f48b866b8b90cb4515b7178a1"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "bfe291694cd404389bebcd1085261b8c26721515cf3abd75a2ed3aa2c8c94e0f"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke test of a path whose steps tasks 3-5 delivered; it runs them together and passes on the finished code",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_RepairAndRevert",
+              "passed": {
+                "at": "2026-12-21T23:16:40Z",
+                "tree": "a5f18ebe12d6556f48b866b8b90cb4515b7178a1"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "bfe291694cd404389bebcd1085261b8c26721515cf3abd75a2ed3aa2c8c94e0f"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
