@@ -283,3 +283,28 @@ func hostProperty(t *testing.T) {
 		}
 	})
 }
+
+// A risky git push records where it goes, so an allowed push covers only
+// the refs it named.
+func TestClassify_PushDestinations(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cmd     string
+		dests   []string
+		anyDest bool
+	}{
+		{"git push origin HEAD:main", []string{"origin refs/heads/main"}, false},
+		{"git push origin +x:refs/tags/v1 main", []string{"origin refs/tags/v1", "origin refs/heads/main"}, false},
+		{"git push --delete origin release", []string{"origin refs/heads/release"}, false},
+		{"git push https://evil.example/r HEAD:main", []string{"https://evil.example/r refs/heads/main"}, false},
+		{"git push origin HEAD:main && git push upstream x:y", []string{"origin refs/heads/main", "upstream refs/heads/y"}, false},
+		{"git push --tags", nil, true},
+		{"git push upstream", nil, true},
+		{"git push upstream HEAD", nil, true},
+	} {
+		a := guard.Classify(bash(tc.cmd), classifyCtx)
+		if a.Kind != "push" || strings.Join(a.Dests, ",") != strings.Join(tc.dests, ",") || a.AnyDest != tc.anyDest {
+			t.Errorf("%s: %s %q any %v, want push %q any %v", tc.cmd, a.Kind, a.Dests, a.AnyDest, tc.dests, tc.anyDest)
+		}
+	}
+}

@@ -25,6 +25,10 @@ import (
 // EgressTool is the tool name of the calls the egress proxy holds.
 const EgressTool = "egress"
 
+// ReceivePackTool is the tool name of the git pushes the egress proxy
+// holds; its input is a PrePushInput whose remote is the host.
+const ReceivePackTool = "git-receive-pack"
+
 // ProxyRealm is the realm of the proxy's Basic credentials.
 const ProxyRealm = `Basic realm="outpost"`
 
@@ -310,17 +314,85 @@ func (p *Proxy) check(ctx context.Context, n int64, r *http.Request, host, targe
 	}
 	input, _ := json.Marshal(map[string]string{"method": r.Method, "target": what})
 	call := Call{ToolName: EgressTool, ToolInput: input}
-	v, fresh, err := h.hold(ctx, n, turn, call, Action{Kind: KindNetwork, Host: host, Summary: r.Method + " " + what})
+	v, fresh, err := h.hold(ctx, n, turn, cctx, call, Action{Kind: KindNetwork, Host: host, Summary: r.Method + " " + what})
 	if err != nil {
 		return false, "", err
 	}
 	if fresh && h.Reviewer != nil {
 		go h.Reviewer.Review(context.WithoutCancel(ctx), v.ID)
 	}
+	return p.await(ctx, n, v.ID, host)
+}
+
+// CheckPush checks task n's git push through the interception ref by
+// ref, as its pre-push hook's call is checked: in full, or when it
+// updates nothing but the session's branch, it passes. A push the
+// pre-push check or the owner allowed passes once, ref and object alike;
+// any other is held as a push action and waits for the review, at most
+// its timeout. The answer is the 403's body, "" to pass.
+func (p *Proxy) CheckPush(ctx context.Context, n int64, push intercept.Push) (string, error) {
+	h := p.Handlers
+	turn, mode, err := h.modeOf(ctx, n)
+	if err != nil || mode == "full" {
+		return "", err
+	}
+	cctx, err := h.context(ctx, n)
+	if err != nil {
+		return "", err
+	}
+	var risky []intercept.RefUpdate
+	for _, u := range push.Updates {
+		if u.Ref != "refs/heads/"+cctx.Branch || strings.Trim(u.New, "0") == "" {
+			risky = append(risky, u)
+		}
+	}
+	what := "push to an unreadable destination"
+	if !push.Unreadable {
+		if len(risky) == 0 {
+			return "", nil
+		}
+		if ok, err := h.grant(ctx, n, push.Host, risky); err != nil || ok {
+			return "", err
+		}
+		refs := make([]string, len(risky))
+		for i, u := range risky {
+			refs[i] = u.Ref
+		}
+		what = "push to " + strings.Join(refs, ", ")
+	}
+	in := PrePushInput{Remote: push.Host, URL: "https://" + push.Host + push.Path}
+	for _, u := range risky {
+		in.Refs = append(in.Refs, PrePushRef{LocalSHA: u.New, RemoteRef: u.Ref, RemoteSHA: u.Old})
+	}
+	input, err := json.Marshal(in)
+	if err != nil {
+		return "", err
+	}
+	call := Call{ToolName: ReceivePackTool, ToolInput: input}
+	v, fresh, err := h.hold(ctx, n, turn, cctx, call, Action{Kind: KindPush, Summary: what + " on " + push.Host})
+	if err != nil {
+		return "", err
+	}
+	if fresh && h.Reviewer != nil {
+		go h.Reviewer.Review(context.WithoutCancel(ctx), v.ID)
+	}
+	allowed, msg, err := p.await(ctx, n, v.ID, what)
+	if err != nil || !allowed {
+		return msg, err
+	}
+	// The push it allowed is this one: it lets no other through.
+	_, err = h.DB.ExecContext(ctx, `UPDATE outpost_guard_actions SET consumed = 1 WHERE id = ?`, v.ID)
+	return "", err
+}
+
+// await waits for task n's held action id to be decided, at most the
+// review's timeout: allowed, or the 403's body saying what is not allowed.
+func (p *Proxy) await(ctx context.Context, n int64, id, what string) (bool, string, error) {
+	h := p.Handlers
 	deadline := time.Now().Add(p.Wait + reviewSlack)
 	for {
 		var state, request, reason string
-		if err := h.DB.QueryRowContext(ctx, `SELECT state, COALESCE(request_id, ''), reason FROM outpost_guard_actions WHERE id = ?`, v.ID).
+		if err := h.DB.QueryRowContext(ctx, `SELECT state, COALESCE(request_id, ''), reason FROM outpost_guard_actions WHERE id = ?`, id).
 			Scan(&state, &request, &reason); err != nil {
 			return false, "", err
 		}
@@ -333,11 +405,11 @@ func (p *Proxy) check(ctx context.Context, n int64, r *http.Request, host, targe
 				Scan(&login); err != nil {
 				return false, "", err
 			}
-			return false, fmt.Sprintf("outpost: %s is not allowed for task %d; request %s asks %s", host, n, request, login), nil
+			return false, fmt.Sprintf("outpost: %s is not allowed for task %d; request %s asks %s", what, n, request, login), nil
 		case state == StateRefused:
-			return false, fmt.Sprintf("outpost: %s is not allowed for task %d: %s", host, n, reason), nil
+			return false, fmt.Sprintf("outpost: %s is not allowed for task %d: %s", what, n, reason), nil
 		case time.Now().After(deadline):
-			return false, fmt.Sprintf("outpost: %s is not allowed for task %d: the review did not end", host, n), nil
+			return false, fmt.Sprintf("outpost: %s is not allowed for task %d: the review did not end", what, n), nil
 		}
 		select {
 		case <-ctx.Done():

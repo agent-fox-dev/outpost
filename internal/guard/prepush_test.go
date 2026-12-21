@@ -184,3 +184,46 @@ func TestPrePush(t *testing.T) {
 		t.Fatalf("a push in full: exit %d %s", r.code, r.stderr)
 	}
 }
+
+// An allowed git push of the turn lets the pre-push check through only for
+// the refs it named: a push of another ref is held and asked.
+func TestPrePush_AllowedPushCoversOnlyItsRefs(t *testing.T) {
+	t.Parallel()
+	g := newGuarded(t)
+	n, tok := g.task(t, nil)
+	g.setReviewer(t, n, "refuse")
+	// The push is allowed in the turn the pre-push checks run in.
+	g.WaitState(t, n, "idle")
+	r := g.ask(t, n, tok, "Bash", map[string]any{"command": "git push origin HEAD:main"})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("asking about the git push: status %d %s", r.Status, r.Body)
+	}
+	var v struct {
+		ID string `json:"id"`
+	}
+	r.JSON(t, &v)
+	g.eventWith(t, n, map[string]any{"id": v.ID, "state": "asked"})
+	req, _ := g.requestOf(t, n, v.ID)
+	g.answer(t, req, "yes")
+	eventually(t, "the git push allowed", func() bool {
+		var state string
+		_ = g.DB().SqlDB.QueryRow(`SELECT state FROM outpost_guard_actions WHERE id = ?`, v.ID).Scan(&state)
+		return state == "allowed"
+	})
+
+	sha, before, zero := strings.Repeat("a", 40), g.Repo.Head("main"), strings.Repeat("0", 40)
+	other := "refs/heads/x " + sha + " refs/heads/release " + zero + "\n"
+	run := g.prePush(t, n, other)
+	id := g.heldPush(t, n, "push refs/heads/x to refs/heads/release on origin")
+	req, _ = g.requestOf(t, n, id)
+	g.answer(t, req, "no")
+	if r := hookEnded(t, run, 10*time.Second); r.code != 1 {
+		t.Fatalf("a push of another ref than the allowed one: exit %d %s, want 1", r.code, r.stderr)
+	}
+
+	// The ref the allowed push named passes at once.
+	named := "HEAD " + sha + " refs/heads/main " + before + "\n"
+	if r := hookEnded(t, g.prePush(t, n, named), 5*time.Second); r.code != 0 {
+		t.Fatalf("the allowed push: exit %d %s, want 0", r.code, r.stderr)
+	}
+}

@@ -356,7 +356,10 @@ var schema = []string{
 	// about that it did not allow at once: a risky action of an auto turn,
 	// held until the reviewer or the owner decides it. kind is push,
 	// network or write; git_push marks a push from `git push`, which the
-	// pre-push hook consumes once allowed; call is the hook's JSON. state
+	// pre-push check of a ref it named consumes once allowed. That check is
+	// then stored allowed, and an allowed pre-push check or push the egress
+	// proxy held is consumed by the proxy's push of its refs; call is the
+	// hook's JSON. state
 	// is held, asked (the owner was asked through request_id), allowed or
 	// refused; by is mode, rules, reviewer or the deciding member's
 	// username, and review the reviewer's reason for a refusal.

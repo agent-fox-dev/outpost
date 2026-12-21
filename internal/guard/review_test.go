@@ -517,11 +517,14 @@ func TestReview_OwnerDecides(t *testing.T) {
 	if g.Repo.Head("main") == before {
 		t.Fatalf("the allowed push did not run: %q", g.toolResults(t, n))
 	}
-	var actions, requests int
-	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_guard_actions WHERE task_number = ?`, n).Scan(&actions)
+	var asked, checks, requests int
+	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_guard_actions WHERE task_number = ? AND request_id IS NOT NULL`, n).Scan(&asked)
+	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_guard_actions WHERE task_number = ? AND request_id IS NULL
+		AND state = 'allowed' AND by = 'ada' AND summary = ?`, n, prePush).Scan(&checks)
 	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_asks WHERE task_number = ?`, n).Scan(&requests)
-	if actions != 2 || requests != 2 {
-		t.Fatalf("%d actions and %d requests, want 2 of each: the pre-push check makes none", actions, requests)
+	if asked != 2 || requests != 2 || checks != 1 {
+		t.Fatalf("%d actions asked, %d requests and %d pre-push checks allowed by ada, want 2, 2 and 1: the pre-push check asks nothing",
+			asked, requests, checks)
 	}
 
 	// One allowed push covers one pre-push check: the second is held.
@@ -552,7 +555,8 @@ func TestReview_OwnerDecides(t *testing.T) {
 	g.decideHeld(t, n, mark, prePush, "no")
 	g.WaitState(t, n, "idle")
 	var held int
-	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_guard_actions WHERE task_number = ? AND summary = ?`, n, prePush).Scan(&held)
+	_ = g.DB().SqlDB.QueryRow(`SELECT COUNT(*) FROM outpost_guard_actions WHERE task_number = ? AND summary = ?
+		AND request_id IS NOT NULL`, n, prePush).Scan(&held)
 	if held != 2 {
 		t.Fatalf("%d pre-push checks held, want 2: the two pushes' second and the script's", held)
 	}
