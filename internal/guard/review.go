@@ -405,7 +405,9 @@ func RegisterAnswers() {
 // EndTask refuses task n's undecided actions for the reason and cancels
 // their requests: its task or its session ended.
 func EndTask(ctx context.Context, db *sql.DB, n int64, reason string) {
-	endWhere(ctx, db, `task_number = ? AND state IN ('held', 'asked')`, reason, n)
+	if err := endWhere(ctx, db, `task_number = ? AND state IN ('held', 'asked')`, reason, n); err != nil {
+		slog.Warn("refusing the actions of an ended task", "task", n, "error", err)
+	}
 }
 
 // RecoverAtStart refuses every undecided action a stopped server left,
@@ -418,7 +420,6 @@ func endWhere(ctx context.Context, db *sql.DB, where, reason string, args ...any
 	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(request_id, '') FROM outpost_guard_actions WHERE `+where+
 		` ORDER BY created_at, rowid`, args...)
 	if err != nil {
-		slog.Warn("reading the undecided actions", "error", err)
 		return err
 	}
 	type pending struct{ id, request string }

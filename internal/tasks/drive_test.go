@@ -176,7 +176,6 @@ func TestDrive_TurnOnDriversAccount(t *testing.T) {
 	s.SendMessage(t, s.D.Key, n, "from d", "")
 	s.waitEcho(t, n, "from d")
 	checkTurn(t, turnBefore(t, s.transcriptOf(t, n), "from d"), s.D.ID, "d", key.ID, "api_key", true)
-	execs = s.agentExecs(n)
 	if got, _ := s.Tasks().Credential(context.Background(), n, "ANTHROPIC_API_KEY"); got != servertest.TeamKeyCredential("claude-code", "shared") {
 		t.Fatalf("d's turn ran with %q, want the team key", got)
 	}

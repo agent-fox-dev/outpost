@@ -36,12 +36,13 @@ commit; the server's `GET /version` adds the build time. Override them with
 |---|---|
 | `make build` | Builds `bin/outpost` |
 | `make install` | Installs `outpost` with `go install` |
-| `make check` | `make fmt`, `lint`, `test` and `build`; run it before committing |
+| `make check` | `make fmt`, `lint`, `golangci-lint`, `test` and `build`; run it before committing |
 | `make test` | `go test ./... -count=1`, then the UI's vitest checks |
 | `make coverage` | The Go tests with a coverage profile in `coverage.txt`, and its summary per function |
 | `make fmt` | `gofmt -w` on every tracked Go file |
 | `make vet` | `go vet -tags gitlab_live ./...` |
 | `make lint` | `make vet`, the UI's `tsc`, `eslint` and `prettier --check`, then `make ui-check` |
+| `make golangci-lint` | `golangci-lint run` with the rules of `.golangci.yml`, the `podman` and `gitlab_live` tests included; skipped with a note when golangci-lint is not installed |
 | `make doc` | Writes `go doc -all` of the public packages (`api`, `cmd/outpost`) to `docs/generated/` |
 | `make tidy` | `go mod tidy` |
 | `make clean` | Removes `bin/` and `coverage.txt` |

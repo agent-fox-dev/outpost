@@ -241,7 +241,7 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	}
 	s, err := build(ctx, cfg, db, opts, stdout)
 	if err != nil {
-		db.Close()
+		_ = db.Close() // the build's error is the one to report
 		return nil, startErr(err)
 	}
 	return s, nil

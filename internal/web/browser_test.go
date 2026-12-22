@@ -103,12 +103,6 @@ func storage(b *webtest.B, which, key string) string {
 	return *v
 }
 
-func path(b *webtest.B) string {
-	var p string
-	b.Eval("location.pathname", &p)
-	return p
-}
-
 func TestSignIn(t *testing.T) {
 	gh2 := testutil.NewFakeOAuth(t)
 	f := newFixture(t, servertest.WithOAuthProvider("gh2", gh2))
@@ -1489,7 +1483,7 @@ func TestSettings(t *testing.T) {
 		if !c.want(got) || len(got) != 1 {
 			t.Errorf("saving %s sent %v", c.field, got)
 		}
-		bob.Until(fmt.Sprintf(`[...document.querySelectorAll('[data-sonner-toast]')].some(e => e.innerText.includes('Saved'))`))
+		bob.Until(`[...document.querySelectorAll('[data-sonner-toast]')].some(e => e.innerText.includes('Saved'))`)
 	}
 	if got := saved(t, bob, "paused", "Pause", http.MethodPatch, ws); got["paused"] != true || len(got) != 1 {
 		t.Errorf("Pause sent %v", got)

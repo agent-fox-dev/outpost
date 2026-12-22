@@ -112,7 +112,7 @@ providers and what to back up.
 
 ```sh
 make          # list the targets
-make check    # gofmt, lint, test and build: run it before committing
+make check    # gofmt, lint, golangci-lint, test and build: run it before committing
 make test     # Go tests, then the UI's checks
 make ui       # rebuild the web UI into internal/web/dist
 ```

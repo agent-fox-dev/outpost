@@ -231,7 +231,9 @@ func nextAfImpl() (agenttest.AfImpl, error) {
 		}
 		used := 0
 		if data, err := os.ReadFile(path + ".used"); err == nil {
-			fmt.Sscan(strings.TrimSpace(string(data)), &used)
+			if _, err := fmt.Sscan(strings.TrimSpace(string(data)), &used); err != nil {
+				return agenttest.AfImpl{}, fmt.Errorf("the queue's counter is not a number: %w", err)
+			}
 		}
 		if used < len(entries) {
 			if err := os.WriteFile(path+".used", []byte(fmt.Sprint(used+1)), 0o644); err != nil {

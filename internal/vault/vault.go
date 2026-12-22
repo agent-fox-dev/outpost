@@ -70,12 +70,11 @@ func create(path string) ([]byte, error) {
 	}
 	if _, err := f.Write(key); err != nil {
 		f.Close()
-		os.Remove(path)
-		return nil, fmt.Errorf("writing the secret key: %w", err)
+		// A key file left half written would be read at the next start.
+		return nil, fmt.Errorf("writing the secret key: %w", errors.Join(err, os.Remove(path)))
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(path)
-		return nil, fmt.Errorf("writing the secret key: %w", err)
+		return nil, fmt.Errorf("writing the secret key: %w", errors.Join(err, os.Remove(path)))
 	}
 	return key, nil
 }

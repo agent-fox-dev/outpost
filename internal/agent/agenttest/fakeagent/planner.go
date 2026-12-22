@@ -109,8 +109,9 @@ func plan(text string) string {
 		if err := revise(revised, findings); err != nil {
 			return "af-spec: " + err.Error()
 		}
-		git("add", ".specs")
-		git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", "docs: revise "+filepath.Base(revised))
+		if err := commitSpecs("docs: revise " + filepath.Base(revised)); err != nil {
+			return "af-spec: " + err.Error()
+		}
 	}
 	if revised == "" && !strings.HasPrefix(outcome, "refused_") {
 		if script.Fixture != "none" {
@@ -118,8 +119,9 @@ func plan(text string) string {
 				return "af-spec: " + err.Error()
 			}
 			if !script.Dirty {
-				git("add", ".specs")
-				git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", "docs: specify "+name)
+				if err := commitSpecs("docs: specify " + name); err != nil {
+					return "af-spec: " + err.Error()
+				}
 			}
 		}
 	}
@@ -195,6 +197,21 @@ func git(args ...string) error {
 	return cmd.Run()
 }
 
+// commitSpecs commits the spec root with the message, and nothing when no
+// file of it changed.
+func commitSpecs(msg string) error {
+	if err := git("add", ".specs"); err != nil {
+		return fmt.Errorf("git add: %w", err)
+	}
+	if git("diff", "--cached", "--quiet") == nil {
+		return nil
+	}
+	if err := git("-c", "user.name=fake", "-c", "user.email=fake@agent.test", "commit", "--quiet", "-m", msg); err != nil {
+		return fmt.Errorf("git commit: %w", err)
+	}
+	return nil
+}
+
 // reviewPackage answers the next entry of the review file in HOME, and
 // agrees when there is none.
 func reviewPackage() string {
@@ -207,7 +224,9 @@ func reviewPackage() string {
 	}
 	used := 0
 	if data, err := os.ReadFile(path + ".used"); err == nil {
-		fmt.Sscan(string(data), &used)
+		if _, err := fmt.Sscan(string(data), &used); err != nil {
+			return "review: the counter is not a number: " + err.Error()
+		}
 	}
 	if used >= len(answers) {
 		return `{"verdict":"agree","findings":[]}`
