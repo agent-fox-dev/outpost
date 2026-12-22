@@ -1603,8 +1603,11 @@ func TestE2E_WebTask(t *testing.T) {
 	b.Until(`location.pathname === '/ui/tasks'`)
 	var key string
 	b.Eval(`localStorage.getItem('outpost.key') ?? ''`, &key)
-	if key == "" {
-		t.Fatal("signing in left no API key in localStorage")
+	var who struct {
+		Username string `json:"username"`
+	}
+	if status := getJSON(t, j.s.url+"/api/v1/user", key, &who); status != http.StatusOK || who.Username != "mia" {
+		t.Fatalf("the key in localStorage answers %d as %q, want mia's", status, who.Username)
 	}
 	b.Open(fmt.Sprintf("/ui/tasks/%d", created.Number))
 	b.WaitText("echo: start")

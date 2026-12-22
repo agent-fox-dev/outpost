@@ -3,7 +3,7 @@
   "spec_id": "19",
   "spec_name": "web_ui_on_design_system",
   "schema_version": 3,
-  "updated_at": "2026-12-22T07:56:53Z",
+  "updated_at": "2026-12-22T08:03:09Z",
   "activation": {
     "profile": "full",
     "intent_hash": "93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d",
@@ -1058,7 +1058,45 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_WebTask",
+              "passed": {
+                "at": "2026-12-22T08:03:02Z",
+                "tree": "d9f21d2983a487b9f77742f1a7b74f0711b82660"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "0604457276d693711504dc41dfba43dd163aa05e82be4120c8dfaab7b21c4146"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_WebDecision",
+              "passed": {
+                "at": "2026-12-22T08:03:02Z",
+                "tree": "d9f21d2983a487b9f77742f1a7b74f0711b82660"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "0604457276d693711504dc41dfba43dd163aa05e82be4120c8dfaab7b21c4146"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
