@@ -364,8 +364,14 @@ func (l *Local) run(ctx context.Context, spec engine.RunSpec, mounts map[string]
 	pgid := cmd.Process.Pid
 	killGroup := func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	// Wait's error is dropped: the exit code comes from ProcessState, and a
+	// command whose background children hold its output past WaitDelay
+	// answers ErrWaitDelay, which a container's command may do.
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
 	var timeout <-chan time.Time
 	if spec.Timeout > 0 {
 		timer := time.NewTimer(spec.Timeout)

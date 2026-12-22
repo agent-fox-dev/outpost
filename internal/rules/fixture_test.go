@@ -49,19 +49,18 @@ type fixture struct {
 
 	admin, a, b member
 
-	p      *fakeparley.Hub
-	g      *fakegithub.Hub
-	q      *gitrepo.Repo
-	qURL   string
-	gRepo  *gitrepo.Repo
-	pRepo  *gitrepo.Repo
-	task1  int64
-	task3  int64
-	task4  int64
-	item1  int64
-	d      string
-	r, r4  string
-	stamps int
+	p     *fakeparley.Hub
+	g     *fakegithub.Hub
+	q     *gitrepo.Repo
+	qURL  string
+	gRepo *gitrepo.Repo
+	pRepo *gitrepo.Repo
+	task1 int64
+	task3 int64
+	task4 int64
+	item1 int64
+	d     string
+	r, r4 string
 }
 
 // newFixture starts the server with the options and builds the fixture.

@@ -58,8 +58,18 @@ lint: web-deps vet ## Vet the Go code, lint the UI and check its build is curren
 	npm --prefix web run lint
 	$(MAKE) ui-check
 
+# The build tags take in the Podman and live GitLab tests; .golangci.yml
+# holds the rules.
+.PHONY: golangci-lint
+golangci-lint: ## Run golangci-lint if installed, otherwise skip
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run --build-tags podman,gitlab_live ./...; \
+	else \
+		echo "golangci-lint not installed; skipping (see https://golangci-lint.run)"; \
+	fi
+
 .PHONY: check
-check: fmt lint test build ## Run fmt, lint, test and build - use before committing
+check: fmt lint golangci-lint test build ## Run fmt, lint, golangci-lint, test and build - use before committing
 
 # Only cmd/ and api/ are public: everything under internal/ is left out.
 .PHONY: doc

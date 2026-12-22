@@ -39,11 +39,10 @@ type fixture struct {
 	clock *servertest.Clock
 	speca *agenttest.Speca
 	// volumes holds the local engine's volumes by name.
-	volumes       string
-	admin, a, b   member
-	repoW, repoV  *gitrepo.Repo
-	wID, vID      string
-	workspaceRefs map[string]string
+	volumes      string
+	admin, a, b  member
+	repoW, repoV *gitrepo.Repo
+	wID, vID     string
 }
 
 func newFixture(t *testing.T, opts ...servertest.Option) *fixture {

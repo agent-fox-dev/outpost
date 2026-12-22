@@ -170,10 +170,9 @@ func TestRegister_GitLabFails(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	type row struct {
-		name   string
-		setup  func(g *fakegitlab.Hub, b map[string]any)
-		status int
-		msg    string
+		name  string
+		setup func(g *fakegitlab.Hub, b map[string]any)
+		msg   string
 		// later is the request of a check after the failing one, which the
 		// fake must not see; "" when none is asked.
 		later  string

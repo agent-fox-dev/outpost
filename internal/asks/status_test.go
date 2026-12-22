@@ -52,12 +52,6 @@ func (f *fixture) insert(t tb, rows ...row) {
 	}
 }
 
-// setState stores task n's state as it is; archived also sets archived_at.
-func (f *fixture) setState(t tb, n int64, state string) {
-	t.Helper()
-	f.setHeld(t, n, state, "")
-}
-
 // setHeld sets task n's state, held by the member heldBy ("" for none).
 func (f *fixture) setHeld(t tb, n int64, state, heldBy string) {
 	t.Helper()
