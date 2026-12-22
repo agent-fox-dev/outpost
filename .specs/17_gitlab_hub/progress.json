@@ -3,7 +3,7 @@
   "spec_id": "17",
   "spec_name": "gitlab_hub",
   "schema_version": 3,
-  "updated_at": "2026-12-22T03:50:24Z",
+  "updated_at": "2026-12-22T03:57:17Z",
   "activation": {
     "profile": "full",
     "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
@@ -155,7 +155,98 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_Issues",
+              "failed": {
+                "at": "2026-12-22T03:52:23Z",
+                "tree": "bc36f350701b899ea2c0f97236bf78de2e40ac15",
+                "commit": "f81092aacde00e090164f83f878a5f80072d97de",
+                "patch": "b49eb03f6129a6bfed2068cb04b7e2a8345b3542cc48280f52ec9c5c8c0f0121"
+              },
+              "passed": {
+                "at": "2026-12-22T03:57:03Z",
+                "tree": "0a13f2204197b599a3efc7a6d7875be9d78528e0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "67119a9dc9e84cfe85989aa2ae1782fdb3b8db9a3171490f8c495808f6df5ace"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_ProjectPathAndPages",
+              "failed": {
+                "at": "2026-12-22T03:52:23Z",
+                "tree": "bc36f350701b899ea2c0f97236bf78de2e40ac15",
+                "commit": "f81092aacde00e090164f83f878a5f80072d97de",
+                "patch": "b49eb03f6129a6bfed2068cb04b7e2a8345b3542cc48280f52ec9c5c8c0f0121"
+              },
+              "passed": {
+                "at": "2026-12-22T03:57:03Z",
+                "tree": "0a13f2204197b599a3efc7a6d7875be9d78528e0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "67119a9dc9e84cfe85989aa2ae1782fdb3b8db9a3171490f8c495808f6df5ace"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "no_red": "tasks 1 and 2 built the error reading (gitLabMessage, the caller's deadline) and Land's mapping this test checks; it passed on its first run, before this task changed any implementation file",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_Errors",
+              "passed": {
+                "at": "2026-12-22T03:57:03Z",
+                "tree": "0a13f2204197b599a3efc7a6d7875be9d78528e0"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "67119a9dc9e84cfe85989aa2ae1782fdb3b8db9a3171490f8c495808f6df5ace"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/hub/gitlab.go",
+          "sha256": "8b75f36186ad06d43a5cc48baa81dfbe5a17fc98fb74248469890e71ffb6aa4d"
+        },
+        {
+          "path": "internal/hub/gitlab_live_test.go",
+          "absent": true
+        },
+        {
+          "path": "internal/hub/gitlab_test.go",
+          "sha256": "67119a9dc9e84cfe85989aa2ae1782fdb3b8db9a3171490f8c495808f6df5ace"
+        },
+        {
+          "path": "internal/rules/issues.go",
+          "sha256": "89ed0a732e104c4c380626d6205eab5bd46e88ce3a8e56667ae4513868194d16"
+        },
+        {
+          "path": "internal/testutil/fakegitlab/fakegitlab.go",
+          "sha256": "8a24505722f7a449218078f6dd033ad09db4713035485ef18a2b1eb9e25f80d9"
+        }
+      ]
     },
     {
       "id": 4,

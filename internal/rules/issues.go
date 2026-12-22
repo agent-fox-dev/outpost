@@ -71,8 +71,9 @@ type told struct {
 
 // queueIssue queues in tx the update of item n's issue for what it was
 // told at at: none for an item without an issue or on plain Git, and the
-// plan's comment once per item. GitHub's done is a comment whose close is
-// queued once it is sent; Parley's is one close carrying the comment.
+// plan's comment once per item. GitHub's and GitLab's done is a comment
+// whose close is queued once it is sent; Parley's is one close carrying
+// the comment.
 func queueIssue(ctx context.Context, tx *sql.Tx, n int64, what string, at time.Time) error {
 	var it told
 	err := tx.QueryRowContext(ctx, `SELECT w.hub, i.issue, i.change, i.landed_sha, i.abandoned_by
@@ -108,7 +109,7 @@ func queueIssue(ctx context.Context, tx *sql.Tx, n int64, what string, at time.T
 		}
 	case toldDone:
 		body = fmt.Sprintf("Done in change %d, commit %s", change.Number, short(it.landed))
-		if it.hub == hub.KindGitHub {
+		if it.hub == hub.KindGitHub || it.hub == hub.KindGitLab {
 			thenClose = true
 		} else {
 			kind = updateClose

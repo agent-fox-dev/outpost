@@ -584,3 +584,25 @@ func (g *GitLab) Sync(ctx context.Context, branch string) (SyncResult, error) {
 
 // PushDefault answers PushNotNeeded: the project is origin.
 func (*GitLab) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }
+
+func (g *GitLab) issueURL(number int, rest string) string {
+	return g.url("/issues/" + strconv.Itoa(number) + rest)
+}
+
+// CommentIssue posts the body as a note on the issue.
+func (g *GitLab) CommentIssue(ctx context.Context, number int, body string) error {
+	_, err := g.call.do(ctx, http.MethodPost, g.issueURL(number, "/notes"), map[string]string{"body": body}, nil)
+	return err
+}
+
+// CloseIssue posts the comment as a note, when there is one, then closes
+// the issue.
+func (g *GitLab) CloseIssue(ctx context.Context, number int, comment string) error {
+	if comment != "" {
+		if err := g.CommentIssue(ctx, number, comment); err != nil {
+			return err
+		}
+	}
+	_, err := g.call.do(ctx, http.MethodPut, g.issueURL(number, ""), map[string]string{"state_event": "close"}, nil)
+	return err
+}
