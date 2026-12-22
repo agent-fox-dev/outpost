@@ -37,8 +37,7 @@ type GitLab struct {
 	base string // the API base URL without a final slash
 	call caller
 
-	mu       sync.Mutex
-	cloneURL string // the project's http_url_to_repo, once Reachable read it
+	mu sync.Mutex
 	// landEvery and landMax are the landing's wait for a pipeline; zero
 	// means GitLabLandPoll and GitLabLandWait.
 	landEvery, landMax time.Duration
@@ -142,19 +141,28 @@ func (g *GitLab) readProject(ctx context.Context) (gitLabProject, error) {
 	return p, err
 }
 
+// CloneURLError is Reachable's error for a project whose http_url_to_repo
+// is not the clone URL Outpost derives from the hub URL. Its text is
+// "GitLab clone URL <got> differs from <want>; set hub_url to the
+// instance's /api/v4".
+type CloneURLError struct {
+	Got, Want string
+}
+
+func (e *CloneURLError) Error() string {
+	return "GitLab clone URL " + e.Got + " differs from " + e.Want + "; set hub_url to the instance's /api/v4"
+}
+
 // Reachable reads the project, and refuses one whose http_url_to_repo is
-// not the clone URL derived from the hub URL: every package that opens the
-// hub clones from that.
+// not the clone URL derived from the hub URL with a *CloneURLError: every
+// package that opens the hub clones from that.
 func (g *GitLab) Reachable(ctx context.Context) error {
 	p, err := g.readProject(ctx)
 	if err != nil {
 		return err
 	}
-	g.mu.Lock()
-	g.cloneURL = p.HTTPURLToRepo
-	g.mu.Unlock()
 	if want := g.CloneURL(); p.HTTPURLToRepo != want {
-		return fmt.Errorf("GitLab clone URL %s differs from %s; set hub_url to the instance's /api/v4", p.HTTPURLToRepo, want)
+		return &CloneURLError{Got: p.HTTPURLToRepo, Want: want}
 	}
 	return nil
 }

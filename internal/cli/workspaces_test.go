@@ -12,6 +12,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -150,6 +151,21 @@ func TestWorkspaceCommands_CallTheirEndpoints(t *testing.T) {
 				stdin: f.github.Token() + "\r\n", method: http.MethodPost, path: "/api/v1/workspaces", body: string(body),
 				hidden: f.github.Token(), created: "id"}
 		}},
+		{"register a GitLab project with its token on stdin", func(t *testing.T) fixture {
+			name := fresh("gl")
+			path := "grp/" + name
+			lab := fakegitlab.New(t)
+			lab.SetToken("tok")
+			lab.AddProject(t, path).Commit(t, "main", map[string]string{"README.md": "# x\n"}, "readme")
+			want := workspaceBody(name, "gitlab", path)
+			want["hub_url"] = lab.APIURL()
+			want["accept_weak_policy"] = true
+			want["credential"] = "tok"
+			body, _ := json.Marshal(want)
+			return fixture{args: []string{"workspaces", "register", name, "--hub", "gitlab", "--repo", path, "--hub-url", lab.APIURL(),
+				"--default-branch", "main", "--health", healthCommand, "--image", imageFor(name), "--accept-weak-policy"}, key: adminKey,
+				stdin: "tok\n", method: http.MethodPost, path: "/api/v1/workspaces", body: string(body), hidden: "tok", created: "id"}
+		}},
 		{"list", func(*testing.T) fixture {
 			return fixture{args: []string{"workspaces", "list"}, key: f.memberKey, method: http.MethodGet, path: "/api/v1/workspaces", names: "docs"}
 		}},
@@ -266,6 +282,7 @@ func TestWorkspaceRegister_CredentialNeverAnArgument(t *testing.T) {
 			{"github with nothing on stdin", register("gh", "github", "acme/gh"), "", "no credential on stdin"},
 			{"github with a line break on stdin", register("gh", "github", "acme/gh"), "\n", "no credential on stdin"},
 			{"parley with a CRLF on stdin", register("pa", "parley", "pa"), "\r\n", "no credential on stdin"},
+			{"gitlab with nothing on stdin", register("gl", "gitlab", "grp/gl"), "", "no credential on stdin"},
 			{"github with an empty credential file", register("gh", "github", "acme/gh", "--credential-file", empty), "tok\n", empty + ": empty file"},
 			{"github with a credential flag", register("gh", "github", "acme/gh", "--credential", "TOKEN"), "tok\n", "unknown flag: --credential"},
 			{"git with a credential flag", register("gi", "git", serveRepo(t).RepoURL(), "--credential", "TOKEN"), "", "unknown flag: --credential"},

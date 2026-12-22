@@ -1,5 +1,5 @@
 // Package hub talks to the hubs that hold workspaces' repositories: Parley,
-// GitHub and plain Git. A Hub answers whether the repository is reachable
+// GitHub, GitLab and plain Git. A Hub answers whether the repository is reachable
 // with its credential, whether a branch follows origin, the landing policy
 // and its changes, the open issues, and what the hub can and cannot do.
 package hub
@@ -549,8 +549,13 @@ func Open(spec Spec) (Hub, error) {
 			return nil, errors.New("repo is required")
 		}
 		return newGit(spec), nil
+	case KindGitLab:
+		if parts := strings.Split(spec.Repo, "/"); len(parts) < 2 || slices.Contains(parts, "") {
+			return nil, fmt.Errorf("repo %q is not group/project", spec.Repo)
+		}
+		return NewGitLab(spec), nil
 	}
-	return nil, errors.New("hub must be parley, github or git")
+	return nil, errors.New("hub must be parley, github, gitlab or git")
 }
 
 // basicHeaderEnv is the environment giving git an Authorization: Basic

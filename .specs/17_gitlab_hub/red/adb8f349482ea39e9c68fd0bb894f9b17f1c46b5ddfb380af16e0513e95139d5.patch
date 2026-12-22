@@ -1,0 +1,532 @@
+diff --git a/internal/cli/workspaces_test.go b/internal/cli/workspaces_test.go
+index a4e1603..a8a50a6 100644
+--- a/internal/cli/workspaces_test.go
++++ b/internal/cli/workspaces_test.go
+@@ -12,6 +12,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/hub"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+ )
+@@ -150,6 +151,21 @@ func TestWorkspaceCommands_CallTheirEndpoints(t *testing.T) {
+ 				stdin: f.github.Token() + "\r\n", method: http.MethodPost, path: "/api/v1/workspaces", body: string(body),
+ 				hidden: f.github.Token(), created: "id"}
+ 		}},
++		{"register a GitLab project with its token on stdin", func(t *testing.T) fixture {
++			name := fresh("gl")
++			path := "grp/" + name
++			lab := fakegitlab.New(t)
++			lab.SetToken("tok")
++			lab.AddProject(t, path).Commit(t, "main", map[string]string{"README.md": "# x\n"}, "readme")
++			want := workspaceBody(name, "gitlab", path)
++			want["hub_url"] = lab.APIURL()
++			want["accept_weak_policy"] = true
++			want["credential"] = "tok"
++			body, _ := json.Marshal(want)
++			return fixture{args: []string{"workspaces", "register", name, "--hub", "gitlab", "--repo", path, "--hub-url", lab.APIURL(),
++				"--default-branch", "main", "--health", healthCommand, "--image", imageFor(name), "--accept-weak-policy"}, key: adminKey,
++				stdin: "tok\n", method: http.MethodPost, path: "/api/v1/workspaces", body: string(body), hidden: "tok", created: "id"}
++		}},
+ 		{"list", func(*testing.T) fixture {
+ 			return fixture{args: []string{"workspaces", "list"}, key: f.memberKey, method: http.MethodGet, path: "/api/v1/workspaces", names: "docs"}
+ 		}},
+@@ -266,6 +282,7 @@ func TestWorkspaceRegister_CredentialNeverAnArgument(t *testing.T) {
+ 			{"github with nothing on stdin", register("gh", "github", "acme/gh"), "", "no credential on stdin"},
+ 			{"github with a line break on stdin", register("gh", "github", "acme/gh"), "\n", "no credential on stdin"},
+ 			{"parley with a CRLF on stdin", register("pa", "parley", "pa"), "\r\n", "no credential on stdin"},
++			{"gitlab with nothing on stdin", register("gl", "gitlab", "grp/gl"), "", "no credential on stdin"},
+ 			{"github with an empty credential file", register("gh", "github", "acme/gh", "--credential-file", empty), "tok\n", empty + ": empty file"},
+ 			{"github with a credential flag", register("gh", "github", "acme/gh", "--credential", "TOKEN"), "tok\n", "unknown flag: --credential"},
+ 			{"git with a credential flag", register("gi", "git", serveRepo(t).RepoURL(), "--credential", "TOKEN"), "", "unknown flag: --credential"},
+diff --git a/internal/hub/hub_test.go b/internal/hub/hub_test.go
+index ade98cc..847a2b0 100644
+--- a/internal/hub/hub_test.go
++++ b/internal/hub/hub_test.go
+@@ -72,6 +72,8 @@ func TestOpen_NamesWithoutCallingTheHub(t *testing.T) {
+ 		{"github with hub_url", hub.Spec{Kind: hub.KindGitHub, Repo: "acme/api", HubURL: silent.URL(), Credential: []byte("t")}, silent.URL()},
+ 		{"parley", hub.Spec{Kind: hub.KindParley, Repo: "docs", HubURL: silent.URL(), Credential: []byte("t")}, silent.URL()},
+ 		{"git", hub.Spec{Kind: hub.KindGit, Repo: silent.URL() + "/repo.git"}, silent.URL() + "/repo.git"},
++		{"gitlab without hub_url", hub.Spec{Kind: hub.KindGitLab, Repo: "grp/app", Credential: []byte("t")}, "https://gitlab.com/api/v4"},
++		{"gitlab with hub_url", hub.Spec{Kind: hub.KindGitLab, Repo: "grp/sub/app", HubURL: silent.URL() + "/api/v4", Credential: []byte("t")}, silent.URL() + "/api/v4"},
+ 	}
+ 	for _, tc := range cases {
+ 		t.Run(tc.name, func(t *testing.T) {
+@@ -84,13 +86,27 @@ func TestOpen_NamesWithoutCallingTheHub(t *testing.T) {
+ 			_ = h.CloneEnv()
+ 		})
+ 	}
++	for _, tc := range []struct {
++		spec hub.Spec
++		want string
++	}{
++		{hub.Spec{Kind: hub.KindGitLab, Repo: "grp/app"}, "https://gitlab.com/grp/app.git"},
++		{hub.Spec{Kind: hub.KindGitLab, Repo: "grp/sub/app", HubURL: silent.URL() + "/api/v4"}, silent.URL() + "/grp/sub/app.git"},
++		{hub.Spec{Kind: hub.KindGitLab, Repo: "grp/app", HubURL: silent.URL() + "/gitlab/api/v4/"}, silent.URL() + "/gitlab/grp/app.git"},
++	} {
++		if got := open(t, tc.spec).CloneURL(); got != tc.want {
++			t.Errorf("CloneURL() of %+v = %q, want %q", tc.spec, got, tc.want)
++		}
++	}
+ 	time.Sleep(50 * time.Millisecond)
+ 	if n := silent.Connections(); n != 0 {
+ 		t.Fatalf("opening the hubs made %d connections", n)
+ 	}
+ 
+ 	for _, bad := range []hub.Spec{
+-		{Kind: "gitlab", Repo: "acme/api"},
++		{Kind: "svn", Repo: "acme/api"},
++		{Kind: hub.KindGitLab, Repo: "app"},
++		{Kind: hub.KindGitLab, Repo: "/grp/app"},
+ 		{Kind: "", Repo: "x"},
+ 		{Kind: hub.KindParley, Repo: "docs"},
+ 		{Kind: hub.KindGitHub, Repo: "acme"},
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index 40918d0..cc3666e 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -32,6 +32,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/brief"
+ 	"github.com/agent-fox-dev/outpost/internal/engine"
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/hub"
+ 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+ 	"github.com/agent-fox-dev/outpost/internal/items"
+ 	"github.com/agent-fox-dev/outpost/internal/notify"
+@@ -153,6 +154,9 @@ func WithEngine(e engine.Engine) Option {
+ 	return func(c *config) { c.engine, c.engineSet = e, true }
+ }
+ 
++// WithOpenHub is not implemented yet.
++func WithOpenHub(fn func(hub.Spec) (hub.Hub, error)) Option { return func(*config) {} }
++
+ // WithOptions changes the server's options after the test server set its
+ // own.
+ func WithOptions(fn func(*server.Options)) Option {
+diff --git a/internal/store/store_test.go b/internal/store/store_test.go
+index 068116b..73ca450 100644
+--- a/internal/store/store_test.go
++++ b/internal/store/store_test.go
+@@ -175,6 +175,76 @@ func TestMigrate_TranscriptTakesGuardEvents(t *testing.T) {
+ 	}
+ }
+ 
++// releasedWorkspaces is outpost_workspaces as databases held it before
++// GitLab hubs, before the columns added later.
++const releasedWorkspaces = `CREATE TABLE outpost_workspaces (
++	id TEXT NOT NULL PRIMARY KEY,
++	name TEXT NOT NULL UNIQUE,
++	hub TEXT NOT NULL CHECK (hub IN ('parley', 'github', 'git')),
++	repo TEXT NOT NULL,
++	hub_url TEXT NOT NULL,
++	credential_user TEXT NOT NULL,
++	default_branch TEXT NOT NULL,
++	health_command TEXT NOT NULL,
++	health_timeout_s INTEGER NOT NULL,
++	image TEXT NOT NULL,
++	credential BLOB,
++	items_allowed INTEGER NOT NULL,
++	items_reason TEXT NOT NULL,
++	weak_policy INTEGER NOT NULL,
++	state TEXT NOT NULL CHECK (state IN ('green', 'red', 'held')),
++	state_reason TEXT NOT NULL,
++	models TEXT NOT NULL DEFAULT '{}',
++	paused INTEGER NOT NULL DEFAULT 0,
++	hub_rules TEXT NOT NULL DEFAULT '[]',
++	created_at TEXT NOT NULL,
++	created_by TEXT REFERENCES users(id) ON DELETE SET NULL
++)`
++
++func TestMigrate_WorkspacesTakeGitLab(t *testing.T) {
++	ctx := context.Background()
++	db := openDatabase(t)
++	for _, stmt := range []string{
++		releasedWorkspaces,
++		`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command, health_timeout_s,
++			image, items_allowed, items_reason, weak_policy, state, state_reason, created_at)
++			VALUES ('w1', 'app', 'git', 'r', '', '', 'main', 'true', 60, 'i', 1, '', 0, 'green', '', '2026-01-01T00:00:00.000Z')`,
++	} {
++		if _, err := db.SqlDB.Exec(stmt); err != nil {
++			t.Fatalf("%s: %v", stmt, err)
++		}
++	}
++	for range 2 {
++		if err := store.Migrate(ctx, db.SqlDB); err != nil {
++			t.Fatalf("Migrate: %v", err)
++		}
++	}
++	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
++		health_timeout_s, image, items_allowed, items_reason, weak_policy, state, state_reason, created_at, allowed_hosts)
++		VALUES ('w2', 'lab', 'gitlab', 'grp/app', 'https://gitlab.com/api/v4', '', 'main', 'true', 60, 'i', 0, '', 0, 'green', '',
++		'2026-01-01T00:00:00.000Z', '["x"]')`); err != nil {
++		t.Fatalf("a GitLab workspace: %v", err)
++	}
++	if _, err := db.SqlDB.Exec(`UPDATE outpost_workspaces SET hub = 'svn' WHERE id = 'w2'`); err == nil {
++		t.Fatal("the widened check took the hub svn")
++	}
++	var name, hosts string
++	if err := db.SqlDB.QueryRow(`SELECT name, allowed_hosts FROM outpost_workspaces WHERE id = 'w1'`).Scan(&name, &hosts); err != nil ||
++		name != "app" || hosts != "[]" {
++		t.Fatalf("the workspace before the migration: %v %q %q", err, name, hosts)
++	}
++	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
++		owner_id, account_id, state, created_at) VALUES ('t1', 1, 't', 'w1', 'main', 'outpost/1', 'claude-code', 'm', 'p', 'u', 'a',
++		'idle', '2026-01-01T00:00:00.000Z')`); err != nil {
++		t.Fatalf("a task of the kept workspace: %v", err)
++	}
++	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
++		owner_id, account_id, state, created_at) VALUES ('t2', 2, 't', 'nope', 'main', 'outpost/2', 'claude-code', 'm', 'p', 'u', 'a',
++		'idle', '2026-01-01T00:00:00.000Z')`); err == nil {
++		t.Fatal("a task of no workspace was stored: foreign keys are off after the migration")
++	}
++}
++
+ func TestMigrate_GivesOlderTasksAProxySecret(t *testing.T) {
+ 	ctx := context.Background()
+ 	db := openDatabase(t)
+diff --git a/internal/workspaces/gitlab_test.go b/internal/workspaces/gitlab_test.go
+new file mode 100644
+index 0000000..f970da2
+--- /dev/null
++++ b/internal/workspaces/gitlab_test.go
+@@ -0,0 +1,290 @@
++package workspaces_test
++
++import (
++	"encoding/base64"
++	"net/http"
++	"slices"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/hub"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
++)
++
++const (
++	gitlabAdvice  = "turn on 'Pipelines must succeed' in the project's merge request settings"
++	noMergeCommit = "GitLab project must use merge commits"
++)
++
++// gitlabBody adds the project grp/<name> to the fake, its main holding
++// README.md, with the token tok, and returns a registration body for it.
++func gitlabBody(t *testing.T, g *fakegitlab.Hub, name string) map[string]any {
++	t.Helper()
++	g.SetToken("tok")
++	path := "grp/" + name
++	repo := g.AddProject(t, path)
++	repo.Commit(t, "main", map[string]string{"README.md": "# " + name + "\n"}, "readme")
++	b := baseBody(name, "gitlab", path)
++	b["hub_url"] = g.APIURL()
++	b["credential"] = "tok"
++	return b
++}
++
++func TestRegister_GitLab(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	g := fakegitlab.New(t)
++
++	v := f.mustRegister(t, gitlabBody(t, g, "gl"))
++	if v["hub"] != "gitlab" || v["state"] != "green" || v["guarantee"] != "people with admin rights can bypass it" ||
++		v["items_allowed"] != false || v["items_reason"] != weakReason || v["weak_policy"] != false || v["policy_advice"] != gitlabAdvice ||
++		v["hub_url"] != g.APIURL() {
++		t.Fatalf("the view %v", v)
++	}
++	if got := strs(t, v["required_checks"]); !slices.Equal(got, outpostChecks) {
++		t.Fatalf("required_checks %v, want %v", got, outpostChecks)
++	}
++	caps := v["capabilities"].(map[string]any)
++	forks := caps["forks"].(map[string]any)
++	if caps["issues"].(map[string]any)["available"] != true || caps["ci"].(map[string]any)["available"] != true ||
++		forks["available"] != false || forks["reason"] != "this hub has no forks; task branches are used" {
++		t.Fatalf("capabilities %v", caps)
++	}
++	project := g.RequestsTo(fakegitlab.RouteProject)
++	if len(project) == 0 || project[0].Path != "/api/v4/projects/grp%2Fgl" || project[0].Header.Get("Private-Token") != "tok" {
++		t.Fatalf("project requests %+v", project)
++	}
++	if b := g.RequestsTo(fakegitlab.RouteBranch); len(b) == 0 || b[0].Path != "/api/v4/projects/grp%2Fgl/repository/branches/main" {
++		t.Fatalf("branch requests %+v", b)
++	}
++	runs := f.runs(imageOf("gl"))
++	if len(runs) == 0 {
++		t.Fatal("the health check ran no container")
++	}
++	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:tok"))
++	if runs[0].Env["GIT_CONFIG_VALUE_0"] != header || runs[0].Env["GIT_CONFIG_KEY_0"] != "http.extraHeader" {
++		t.Fatalf("the clone's env %v, want the header %q", runs[0].Env, header)
++	}
++
++	g.AddIssue("grp/gl", fakegitlab.Issue{IID: 3, Title: "three"})
++	g.AddIssue("grp/gl", fakegitlab.Issue{IID: 1, Title: "one"})
++	g.AddIssue("grp/gl", fakegitlab.Issue{IID: 2, Title: "closed", State: "closed"})
++	r := f.s.Do(t, http.MethodGet, "/api/v1/workspaces/gl/issues", f.adminKey, nil)
++	if r.Status != http.StatusOK || !strings.Contains(string(r.Body), `"number":1`) || !strings.Contains(string(r.Body), `"number":3`) ||
++		strings.Contains(string(r.Body), `"closed"`) || strings.Index(string(r.Body), `"number":1`) > strings.Index(string(r.Body), `"number":3`) {
++		t.Fatalf("the issues: %d %s", r.Status, r.Body)
++	}
++
++	t.Run("weak policy accepted", func(t *testing.T) {
++		b := gitlabBody(t, g, "gl2")
++		b["accept_weak_policy"] = true
++		v := f.mustRegister(t, b)
++		if v["items_allowed"] != true || v["weak_policy"] != true || v["items_reason"] != acceptedReason {
++			t.Fatalf("the view %v", v)
++		}
++		if !audited(t, f, v["id"].(string)) {
++			t.Fatalf("no %s audit entry", weakAction)
++		}
++	})
++
++	t.Run("no merge commits", func(t *testing.T) {
++		b := gitlabBody(t, g, "gl3")
++		g.SetMergeMethod("grp/gl3", "ff")
++		v := f.mustRegister(t, b)
++		if v["items_allowed"] != false || v["items_reason"] != noMergeCommit || v["weak_policy"] != false {
++			t.Fatalf("the view %v", v)
++		}
++		b = gitlabBody(t, g, "gl4")
++		g.SetMergeMethod("grp/gl4", "rebase_merge")
++		b["accept_weak_policy"] = true
++		v = f.mustRegister(t, b)
++		if v["items_allowed"] != false || v["items_reason"] != noMergeCommit || v["weak_policy"] != true || !audited(t, f, v["id"].(string)) {
++			t.Fatalf("the view %v", v)
++		}
++	})
++
++	t.Run("clone URL differs", func(t *testing.T) {
++		b := gitlabBody(t, g, "gl5")
++		g.SetCloneURL("grp/gl5", "https://elsewhere.example/grp/gl5.git")
++		wantError(t, f.register(t, b), http.StatusBadRequest,
++			"GitLab clone URL https://elsewhere.example/grp/gl5.git differs from "+g.URL()+"/grp/gl5.git; set hub_url to the instance's /api/v4")
++		if n := f.rows(t, "gl5"); n != 0 {
++			t.Fatalf("%d workspaces stored", n)
++		}
++	})
++
++	t.Run("other hubs give no advice", func(t *testing.T) {
++		b, _ := githubBody(t, f.github, "gh-advice")
++		if v := f.mustRegister(t, b); v["policy_advice"] != "" {
++			t.Fatalf("a GitHub workspace's policy_advice %q", v["policy_advice"])
++		}
++	})
++}
++
++// audited reports whether the workspace id has the weak policy's audit
++// entry.
++func audited(t *testing.T, f *fixture, id string) bool {
++	t.Helper()
++	for _, e := range f.auditOf(t, id) {
++		if e.Action == weakAction {
++			return true
++		}
++	}
++	return false
++}
++
++func TestRegister_GitLabDefaultURL(t *testing.T) {
++	t.Parallel()
++	g := fakegitlab.New(t)
++	var mu sync.Mutex
++	var got []hub.Spec
++	s := servertest.New(t, servertest.WithOpenHub(func(spec hub.Spec) (hub.Hub, error) {
++		mu.Lock()
++		got = append(got, spec)
++		mu.Unlock()
++		spec.HubURL = g.APIURL()
++		return hub.Open(spec)
++	}))
++	_, key := s.AdminKey(t)
++	b := gitlabBody(t, g, "dflt")
++	delete(b, "hub_url")
++	r := s.Do(t, http.MethodPost, "/api/v1/workspaces", key, b)
++	var v map[string]any
++	if r.Status != http.StatusCreated {
++		t.Fatalf("registering without hub_url: %d %s", r.Status, r.Body)
++	}
++	r.JSON(t, &v)
++	if v["hub_url"] != hub.DefaultGitLabURL {
++		t.Fatalf("hub_url %v, want %s", v["hub_url"], hub.DefaultGitLabURL)
++	}
++	mu.Lock()
++	defer mu.Unlock()
++	if len(got) == 0 || got[0].HubURL != hub.DefaultGitLabURL || got[0].Kind != hub.KindGitLab {
++		t.Fatalf("the hub was opened with %+v", got)
++	}
++}
++
++func TestRegister_GitLabFails(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	type row struct {
++		name   string
++		setup  func(g *fakegitlab.Hub, b map[string]any)
++		status int
++		msg    string
++		// later is the request of a check after the failing one, which the
++		// fake must not see; "" when none is asked.
++		later  string
++		noRuns bool
++	}
++	rows := []row{
++		{name: "401", setup: func(g *fakegitlab.Hub, _ map[string]any) {
++			g.SetError(fakegitlab.RouteProject, 401, "401 Unauthorized")
++		},
++			msg: "check reachable failed: hub answered 401: 401 Unauthorized", later: fakegitlab.RouteBranch, noRuns: true},
++		{name: "404", setup: func(_ *fakegitlab.Hub, b map[string]any) { b["repo"] = "grp/missing" },
++			msg: "check reachable failed: hub answered 404: 404 Project Not Found", later: fakegitlab.RouteBranch, noRuns: true},
++		{name: "oauth error_description", setup: func(g *fakegitlab.Hub, _ map[string]any) {
++			g.SetAnswer(fakegitlab.RouteProject, 401, `{"error":"invalid_token","error_description":"Token was revoked"}`, "application/json")
++		}, msg: "check reachable failed: hub answered 401: Token was revoked", later: fakegitlab.RouteBranch, noRuns: true},
++		{name: "oauth error", setup: func(g *fakegitlab.Hub, _ map[string]any) {
++			g.SetAnswer(fakegitlab.RouteProject, 401, `{"error":"invalid_token"}`, "application/json")
++		}, msg: "check reachable failed: hub answered 401: invalid_token", later: fakegitlab.RouteBranch, noRuns: true},
++		{name: "no main", setup: func(g *fakegitlab.Hub, _ map[string]any) {
++			g.SetError(fakegitlab.RouteBranch, 404, "404 Branch Not Found")
++		}, msg: "check default_branch failed: branch main not found", noRuns: true},
++		{name: "no credential", setup: func(_ *fakegitlab.Hub, b map[string]any) { delete(b, "credential") }, msg: "credential is required for gitlab"},
++		{name: "adopt_policy", setup: func(_ *fakegitlab.Hub, b map[string]any) { b["adopt_policy"] = true }, msg: "adopt_policy applies to parley"},
++		{name: "credential_user", setup: func(_ *fakegitlab.Hub, b map[string]any) { b["credential_user"] = "me" }, msg: "credential_user applies to git"},
++	}
++	for i, tc := range rows {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			g := fakegitlab.New(t)
++			name := "glf-" + string(rune('a'+i))
++			b := gitlabBody(t, g, name)
++			tc.setup(g, b)
++			wantError(t, f.register(t, b), http.StatusBadRequest, tc.msg)
++			if n := f.rows(t, name); n != 0 {
++				t.Fatalf("%d workspaces stored", n)
++			}
++			if tc.later != "" && len(g.RequestsTo(tc.later)) != 0 {
++				t.Fatalf("a later check asked %s", tc.later)
++			}
++			if tc.noRuns && len(f.runs(imageOf(name))) != 0 {
++				t.Fatalf("the engine ran %+v", f.runs(imageOf(name)))
++			}
++		})
++	}
++
++	t.Run("accept_weak_policy elsewhere", func(t *testing.T) {
++		t.Parallel()
++		b := parleyBody(t, f.parley, "weak-parley")
++		b["accept_weak_policy"] = true
++		wantError(t, f.register(t, b), http.StatusBadRequest, "accept_weak_policy applies to github and gitlab")
++		gb, _, _ := gitBody(t, "weak-git")
++		gb["accept_weak_policy"] = true
++		wantError(t, f.register(t, gb), http.StatusBadRequest, "accept_weak_policy applies to github and gitlab")
++	})
++	t.Run("hub_url on git", func(t *testing.T) {
++		t.Parallel()
++		gb, _, _ := gitBody(t, "url-git")
++		gb["hub_url"] = "https://example.com"
++		wantError(t, f.register(t, gb), http.StatusBadRequest, "hub_url applies to parley, github and gitlab")
++	})
++	t.Run("hub svn", func(t *testing.T) {
++		t.Parallel()
++		b := baseBody("svn", "svn", "x")
++		wantError(t, f.register(t, b), http.StatusBadRequest, "hub must be parley, github, gitlab or git")
++	})
++}
++
++func TestRecheck_GitLab(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	g := fakegitlab.New(t)
++	b := gitlabBody(t, g, "rgl")
++	b["accept_weak_policy"] = true
++	f.mustRegister(t, b)
++	view := func() map[string]any {
++		r := f.s.Do(t, http.MethodGet, "/api/v1/workspaces/rgl", f.adminKey, nil)
++		var v map[string]any
++		r.JSON(t, &v)
++		return v
++	}
++
++	if r := f.recheck(t, "rgl"); r.Status != http.StatusOK {
++		t.Fatalf("recheck: %d %s", r.Status, r.Body)
++	}
++	if v := view(); v["state"] != "green" || v["items_allowed"] != true {
++		t.Fatalf("after a recheck %v", v)
++	}
++	g.SetError(fakegitlab.RouteProject, 401, "401 Unauthorized")
++	f.recheck(t, "rgl")
++	if v := view(); v["state"] != "red" || v["state_reason"] != "check reachable failed: hub answered 401: 401 Unauthorized" {
++		t.Fatalf("after a refused recheck %v", v)
++	}
++	g.SetError(fakegitlab.RouteProject, 0, "")
++	f.recheck(t, "rgl")
++	if v := view(); v["state"] != "green" || v["items_allowed"] != true {
++		t.Fatalf("after the hub answered again %v", v)
++	}
++
++	g.SetMergeMethod("grp/rgl", "ff")
++	f.recheck(t, "rgl")
++	if v := view(); v["items_allowed"] != false || v["items_reason"] != noMergeCommit || v["weak_policy"] != true {
++		t.Fatalf("after merge_method ff %v", v)
++	}
++
++	b2 := gitlabBody(t, g, "rgl2")
++	f.mustRegister(t, b2)
++	f.recheck(t, "rgl2")
++	r := f.s.Do(t, http.MethodGet, "/api/v1/workspaces/rgl2", f.adminKey, nil)
++	var v map[string]any
++	r.JSON(t, &v)
++	if v["items_allowed"] != false || v["weak_policy"] != false {
++		t.Fatalf("a recheck allowed items without the weak policy: %v", v)
++	}
++}
+diff --git a/internal/workspaces/policy_test.go b/internal/workspaces/policy_test.go
+index d17e53b..aa67a50 100644
+--- a/internal/workspaces/policy_test.go
++++ b/internal/workspaces/policy_test.go
+@@ -254,10 +254,10 @@ func TestPolicy_PlainGit(t *testing.T) {
+ 		{"accept_weak_policy on git", func(t *testing.T, name string) map[string]any {
+ 			b, _, _ := gitBody(t, name)
+ 			return b
+-		}, "accept_weak_policy", "accept_weak_policy applies to github"},
++		}, "accept_weak_policy", "accept_weak_policy applies to github and gitlab"},
+ 		{"accept_weak_policy on parley", func(t *testing.T, name string) map[string]any {
+ 			return parleyBody(t, f.parley, name)
+-		}, "accept_weak_policy", "accept_weak_policy applies to github"},
++		}, "accept_weak_policy", "accept_weak_policy applies to github and gitlab"},
+ 	}
+ 	for i, tc := range refusals {
+ 		t.Run(tc.name, func(t *testing.T) {
+diff --git a/internal/workspaces/register_test.go b/internal/workspaces/register_test.go
+index d34361d..f63f7f0 100644
+--- a/internal/workspaces/register_test.go
++++ b/internal/workspaces/register_test.go
+@@ -20,7 +20,7 @@ import (
+ // viewFields are the fields of a workspace as the API answers it.
+ var viewFields = []string{
+ 	"allowed_hosts", "capabilities", "default_branch", "guarantee", "health_command", "health_timeout_s", "hub", "hub_url",
+-	"id", "image", "items_allowed", "items_reason", "models", "name", "paused", "protected_paths", "repo",
++	"id", "image", "items_allowed", "items_reason", "models", "name", "paused", "policy_advice", "protected_paths", "repo",
+ 	"required_checks", "spec", "state", "state_reason", "warnings", "weak_policy",
+ }
+ 
+@@ -215,8 +215,7 @@ func TestRegister_RejectsBadFields(t *testing.T) {
+ 		{"empty name", "bad-name-2", "parley", func(b map[string]any) { b["name"] = "" }, "name must match ^[a-z0-9][a-z0-9-]{0,62}$"},
+ 		{"name starting with a dash", "bad-name-3", "parley", func(b map[string]any) { b["name"] = "-web" }, "name must match ^[a-z0-9][a-z0-9-]{0,62}$"},
+ 		{"name of 64 characters", "bad-name-4", "parley", func(b map[string]any) { b["name"] = strings.Repeat("a", 64) }, "name must match ^[a-z0-9][a-z0-9-]{0,62}$"},
+-		{"hub gitlab", "bad-hub-1", "parley", func(b map[string]any) { b["hub"] = "gitlab" }, "hub must be parley, github or git"},
+-		{"hub svn", "bad-hub-2", "parley", func(b map[string]any) { b["hub"] = "svn" }, "hub must be parley, github or git"},
++		{"hub svn", "bad-hub-2", "parley", func(b map[string]any) { b["hub"] = "svn" }, "hub must be parley, github, gitlab or git"},
+ 		{"empty repo", "bad-repo", "parley", func(b map[string]any) { b["repo"] = "" }, "repo is required"},
+ 		{"empty default_branch", "bad-branch", "parley", func(b map[string]any) { b["default_branch"] = "" }, "default_branch is required"},
+ 		{"empty health_command", "bad-health", "parley", func(b map[string]any) { b["health_command"] = "" }, "health_command is required"},
+@@ -278,7 +277,7 @@ func TestRegister_RejectsBadFields(t *testing.T) {
+ 		silent := gitrepo.SilentListener(t, "127.0.0.1:0")
+ 		b := baseBody("bad-git-hub-url", "git", silent.URL()+"/repo.git")
+ 		b["hub_url"] = "http://hub.example"
+-		wantError(t, f.register(t, b), http.StatusBadRequest, "hub_url applies to parley and github")
++		wantError(t, f.register(t, b), http.StatusBadRequest, "hub_url applies to parley, github and gitlab")
+ 		if silent.Connections() != 0 || len(f.runs(imageOf("bad-git-hub-url"))) != 0 || f.rows(t, "bad-git-hub-url") != 0 {
+ 			t.Errorf("a refused registration called the hub or the engine, or stored the workspace")
+ 		}

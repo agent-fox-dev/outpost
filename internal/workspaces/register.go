@@ -27,14 +27,14 @@ import (
 // The refusals of a registration, checked in this order.
 const (
 	MsgBadName            = "name must match ^[a-z0-9][a-z0-9-]{0,62}$"
-	MsgBadHub             = "hub must be parley, github or git"
+	MsgBadHub             = "hub must be parley, github, gitlab or git"
 	MsgRepoRequired       = "repo is required"
 	MsgBranchRequired     = "default_branch is required"
 	MsgHealthRequired     = "health_command is required"
 	MsgBadHealthTimeout   = "health_timeout_s must be 1 to 3600"
 	MsgImageRequired      = "image is required"
 	MsgHubURLRequired     = "hub_url is required for parley"
-	MsgHubURLApplies      = "hub_url applies to parley and github"
+	MsgHubURLApplies      = "hub_url applies to parley, github and gitlab"
 	MsgHubURLCredential   = "hub_url must not hold a credential; send it as credential"
 	MsgRepoCredential     = "repo must not hold a credential; send it as credential"
 	MsgBadHubURL          = "hub_url must be an http or https URL"
@@ -43,7 +43,7 @@ const (
 	MsgBadCredentialUser  = "credential_user must be a non-empty string"
 	MsgBadProtected       = "protected must be a list of rules"
 	MsgAdoptPolicyOnly    = "adopt_policy applies to parley"
-	MsgAcceptWeakOnly     = "accept_weak_policy applies to github"
+	MsgAcceptWeakOnly     = "accept_weak_policy applies to github and gitlab"
 	MsgBadModels          = "models must map planner, implementer or reviewer to {model, provider}"
 )
 
@@ -85,7 +85,7 @@ var roles = []string{"planner", "implementer", "reviewer"}
 
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-var hubKinds = []string{hub.KindParley, hub.KindGitHub, hub.KindGit}
+var hubKinds = []string{hub.KindParley, hub.KindGitHub, hub.KindGitLab, hub.KindGit}
 
 // ProtectRule is a path rule asked for: a glob that waits for the approval
 // of the member ApproverID, or that is blocked.
@@ -188,7 +188,7 @@ func (h *Handlers) readRegistration(c echo.Context) (*registration, error) {
 	}
 	if r.acceptWeak, ok = flag(fields, "accept_weak_policy"); !ok {
 		return nil, bad(msgBadFlag("accept_weak_policy"))
-	} else if r.acceptWeak && r.kind != hub.KindGitHub {
+	} else if r.acceptWeak && r.kind != hub.KindGitHub && r.kind != hub.KindGitLab {
 		return nil, bad(MsgAcceptWeakOnly)
 	}
 	if r.models, err = readModels(fields["models"]); err != nil {
@@ -197,8 +197,8 @@ func (h *Handlers) readRegistration(c echo.Context) (*registration, error) {
 	return r, nil
 }
 
-// readHubURL reads hub_url: required for Parley, GitHub's API base URL by
-// default for GitHub, refused for plain Git.
+// readHubURL reads hub_url: required for Parley, the API base URL by
+// default for GitHub and GitLab, refused for plain Git.
 func (r *registration) readHubURL(fields map[string]json.RawMessage) error {
 	v, present, ok := text(fields, "hub_url")
 	switch r.kind {
@@ -217,6 +217,13 @@ func (r *registration) readHubURL(fields map[string]json.RawMessage) error {
 		}
 		if v == "" {
 			v = hub.DefaultGitHubURL
+		}
+	case hub.KindGitLab:
+		if !ok {
+			return bad(MsgBadHubURL)
+		}
+		if v == "" {
+			v = hub.DefaultGitLabURL
 		}
 	}
 	u, err := url.Parse(v)
@@ -555,13 +562,17 @@ func writeRules(ctx context.Context, hb hub.Hub, r *registration) (ids, written 
 	return ids, written, nil
 }
 
-// answerCheck answers the error of the checks: a failed check 400 with its
-// message, a hub or the engine that does not answer 503 with its message
-// ("hub <name> unreachable: <reason>", "container engine unreachable:
-// <reason>").
+// answerCheck answers the error of the checks: a GitLab project whose
+// clone URL differs from the derived one 400 with that message alone, a
+// failed check 400 with its message, a hub or the engine that does not
+// answer 503 with its message ("hub <name> unreachable: <reason>",
+// "container engine unreachable: <reason>").
 func answerCheck(err error) error {
 	var ce *CheckError
+	var cu *hub.CloneURLError
 	switch {
+	case errors.As(err, &cu):
+		return bad(cu.Error())
 	case errors.As(err, &ce):
 		return bad(ce.Error())
 	case errors.Is(err, hub.ErrUnreachable), errors.Is(err, engine.ErrUnreachable):

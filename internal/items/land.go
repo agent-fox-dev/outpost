@@ -82,16 +82,30 @@ func tipUnchecked(w landingWorkspace, sync hub.SyncResult) bool {
 }
 
 // policyLacks names the check of Outpost's the workspace's policy no
-// longer requires, as the landing reads it: on GitHub only while its weak
-// policy is not accepted, on Git never; "" for none.
+// longer requires, as the landing reads it: on GitHub and GitLab only
+// while its weak policy is not accepted, on Git never; "" for none.
 func policyLacks(w landingWorkspace, p hub.Policy) string {
 	switch {
 	case w.hub == hub.KindGit:
 		return ""
-	case w.hub == hub.KindGitHub && w.weak:
+	case (w.hub == hub.KindGitHub || w.hub == hub.KindGitLab) && w.weak:
 		return ""
 	}
 	return p.MissingCheck()
+}
+
+// policyHolds is why the policy, read before a landing, holds the
+// workspace w: the hub's ItemsReason (a GitLab project that no longer
+// merges with merge commits), else "the policy no longer requires
+// <check>"; "" when it lets the landing go on.
+func policyHolds(w landingWorkspace, p hub.Policy) string {
+	if p.ItemsReason != "" {
+		return p.ItemsReason
+	}
+	if check := policyLacks(w, p); check != "" {
+		return "the policy no longer requires " + check
+	}
+	return ""
 }
 
 // WhyNotLand answers why item n may not land now, as the first condition
@@ -134,6 +148,9 @@ func whyNot(ctx context.Context, q Querier, n int64, sync *hub.SyncResult, polic
 	}
 	repair := it.RepairOf != 0
 	if policy != nil {
+		if policy.ItemsReason != "" {
+			return policy.ItemsReason, nil
+		}
 		if check := policyLacks(w, *policy); check != "" {
 			return "policy no longer requires " + check, nil
 		}
@@ -417,8 +434,8 @@ func (h *Handlers) landWorkspace(ctx context.Context, wsID string) error {
 	if err != nil {
 		return fmt.Errorf("reading the policy: %w", err)
 	}
-	if check := policyLacks(w, policy); check != "" {
-		return h.holdForPolicy(ctx, w, n, check)
+	if reason := policyHolds(w, policy); reason != "" {
+		return h.holdForPolicy(ctx, w, n, reason)
 	}
 	sync, err := hb.Sync(ctx, ws.DefaultBranch)
 	if err != nil {
@@ -851,15 +868,15 @@ func (h *Handlers) approved(ctx context.Context, ws workspaces.Session, hb hub.H
 	return false, err
 }
 
-// holdForPolicy holds the green workspace w, whose policy no longer
-// requires check, and asks every Admin about it on item n's behalf; a
-// workspace already held or red is left as it is.
-func (h *Handlers) holdForPolicy(ctx context.Context, w landingWorkspace, n int64, check string) error {
+// holdForPolicy holds the green workspace w, whose policy holds its
+// landings for the reason, and asks every Admin about it on item n's
+// behalf; a workspace already held or red is left as it is.
+func (h *Handlers) holdForPolicy(ctx context.Context, w landingWorkspace, n int64, reason string) error {
 	if w.state != workspaces.StateGreen {
 		return nil
 	}
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		return h.askPolicy(ctx, tx, w, n, "the policy no longer requires "+check)
+		return h.askPolicy(ctx, tx, w, n, reason)
 	})
 }
 
@@ -992,16 +1009,16 @@ func onPolicyAnswer(ctx context.Context, d decisions.Decision, a decisions.Answe
 			return h.askAgain(ctx, w, n, "adopting the policy failed: "+err.Error())
 		}
 	}
-	if w.hub == hub.KindGitHub {
-		// GitHub's recheck never holds a workspace, so the protection is
-		// read first: one still lacking the checks keeps it held, never
-		// green for a moment.
+	if w.hub == hub.KindGitHub || w.hub == hub.KindGitLab {
+		// GitHub's and GitLab's rechecks never hold a workspace, so the
+		// policy is read first: one still holding the landings keeps it
+		// held, never green for a moment.
 		p, err := hb.Policy(ctx)
 		if err != nil {
 			return h.askAgain(ctx, w, n, "reading the protection failed: "+err.Error())
 		}
-		if check := policyLacks(w, p); check != "" {
-			return h.askAgain(ctx, w, n, "the policy no longer requires "+check)
+		if reason := policyHolds(w, p); reason != "" {
+			return h.askAgain(ctx, w, n, reason)
 		}
 	}
 	out, err := h.workspaceHandlers().Recheck(ctx, w.id)

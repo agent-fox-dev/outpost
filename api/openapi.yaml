@@ -4174,27 +4174,38 @@ components:
       required: [name, hub, repo, default_branch, health_command, image]
       properties:
         name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
-        hub: { type: string, enum: [parley, github, git] }
+        hub: { type: string, enum: [parley, github, gitlab, git] }
         repo:
           type: string
-          description: A Parley workspace slug, a GitHub owner/name, or a Git clone URL.
+          description: |
+            A Parley workspace slug, a GitHub owner/name, a GitLab project
+            path (group/sub/project), or a Git clone URL.
         hub_url:
           type: string
           description: |
             Parley's base URL, required for parley; GitHub's API base URL,
-            https://api.github.com when left out; refused for git with 400
-            "hub_url applies to parley and github".
+            https://api.github.com when left out; GitLab's API base URL,
+            https://gitlab.com/api/v4 when left out, from which the clone
+            URL is derived (the URL without /api/v4, plus /<repo>.git; a
+            project whose http_url_to_repo differs is refused with 400
+            "GitLab clone URL <http_url_to_repo> differs from <derived>; set
+            hub_url to the instance's /api/v4"); refused for git with 400
+            "hub_url applies to parley, github and gitlab".
         default_branch: { type: string }
         health_command: { type: string, description: "Run with sh -c on a clone of the default branch." }
         health_timeout_s: { type: integer, minimum: 1, maximum: 3600, default: 600 }
         image: { type: string, description: "An OCI image holding git and sh." }
         credential:
           type: string
-          description: The hub's token, required for parley and github, optional for git; never shown again.
+          description: |
+            The hub's token, required for parley, github and gitlab
+            (a GitLab personal, project or group access token, sent in
+            PRIVATE-TOKEN and to git as Basic oauth2:<token>), optional for
+            git; never shown again.
         credential_user:
           type: string
           default: git
-          description: The user name of a Git credential sent as HTTP Basic; refused for parley and github.
+          description: The user name of a Git credential sent as HTTP Basic; refused for parley, github and gitlab.
         protected:
           type: array
           items: { $ref: "#/components/schemas/ProtectRule" }
@@ -4203,7 +4214,12 @@ components:
           description: Parley only; writes Outpost's checks into the policy's default and every rule that does not block.
         accept_weak_policy:
           type: boolean
-          description: GitHub only; allows work items although branch protection lacks Outpost's checks, and is audited.
+          description: |
+            GitHub and GitLab only (else 400 "accept_weak_policy applies to
+            github and gitlab"); allows work items although the hub's policy
+            lacks Outpost's checks, and is audited. GitLab's policy is
+            always weak: its work items need it, and a project that does not
+            merge with merge commits allows none even with it.
         models: { $ref: "#/components/schemas/Models" }
 
     Capability:
@@ -4226,11 +4242,11 @@ components:
 
     Workspace:
       type: object
-      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, capabilities, protected_paths, models, paused, allowed_hosts, spec, warnings]
+      required: [id, name, hub, repo, hub_url, default_branch, health_command, health_timeout_s, image, state, state_reason, guarantee, items_allowed, items_reason, weak_policy, required_checks, policy_advice, capabilities, protected_paths, models, paused, allowed_hosts, spec, warnings]
       properties:
         id: { type: string }
         name: { type: string }
-        hub: { type: string, enum: [parley, github, git] }
+        hub: { type: string, enum: [parley, github, gitlab, git] }
         repo: { type: string }
         hub_url: { type: string, description: "Empty for git." }
         default_branch: { type: string }
@@ -4242,14 +4258,15 @@ components:
         guarantee:
           type: string
           enum: ["nobody can bypass the policy", "people with admin rights can bypass it", "anyone with push rights can bypass it"]
-          description: Who can land a change without Outpost's checks on the hub (parley, github, git in that order).
+          description: Who can land a change without Outpost's checks on the hub (parley; github and gitlab; git in that order).
         items_allowed: { type: boolean }
         items_reason:
           type: string
           description: |
             Empty when work items are allowed, else why not ("branch
-            protection does not require Outpost's checks"); "an Admin
-            accepted the weak policy" when weak_policy.
+            protection does not require Outpost's checks", "GitLab project
+            must use merge commits"); "an Admin accepted the weak policy"
+            when weak_policy.
         weak_policy: { type: boolean }
         required_checks:
           type: array
@@ -4257,9 +4274,15 @@ components:
             The checks the hub's policy is asked to require: outpost-gate,
             outpost-review and outpost-release on parley; on github the
             three while the branch protection lacks them, as the last
-            policy check found, and empty once it requires them; empty for
-            git.
+            policy check found, and empty once it requires them; the three
+            always on gitlab; empty for git.
           items: { type: string }
+        policy_advice:
+          type: string
+          description: |
+            What to set on the hub's side: on gitlab "turn on 'Pipelines
+            must succeed' in the project's merge request settings", empty on
+            every other hub.
         capabilities:
           type: object
           required: [issues, ci, forks]

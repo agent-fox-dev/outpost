@@ -3,7 +3,7 @@
   "spec_id": "17",
   "spec_name": "gitlab_hub",
   "schema_version": 3,
-  "updated_at": "2026-12-22T03:57:17Z",
+  "updated_at": "2026-12-22T04:10:18Z",
   "activation": {
     "profile": "full",
     "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
@@ -250,7 +250,287 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "changed_after_red": "the workspaces table's hub check refused gitlab, found once registration ran: TestMigrate_WorkspacesTakeGitLab was added for its migration, and the view's field list in register_test.go gained policy_advice",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_GitLab",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/workspaces:TestRegister_GitLabDefaultURL",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/hub:TestOpen_NamesWithoutCallingTheHub",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/store:TestMigrate_WorkspacesTakeGitLab",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/workspaces:TestRegister_StoresAWorkspacePerHub",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/gitlab_test.go",
+              "red": "e21bb4149ebbce28a386a062990937ccb8007b395d37323adbab6bd482e9cc32"
+            },
+            {
+              "path": "internal/hub/hub_test.go",
+              "red": "c0370df6dc8708aa08a82999d02a93bba89c4b15855be7c2b490c91dac31940b"
+            },
+            {
+              "path": "internal/store/store_test.go",
+              "red": "ef6fc31ddb932cab4387383e3cfa1628c3d6d78ff96deeea197fda44ab9833d1"
+            },
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "5a941f5bee850aa3bcf084f3a64e0c68bb62dba218a091b0c9aee68e39915549"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRegister_GitLabFails",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/workspaces:TestRegister_RejectsBadFields",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/workspaces:TestPolicy_PlainGit",
+              "failed": {
+                "at": "2026-12-22T04:05:40Z",
+                "tree": "eca74374ec18472ba505877b364625aa8714667d",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "adb8f349482ea39e9c68fd0bb894f9b17f1c46b5ddfb380af16e0513e95139d5"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/gitlab_test.go",
+              "red": "e21bb4149ebbce28a386a062990937ccb8007b395d37323adbab6bd482e9cc32"
+            },
+            {
+              "path": "internal/workspaces/register_test.go",
+              "red": "5a941f5bee850aa3bcf084f3a64e0c68bb62dba218a091b0c9aee68e39915549"
+            },
+            {
+              "path": "internal/workspaces/policy_test.go",
+              "red": "ca354e26c15a27706aa8b598690cd3df8027f75c4107790b8761add41389938d"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/workspaces:TestRecheck_GitLab",
+              "failed": {
+                "at": "2026-12-22T04:00:33Z",
+                "tree": "a56b3c00d625125a243098cbb247c7150b939098",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "c4968e0f37e8edc831bff26debf16b8e7594f8b9ebcb68fa26d724e72a7bc225"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/workspaces/gitlab_test.go",
+              "red": "e21bb4149ebbce28a386a062990937ccb8007b395d37323adbab6bd482e9cc32"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWorkspaceCommands_CallTheirEndpoints",
+              "failed": {
+                "at": "2026-12-22T04:00:33Z",
+                "tree": "a56b3c00d625125a243098cbb247c7150b939098",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "c4968e0f37e8edc831bff26debf16b8e7594f8b9ebcb68fa26d724e72a7bc225"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            },
+            {
+              "test": "./internal/cli:TestWorkspaceRegister_CredentialNeverAnArgument",
+              "failed": {
+                "at": "2026-12-22T04:00:33Z",
+                "tree": "a56b3c00d625125a243098cbb247c7150b939098",
+                "commit": "289aee99289926cb47d67e9d83cdad0a804035a9",
+                "patch": "c4968e0f37e8edc831bff26debf16b8e7594f8b9ebcb68fa26d724e72a7bc225"
+              },
+              "passed": {
+                "at": "2026-12-22T04:10:05Z",
+                "tree": "ea2a8e546081b8b906570277481e47fa76d78027"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/workspaces_test.go",
+              "red": "25e7a2dcf3aa8ce7cca3c36b318340ac6bb2cd8cbb614a68781eec7f8a4fa0dd"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "5f2297a2dbd661fec0b62c3831302f1d025a5b6cec0adc1a25aa175037b8336e"
+        },
+        {
+          "path": "internal/cli/workspaces.go",
+          "sha256": "7d29196588a557e14d418ef94571188c96fee57051e6f415fcf1c9469978e75c"
+        },
+        {
+          "path": "internal/cli/workspaces_test.go",
+          "sha256": "25e7a2dcf3aa8ce7cca3c36b318340ac6bb2cd8cbb614a68781eec7f8a4fa0dd"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "746509f6f2b93bef7d57cc97e5e820909d4b56f6c2f379e1950ef9754e12fcb8"
+        },
+        {
+          "path": "internal/hub/hub_test.go",
+          "sha256": "c0370df6dc8708aa08a82999d02a93bba89c4b15855be7c2b490c91dac31940b"
+        },
+        {
+          "path": "internal/items/land.go",
+          "sha256": "90ab91fa056a9f3b8b780d017dc581cae974da2dddce3655dd6e1f43839890f3"
+        },
+        {
+          "path": "internal/items/repair.go",
+          "sha256": "3e5f3ab2c0dd91e02e3e5cc6d9851bfecbc45c723775aa5f9f53cae3a91e7926"
+        },
+        {
+          "path": "internal/rules/approve.go",
+          "sha256": "4abae728f27a5d9c8b4673b47652cd482b7cc7715c9437eafac2aae52ede0969"
+        },
+        {
+          "path": "internal/rules/rules.go",
+          "sha256": "a94a23e603b139849696ec8280edd376d17378e825be781d6c184939f93d2893"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "29670cb6a1e55112332ea756f99023a0caf1b5a49afacb80d04c167696faf608"
+        },
+        {
+          "path": "internal/workspaces/checks.go",
+          "sha256": "eb533ac6b8bf72b38237b30d7caf1da24c3b1eeef455ea55e2d644efa0d3a7db"
+        },
+        {
+          "path": "internal/workspaces/gitlab_test.go",
+          "sha256": "e21bb4149ebbce28a386a062990937ccb8007b395d37323adbab6bd482e9cc32"
+        },
+        {
+          "path": "internal/workspaces/policy_test.go",
+          "sha256": "ca354e26c15a27706aa8b598690cd3df8027f75c4107790b8761add41389938d"
+        },
+        {
+          "path": "internal/workspaces/register.go",
+          "sha256": "0f2b960fcffa9bd2488315b564bbbae277edcf4d9117b31c6f62ceb1c4efc016"
+        },
+        {
+          "path": "internal/workspaces/register_test.go",
+          "sha256": "87be7158f04f773ad75f6a22a9968d4d0da46f2f9321dbf56a15f94f50ed1673"
+        },
+        {
+          "path": "internal/workspaces/state.go",
+          "sha256": "30f6963727d5f671f6ff45eb8627c876809113a50c88d5804a78aed2833ef56d"
+        },
+        {
+          "path": "internal/workspaces/workspaces.go",
+          "sha256": "27b0994b4e0adfd172387af25fc1370ee673ed5d6676065c4e60357ee36f48e5"
+        }
+      ]
     },
     {
       "id": 5,

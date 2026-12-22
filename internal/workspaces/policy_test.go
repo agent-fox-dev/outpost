@@ -254,10 +254,10 @@ func TestPolicy_PlainGit(t *testing.T) {
 		{"accept_weak_policy on git", func(t *testing.T, name string) map[string]any {
 			b, _, _ := gitBody(t, name)
 			return b
-		}, "accept_weak_policy", "accept_weak_policy applies to github"},
+		}, "accept_weak_policy", "accept_weak_policy applies to github and gitlab"},
 		{"accept_weak_policy on parley", func(t *testing.T, name string) map[string]any {
 			return parleyBody(t, f.parley, name)
-		}, "accept_weak_policy", "accept_weak_policy applies to github"},
+		}, "accept_weak_policy", "accept_weak_policy applies to github and gitlab"},
 	}
 	for i, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
