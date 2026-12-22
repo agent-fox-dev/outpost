@@ -1118,7 +1118,9 @@ first, then by when they moved into landing).
   `Workspace <name> is red`, `workspace_held` `Workspace <name> is held`,
   `checkin_failed` `Check-in failed on task <n>`, and an item of theirs
   finishing (the owner) `item_done` `Item <n> is done`, its body `change
-  <c>, commit <sha7>, <t> tokens` and its link `/items/<n>`. Each is an event
+  <c>, commit <sha7>, <t> tokens` and its link `/items/<n>`. A rule that
+  did not land notifies its author `rule_failed`, and the daily brief is
+  the type `brief` (see Rules, the brief and issues). Each is an event
   `notification.<type>` `{id, type, title, body, link, browser}` on the
   member's own stream, `link` a path relative to the server's URL.
   `GET`/`PATCH /api/v1/me/notifications` (PAT scope `me:manage`) hold
@@ -1181,6 +1183,85 @@ first, then by when they moved into landing).
   /workspaces[/<ref>]`, `GET /events?task=<its task>` and `/mcp`; any other
   route answers 403 `this token is limited to task <n>`. Archive, a failed
   start and retry revoke it.
+
+## Rules, the brief and issues
+
+An answer can become a rule of the repository; each member can have a
+daily brief; the team's numbers are one request away; and an item imported
+from an issue keeps that issue told.
+
+- **Record.** `POST /api/v1/decisions/{id}/answer` and `POST
+  /api/v1/requests/{id}/answer` take `record: {form}`, `form` one of `adr`,
+  `steering` and `decision` (400 `record form must be adr, steering or
+  decision`; 400 `record does not apply to a rule decision`). After the
+  answer, Outpost writes the rule in a one-shot container of the
+  workspace's image: an ADR `docs/adr/<NNNN>-<slug>.md` (the next number,
+  `Status: accepted`, the question as its context, the answer as its
+  decision), a line of `.specs/steering.md`, or `docs/decisions/<date>-<slug>.md`.
+  It commits it as `Outpost <outpost@outpost.invalid>` with `docs: record
+  <form> <slug>` on the branch `rule-<id>` (on Parley in the fork
+  `<repo>--r<id>`), opens a change ready for review on Parley and GitHub,
+  and asks the answerer the decision `Record rule: <title>` (kind `rule`,
+  options `approve`, `revise`, `discard`), whose body is the path and the
+  text. The answer's response carries `rule` `{id, form, path, branch,
+  change, state: "proposed", ...}`, or `null` when nothing was recorded. A
+  step that fails stores no rule and leaves the notice `rule not written:
+  <step> failed: <reason>` (`clone`, `fork`, `write`, `push`, `change
+  opening`) on the task or item. `GET /api/v1/rules/{id}` answers a rule.
+- **Approve, revise, discard.** Only the rule's author answers its
+  decision (403 `only <username> can answer this rule decision`).
+  `approve` lands it: on Git Outpost merges `rule-<id>` into the default
+  branch and pushes it; on Parley and GitHub it reports `outpost-gate`,
+  `outpost-review` and `outpost-release` as passed (`rule approved by
+  <username>`) and lands the change, then on Parley pushes the default
+  branch to origin. The rule becomes `landed` with its commit. A landing
+  that fails leaves it `approved` with the reason (`land failed: merge
+  conflict`, `land failed: <hub's message>`, `push failed: ...`, `change
+  <n> has no version for <sha7>`) and notifies the author `rule_failed`
+  `Rule <n> did not land`; a failed push to origin after Parley's landing
+  leaves it `landed` with `landed; push to origin failed: <reason>`.
+  `revise` needs the new text as its comment (400 `revise needs the new
+  text as its comment`): Outpost commits the revised text on the same
+  branch and asks a new rule decision. `discard` abandons the change and
+  marks the rule `discarded`. `POST /api/v1/rules/{id}/land`, by the
+  author, lands an `approved` rule again or retries a pending push of a
+  landed one (409 `rule is landed`, 409 `rule is not approved`).
+- **The daily brief.** `PATCH /api/v1/me/brief` `{time, tz}` sets the
+  local time (`HH:MM`, or `null` to turn it off) and the time zone (400
+  `time must be HH:MM`, then 400 `unknown time zone <tz>`); a field left
+  out keeps its value. `GET /api/v1/me/brief/settings` answers `{time,
+  tz}`, off and `UTC` by default. Every minute the server sends each brief
+  due, once per local day at the first tick at or after its time (a time a
+  daylight-saving change skips comes the gap later, a repeated one at its
+  first occurrence), as the notification `brief` `Your brief for <local
+  date>`, linked to `/me/brief`. Its body: `Finished:`, a line per task of
+  the member's that finished turns (`task <n>: 3 turns finished`) and per
+  item moved to done, verifying (`landed`), planning by a revert
+  (`reverted`) or abandoned, or `nothing`; `Needs you: <open asks
+  addressed to them>`; `Spent: <tokens> tokens`, the tokens of the turns run on
+  their accounts and of their items' sessions. `GET /api/v1/me/brief`
+  answers the same over the 24 hours before now: `{from, to, text,
+  finished: [{kind, number, what}], waiting: [{type, id, title}], spent:
+  {input_tokens, output_tokens, by: [{kind, ref, tokens}]}}`.
+- **Stats.** `GET /api/v1/stats?workspace=<name>&days=<n>` (members;
+  `days` 1 to 90, default 7) answers `{from, to, days, tasks: {created,
+  finished}, items: {created, done, abandoned, reverted}, landings, tokens:
+  {input, output}, by_member: [{user: {id, username}, tokens: {input,
+  output}}]}` over `[now - days x 24 h, now]`: tasks archived count as
+  finished, landings count land attempts that landed, `by_member` lists the
+  members with tokens, most first, then by username; turns on a team key
+  count in `tokens` only. 400 `days must be 1 to 90`, 404 `workspace not
+  found`.
+- **Issues.** An item imported from an issue of Parley or GitHub tells it:
+  `Outpost item <n> plans this: change <c>` when its plan is approved (once
+  per item), `Done in change <c>, commit <sha7>` when it is done, closing
+  the issue, `Reverted: the health check failed on <sha7>` when its
+  landing is reverted, and `Abandoned by <username>` (`Outpost` for its own)
+  when it is abandoned. The updates are queued and sent every 30 seconds;
+  a failure is tried again 2, 5 and 10 minutes after the first attempt,
+  then leaves the notice `issue <n> not updated: <reason>` on the item. On
+  GitHub the close is a comment then `state: closed`, and a failing close
+  is retried without the comment. No item waits for its issue.
 
 ## The command line
 
@@ -1271,13 +1352,23 @@ outpost items note <n> <text>
 outpost items thread <n>
 outpost events [--after <id>] [--task <n>]
 outpost inbox
-outpost answer <id> <answer>
-outpost decide <id> <option> [--comment <comment>]
+outpost answer <id> <answer> [--record adr|steering|decision]
+outpost decide <id> <option> [--comment <comment>] [--record adr|steering|decision]
+outpost rules land <id>
+outpost brief
+outpost brief set [--time HH:MM] [--tz <zone>] [--off]
+outpost stats [workspace] [--days <n>]
 outpost decisions show <id>
 outpost notifications show
 outpost notifications set [--webhook <url>] [--types a,b] [--no-webhook] [--browser-on a,b] [--browser-off a,b]
 ```
 
+`decide` and `answer` with `--record` add the line `rule <id>: <path>`;
+`rules land` prints `rule <id> <state>`. `brief` prints the brief's text
+and `brief set` `brief at <time> <zone>` or `brief off (<zone>)`. `stats`
+prints `tasks created`, `tasks finished`, `items created`, `items done`,
+`items abandoned`, `items reverted`, `landings`, `tokens: <input> in,
+<output> out` and a `<username>: <tokens> tokens` line per member.
 `inbox` prints `<id> <type> task <n>: <text>` (`item <n>` for an item's)
 per request or decision under `Needs you` and `Waiting on`, a waited-on
 line ending `(waiting on <username>)`. The `items` commands and `tasks
