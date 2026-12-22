@@ -3,7 +3,7 @@
   "spec_id": "15",
   "spec_name": "rules_brief_and_issues",
   "schema_version": 3,
-  "updated_at": "2026-12-22T02:51:44Z",
+  "updated_at": "2026-12-22T02:57:40Z",
   "activation": {
     "profile": "full",
     "intent_hash": "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba",
@@ -730,7 +730,47 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the path is built by tasks 1, 2 and 6, landed before this smoke check; it drives them end to end through the binary and passes on its first run",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_RecordRule",
+              "passed": {
+                "at": "2026-12-22T02:57:33Z",
+                "tree": "f504a465f804cb6b2de9bdf677ca11c09adbb987"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "6c155fa4b288546732993309c8c7d0d202d7a2f841eab39eeea6dddbe8a60faf"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the path is built by task 5 on packages 11 to 13, landed before this smoke check; it drives them end to end through the binary and passes on its first run",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_IssueFollows",
+              "passed": {
+                "at": "2026-12-22T02:57:33Z",
+                "tree": "f504a465f804cb6b2de9bdf677ca11c09adbb987"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "6c155fa4b288546732993309c8c7d0d202d7a2f841eab39eeea6dddbe8a60faf"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

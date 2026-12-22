@@ -41,7 +41,7 @@ func localEngine() engine.Engine {
 // OUTPOST_IDLE_SCALE (a decimal multiplying the idle timeout, the 15
 // minutes without a client and the 60 minutes of a CI wait),
 // OUTPOST_SLEEP_CHECK_EVERY, OUTPOST_CHECKIN_TICK, OUTPOST_CI_POLL_EVERY
-// and OUTPOST_ITEM_TICK (Go durations). A value that does not parse is
+// OUTPOST_ITEM_TICK and OUTPOST_ISSUE_TICK (Go durations). A value that does not parse is
 // left out.
 func testOptions(o *server.Options) {
 	if v, err := strconv.ParseFloat(os.Getenv("OUTPOST_IDLE_SCALE"), 64); err == nil && v > 0 {
@@ -52,6 +52,7 @@ func testOptions(o *server.Options) {
 		"OUTPOST_CHECKIN_TICK":      &o.CheckinTick,
 		"OUTPOST_CI_POLL_EVERY":     &o.CIPollEvery,
 		"OUTPOST_ITEM_TICK":         &o.ItemTick,
+		"OUTPOST_ISSUE_TICK":        &o.IssueTick,
 	} {
 		if d, err := time.ParseDuration(os.Getenv(name)); err == nil && d > 0 {
 			*field = d
