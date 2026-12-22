@@ -4,7 +4,7 @@
 
 - **Spec:** `03_agent_accounts_secrets_and_audit` (id `03`, name `agent_accounts_secrets_and_audit`)
 - **Title:** Connect agent accounts, keep secrets and record the audit log
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T16:58:13Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

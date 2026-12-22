@@ -4,7 +4,7 @@
 
 - **Spec:** `09_permission_modes` (id `09`, name `permission_modes`)
 - **Title:** Check an agent's risky actions with a reviewer and a person in auto mode
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:43:43Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

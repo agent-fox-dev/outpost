@@ -4,7 +4,7 @@
 
 - **Spec:** `19_web_ui_on_design_system` (id `19`, name `web_ui_on_design_system`)
 - **Title:** Web UI on the design system
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T19:54:55Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

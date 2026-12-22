@@ -2,7 +2,7 @@
 spec_id: "17"
 spec_name: "gitlab_hub"
 title: "GitLab hub"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T18:38:47Z"
 intent_hash: "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65"
 contract_hash:

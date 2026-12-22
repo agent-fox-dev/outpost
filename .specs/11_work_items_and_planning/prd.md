@@ -2,7 +2,7 @@
 spec_id: "11"
 spec_name: "work_items_and_planning"
 title: "Work items and planning"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T18:03:18Z"
 intent_hash: "1ac64617bc91e7fef8ff4bc2964eb31f2dd703eb004c5ca66f40f4077fcf23ad"
 contract_hash:

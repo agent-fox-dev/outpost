@@ -2,7 +2,7 @@
 spec_id: "10"
 spec_name: "sharing_driving_and_take_over"
 title: "Share tasks with watchers and drivers, take notes and comments, and take over a task"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:51:11Z"
 intent_hash: "454124597ed597822140fbfeb196e056a878df4e7c534b0bb600bcc082599ac7"
 contract_hash:

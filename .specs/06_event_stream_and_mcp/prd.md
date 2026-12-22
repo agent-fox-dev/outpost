@@ -2,7 +2,7 @@
 spec_id: "06"
 spec_name: "event_stream_and_mcp"
 title: "Stream every change to clients and offer Outpost's operations to agents over MCP"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:21:53Z"
 intent_hash: "a06458f8a512987c938fff488540e8b7613c64b636938699287d87f1699d43a7"
 contract_hash:

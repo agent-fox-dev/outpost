@@ -2,7 +2,7 @@
 spec_id: "07"
 spec_name: "sleep_wake_and_waiting"
 title: "Let idle task containers sleep, wake them when needed, and let agents wait for time and CI"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:27:50Z"
 intent_hash: "5b675ecccf3265b9bf295262f6f48326098a874faf9b26cb4abe64f8a68af81c"
 contract_hash:

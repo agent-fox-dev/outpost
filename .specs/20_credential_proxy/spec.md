@@ -4,7 +4,7 @@
 
 - **Spec:** `20_credential_proxy` (id `20`, name `credential_proxy`)
 - **Title:** Keep agent and provider credentials out of the task container
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-20T12:33:17Z
 - **Source:** https://github.com/agent-fox-dev/outpost/issues/6

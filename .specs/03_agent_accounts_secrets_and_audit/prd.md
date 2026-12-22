@@ -2,7 +2,7 @@
 spec_id: "03"
 spec_name: "agent_accounts_secrets_and_audit"
 title: "Connect agent accounts, keep secrets and record the audit log"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T16:58:13Z"
 intent_hash: "6514767b1a135655a3f1e2af82f7e6b26db982e37db912cf427b80bd10772ca2"
 contract_hash:

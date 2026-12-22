@@ -4,7 +4,7 @@
 
 - **Spec:** `08_requests_decisions_and_notifications` (id `08`, name `requests_decisions_and_notifications`)
 - **Title:** Ask people for answers and decisions, show who is needed, and notify them
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:32:36Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

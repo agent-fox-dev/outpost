@@ -4,7 +4,7 @@
 
 - **Spec:** `05_task_sessions` (id `05`, name `task_sessions`)
 - **Title:** Run a member's agent task in its own container
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:09:32Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

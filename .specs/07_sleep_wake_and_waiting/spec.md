@@ -4,7 +4,7 @@
 
 - **Spec:** `07_sleep_wake_and_waiting` (id `07`, name `sleep_wake_and_waiting`)
 - **Title:** Let idle task containers sleep, wake them when needed, and let agents wait for time and CI
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:27:50Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

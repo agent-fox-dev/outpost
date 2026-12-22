@@ -2,7 +2,7 @@
 spec_id: "08"
 spec_name: "requests_decisions_and_notifications"
 title: "Ask people for answers and decisions, show who is needed, and notify them"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:32:36Z"
 intent_hash: "85651c5a8b1976a7351f6f48a3983ea2c2ee8aa661a25649a0cb63b4980beca3"
 contract_hash:

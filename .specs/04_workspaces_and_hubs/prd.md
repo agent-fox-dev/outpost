@@ -2,7 +2,7 @@
 spec_id: "04"
 spec_name: "workspaces_and_hubs"
 title: "Register workspaces on their hubs and show what each guarantees"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:03:50Z"
 intent_hash: "780966f849bce64a43742b044012572119796ad078456165c29e392a9250fe3b"
 contract_hash:

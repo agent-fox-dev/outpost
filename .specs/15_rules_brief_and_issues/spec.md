@@ -4,7 +4,7 @@
 
 - **Spec:** `15_rules_brief_and_issues` (id `15`, name `rules_brief_and_issues`)
 - **Title:** Rules, brief and issues
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:26:55Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

@@ -4,7 +4,7 @@
 
 - **Spec:** `13_landing_verifying_and_publishing` (id `13`, name `landing_verifying_and_publishing`)
 - **Title:** Landing, verifying and publishing
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:11:41Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md
