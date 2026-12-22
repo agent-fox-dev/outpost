@@ -673,6 +673,34 @@ var schema = []string{
 	count INTEGER NOT NULL,
 	PRIMARY KEY (team, day)
 )`,
+	// outpost_rules is an answer written down as a rule in a workspace's
+	// repository: the task (task_number) or item (item_ref) whose ask was
+	// answered, the form (adr, steering or decision), the file's path, the
+	// branch rule-<id> and the change opened from it (JSON {number, url,
+	// node_id}, NULL where the hub has none), the rule's text, its state
+	// (proposed while its author decides, approved, landed or discarded)
+	// and why it did not land (reason), the commit its landing made, the
+	// branch's head and, on Parley, the change's version of that head, the
+	// author, and the open rule decision.
+	`CREATE TABLE IF NOT EXISTS outpost_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL,
+	task_number INTEGER,
+	item_ref TEXT NOT NULL DEFAULT '',
+	form TEXT NOT NULL CHECK (form IN ('adr', 'steering', 'decision')),
+	path TEXT NOT NULL DEFAULT '',
+	branch TEXT NOT NULL DEFAULT '',
+	change TEXT,
+	text TEXT NOT NULL DEFAULT '',
+	state TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'landed', 'discarded')),
+	reason TEXT NOT NULL DEFAULT '',
+	commit_sha TEXT NOT NULL DEFAULT '',
+	head_sha TEXT NOT NULL DEFAULT '',
+	hub_version INTEGER,
+	author_id TEXT NOT NULL,
+	decision_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+)`,
 }
 
 // columns are the columns added to tables that released databases already

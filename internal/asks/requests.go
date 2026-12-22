@@ -392,10 +392,12 @@ func stringField(fields map[string]json.RawMessage, key string, v *string) bool 
 // bad is a 400 with the message.
 func bad(msg string) error { return echo.NewHTTPError(http.StatusBadRequest, msg) }
 
-// answer serves POST /requests/:id/answer {answer} for the request's
-// addressee: it is marked answered with the audit entry request.answer,
-// then the answer is sent to the task as a message by the answerer,
-// waking it when asleep.
+// answer serves POST /requests/:id/answer {answer, record} for the
+// request's addressee: it is marked answered with the audit entry
+// request.answer, then the answer is sent to the task as a message by
+// the answerer, waking it when asleep. With record {form} the answer is
+// then written down as a rule, and the view carries it as rule, null
+// when it could not be written.
 func (h *Handlers) answer(c echo.Context) error {
 	if err := apikit.RequirePermission(c, "tasks", "drive"); err != nil {
 		return err
@@ -443,6 +445,10 @@ func (h *Handlers) answer(c echo.Context) error {
 	if err := fits(a, answer); err != nil {
 		return err
 	}
+	form, err := RecordForm(fields["record"])
+	if err != nil {
+		return err
+	}
 	now := clock.From(ctx)()
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ?, answer = ?, answered_by = ?, answered_at = ?
@@ -485,7 +491,17 @@ func (h *Handlers) answer(c echo.Context) error {
 	if a, err = Load(ctx, h.DB.SqlDB, a.ID); err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, viewOfRequest(a))
+	if form == "" {
+		return c.JSON(http.StatusOK, viewOfRequest(a))
+	}
+	// The answer took effect; the rule is written after it, whatever
+	// becomes of it.
+	rule := Record(context.WithoutCancel(ctx), Recorded{Ask: a, AnswererID: me, Answer: answer, Form: form, At: now})
+	v, err := WithRule(viewOfRequest(a), rule)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, v)
 }
 
 // AnswerHandler takes the answer to a request in place of the message to
@@ -621,8 +637,11 @@ func init() {
 }
 
 // workspaceKinds are the kinds of decision an item raises about its
-// workspace, which outlive the item.
-var workspaceKinds = []any{"policy", "main_red", "origin"}
+// workspace, and its rule decisions, which outlive the item.
+var workspaceKinds = []any{"policy", "main_red", "origin", KindRule}
+
+// notWorkspaceKind leaves out the kinds workspaceKinds lists.
+var notWorkspaceKind = ` AND kind NOT IN (?` + strings.Repeat(", ?", len(workspaceKinds)-1) + `)`
 
 // keptWhileHeld are the sources whose requests outlive a takeover of
 // their item.
@@ -645,20 +664,18 @@ func CancelForHold(ctx context.Context, tx *sql.Tx, itemRef string) error {
 	if err := tellCancelled(ctx, tx, where+strings.ReplaceAll(keep, "source", "a.source"), append(args, keepArgs...)...); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?
-		AND kind NOT IN (?, ?, ?)`+keep, append(append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...), keepArgs...)...)
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?`+notWorkspaceKind+keep, append(append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...), keepArgs...)...)
 	return err
 }
 
 // CancelForItem cancels in tx every open request and decision of the item
 // itemRef, as an abandon does, but its decisions about the workspace
-// (policy, main_red and origin). No answer handler runs; the cancel hooks
+// (policy, main_red and origin) and its rule decisions. No answer handler runs; the cancel hooks
 // of its requests are told.
 func CancelForItem(ctx context.Context, tx *sql.Tx, itemRef string) error {
 	if err := tellCancelled(ctx, tx, `a.item_ref = ?`, itemRef); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?
-		AND kind NOT IN (?, ?, ?)`, append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...)...)
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?`+notWorkspaceKind, append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...)...)
 	return err
 }

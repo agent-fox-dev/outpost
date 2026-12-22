@@ -35,6 +35,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/mcp"
 	"github.com/agent-fox-dev/outpost/internal/mentions"
 	"github.com/agent-fox-dev/outpost/internal/notify"
+	"github.com/agent-fox-dev/outpost/internal/rules"
 	"github.com/agent-fox-dev/outpost/internal/secrets"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/store"
@@ -369,6 +370,12 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	// through the runner.
 	itemHandlers.Options.Context = func(ctx context.Context) context.Context { return tasks.WithRunner(ctx, runner) }
 	startItems(ctx, api, itemHandlers)
+	// The answers recorded as rules, and the rule decisions, reach the
+	// rule writer through every request's context.
+	ruleHandlers := &rules.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID,
+		Options: rules.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, Network: opts.TaskNetwork, Logger: opts.logger()}}
+	api.Echo().Use(ruleHandlers.Middleware)
+	ruleHandlers.Register(api.APIGroup())
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.

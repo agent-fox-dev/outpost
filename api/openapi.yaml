@@ -1441,6 +1441,13 @@ paths:
         already answered", "request cancelled"; 400 "answer must be one
         of: <options>", "answer must be yes or no", "answer must be 1 to
         10000 characters".
+
+        With `record` {form} the answer is written down as a rule after it
+        took effect (see `GET /rules/{id}`), and the view carries it as
+        `rule`, null when it could not be written (the task's transcript
+        then holds "rule not written: <step> failed: <reason>"); 400
+        "record form must be adr, steering or decision" refuses a record
+        without one of those forms, before anything is stored.
       requestBody:
         required: true
         content:
@@ -1450,13 +1457,20 @@ paths:
               required: [answer]
               properties:
                 answer: { type: string }
+                record: { $ref: "#/components/schemas/Record" }
       responses:
         "200":
-          description: The answered request
+          description: The answered request, with rule when record was given
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Request"
+                allOf:
+                  - $ref: "#/components/schemas/Request"
+                  - type: object
+                    properties:
+                      rule:
+                        nullable: true
+                        allOf: [{ $ref: "#/components/schemas/Rule" }]
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1506,6 +1520,14 @@ paths:
         must be one of: <options>", "comment must be at most 2000
         characters"; 409 "decision already answered: <option> by
         <username>", "decision cancelled" (its task was archived).
+
+        With `record` {form} the answer is written down as a rule after the
+        handler ran (see `GET /rules/{id}`), and the view carries it as
+        `rule`, null when it could not be written (the task's transcript or
+        the item's notices then hold "rule not written: <step> failed:
+        <reason>"). Refused before anything is stored: 400 "record form
+        must be adr, steering or decision", "record does not apply to a
+        rule decision".
       requestBody:
         required: true
         content:
@@ -1516,18 +1538,48 @@ paths:
               properties:
                 option: { type: string }
                 comment: { type: string, maxLength: 2000 }
+                record: { $ref: "#/components/schemas/Record" }
       responses:
         "200":
-          description: The answered decision
+          description: The answered decision, with rule when record was given
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Decision"
+                allOf:
+                  - $ref: "#/components/schemas/Decision"
+                  - type: object
+                    properties:
+                      rule:
+                        nullable: true
+                        allOf: [{ $ref: "#/components/schemas/Rule" }]
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+
+  /rules/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getRule
+      summary: Read a rule
+      description: |
+        A member reads a rule an answer was recorded as: its form, the file
+        it writes, the branch rule-<id> and the change opened from it
+        (null where the hub has none), its text, and its state: proposed
+        while its author decides, approved, landed or discarded, with the
+        reason it did not land. 404 "rule not found".
+      responses:
+        "200":
+          description: The rule
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /me/notifications:
     get:
@@ -4421,6 +4473,40 @@ components:
         answered_by: { $ref: "#/components/schemas/Person" }
         answered_at: { type: string, format: date-time }
 
+    Record:
+      type: object
+      description: |
+        Write the answer down as a rule: an ADR at
+        docs/adr/<NNNN>-<slug>.md, a line of .specs/steering.md, or
+        docs/decisions/<YYYY-MM-DD>-<slug>.md, on a branch rule-<id> from
+        the workspace's default branch, through a change its author
+        approves with a rule decision.
+      required: [form]
+      properties:
+        form: { type: string, enum: [adr, steering, decision] }
+    Rule:
+      type: object
+      required: [id, form, path, branch, change, state, reason, commit, text, task_number, author, created_at]
+      properties:
+        id: { type: integer }
+        form: { type: string, enum: [adr, steering, decision] }
+        path: { type: string }
+        branch: { type: string }
+        change:
+          type: object
+          nullable: true
+          properties:
+            number: { type: integer }
+            url: { type: string }
+            node_id: { type: string }
+        state: { type: string, enum: [proposed, approved, landed, discarded] }
+        reason: { type: string }
+        commit: { type: string }
+        text: { type: string }
+        task_number: { type: integer, nullable: true }
+        item_ref: { type: string }
+        author: { $ref: "#/components/schemas/Person" }
+        created_at: { type: string, format: date-time }
     Decision:
       type: object
       required: [id, kind, task_number, item_ref, title, body, options, to, state, created_at]
@@ -4428,7 +4514,7 @@ components:
         id: { type: string }
         kind:
           type: string
-          enum: [plan, blocked, review_disagreement, approval, conflict, policy, main_red, origin, session_failed, session_limit]
+          enum: [plan, blocked, review_disagreement, approval, conflict, policy, main_red, origin, session_failed, session_limit, rule]
         task_number: { type: [integer, "null"], description: "null for an item's decision." }
         item_ref: { type: [string, "null"], description: "null for a task's decision." }
         title: { type: string }

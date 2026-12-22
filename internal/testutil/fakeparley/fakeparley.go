@@ -405,6 +405,15 @@ func (h *Hub) SetError(route string, status int, message string) {
 	h.errors[route] = scripted{status: status, message: message}
 }
 
+// FailForks makes every later fork answer 500, or forks work again.
+func (h *Hub) FailForks(fail bool) {
+	status := 0
+	if fail {
+		status = http.StatusInternalServerError
+	}
+	h.SetError(RouteForks, status, "forks are failing")
+}
+
 // SetDelay makes the hub hold every later request of route for d before
 // answering it; 0 clears it.
 func (h *Hub) SetDelay(route string, d time.Duration) {

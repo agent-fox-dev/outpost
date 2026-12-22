@@ -298,6 +298,12 @@ func (h *Hub) SetError(route string, status int, message string) {
 	h.errors[route] = scripted{status: status, message: message}
 }
 
+// FailPulls makes every later pull request's creation answer status,
+// or 0 to open them again.
+func (h *Hub) FailPulls(status int) {
+	h.SetError(RouteCreatePull, status, "pull requests are failing")
+}
+
 // SetDelay makes the API hold every later request of route for d before
 // answering it; 0 clears it.
 func (h *Hub) SetDelay(route string, d time.Duration) {

@@ -3,7 +3,7 @@
   "spec_id": "15",
   "spec_name": "rules_brief_and_issues",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-22T02:07:29Z",
   "activation": {
     "profile": "full",
     "intent_hash": "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba",
@@ -15,7 +15,182 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/rules:TestRecord_Writes",
+              "failed": {
+                "at": "2026-12-22T02:07:15Z",
+                "tree": "f6d94c8f326679b0c86f5d719234ed252b8b721f",
+                "commit": "1456a3170a6fe2de3b32a57ffb9c4d2c664938a3",
+                "patch": "aa561d46f5c0baa75a3cc4ddeb2c80a64caead9ff156ae8c94a238d166ebaef8"
+              },
+              "passed": {
+                "at": "2026-12-22T02:07:25Z",
+                "tree": "90cf87e49449cdfccf38bdb0becc7f6ee2665c6b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/rules_test.go",
+              "red": "329a46c67e670845748ba4838cccacad3b94b2752f1b32eb354d4b3b67da79eb"
+            },
+            {
+              "path": "internal/rules/fixture_test.go",
+              "red": "09fe25a3b7729e0a5a0b10e716eec95f91f67a803e75ebc9418bfa2c7f329d12"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "changed_after_red": "the ADR without a comment answers abandon: reject is not an option of a plan decision",
+          "tests": [
+            {
+              "test": "./internal/rules:TestRecord_Rejects",
+              "failed": {
+                "at": "2026-12-22T01:57:27Z",
+                "tree": "ec1fde946f3a7e7f1c8b7ab5b9280cb1582be93c",
+                "commit": "1456a3170a6fe2de3b32a57ffb9c4d2c664938a3",
+                "patch": "78dd00bb88fe292d76388dc6b3762fcafa16e516122b4fdcd568167c1ce36f3e"
+              },
+              "passed": {
+                "at": "2026-12-22T02:07:25Z",
+                "tree": "90cf87e49449cdfccf38bdb0becc7f6ee2665c6b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/rules_test.go",
+              "red": "4187eaca8c4277efe7ee2000a2468ce3d6f77ab9f4e9becb41837d76c72b4758",
+              "green": "329a46c67e670845748ba4838cccacad3b94b2752f1b32eb354d4b3b67da79eb"
+            },
+            {
+              "path": "internal/rules/fixture_test.go",
+              "red": "09fe25a3b7729e0a5a0b10e716eec95f91f67a803e75ebc9418bfa2c7f329d12"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/rules:TestSlug",
+              "failed": {
+                "at": "2026-12-22T02:07:15Z",
+                "tree": "f6d94c8f326679b0c86f5d719234ed252b8b721f",
+                "commit": "1456a3170a6fe2de3b32a57ffb9c4d2c664938a3",
+                "patch": "aa561d46f5c0baa75a3cc4ddeb2c80a64caead9ff156ae8c94a238d166ebaef8"
+              },
+              "passed": {
+                "at": "2026-12-22T02:07:25Z",
+                "tree": "90cf87e49449cdfccf38bdb0becc7f6ee2665c6b"
+              }
+            },
+            {
+              "test": "./internal/rules:TestNextADR",
+              "failed": {
+                "at": "2026-12-22T02:07:15Z",
+                "tree": "f6d94c8f326679b0c86f5d719234ed252b8b721f",
+                "commit": "1456a3170a6fe2de3b32a57ffb9c4d2c664938a3",
+                "patch": "aa561d46f5c0baa75a3cc4ddeb2c80a64caead9ff156ae8c94a238d166ebaef8"
+              },
+              "passed": {
+                "at": "2026-12-22T02:07:25Z",
+                "tree": "90cf87e49449cdfccf38bdb0becc7f6ee2665c6b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/slug_test.go",
+              "red": "b381b51bf8607c72343d15b705332af8e4c173118f5df23ba8a0b06588cdd3c1"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/rules:TestRecord_Fails",
+              "failed": {
+                "at": "2026-12-22T02:07:15Z",
+                "tree": "f6d94c8f326679b0c86f5d719234ed252b8b721f",
+                "commit": "1456a3170a6fe2de3b32a57ffb9c4d2c664938a3",
+                "patch": "aa561d46f5c0baa75a3cc4ddeb2c80a64caead9ff156ae8c94a238d166ebaef8"
+              },
+              "passed": {
+                "at": "2026-12-22T02:07:25Z",
+                "tree": "90cf87e49449cdfccf38bdb0becc7f6ee2665c6b"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/rules_test.go",
+              "red": "329a46c67e670845748ba4838cccacad3b94b2752f1b32eb354d4b3b67da79eb"
+            },
+            {
+              "path": "internal/rules/fixture_test.go",
+              "red": "09fe25a3b7729e0a5a0b10e716eec95f91f67a803e75ebc9418bfa2c7f329d12"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "5576e44f12583de15aa588740ecdb4049dc1f7d46c79bb9161c65103df392b3d"
+        },
+        {
+          "path": "internal/asks/requests.go",
+          "sha256": "ee450871fa463db478fdb8ed1de3859c99e99f5864aae39a6c4b52fe50078e1e"
+        },
+        {
+          "path": "internal/decisions/decisions.go",
+          "sha256": "52fc754786149c6166d017ab69371290c161ccd5a060127f77adb7279f67d396"
+        },
+        {
+          "path": "internal/decisions/kinds.go",
+          "sha256": "6dba01b7614a8834f8826f0c3d310429713a69b0bfdf95a63d423808aba83d91"
+        },
+        {
+          "path": "internal/rules/rules.go",
+          "sha256": "93b7388778add7da632223f3c344dabcba6659e953834c98e5d10bf38d66ad85"
+        },
+        {
+          "path": "internal/rules/rules_test.go",
+          "sha256": "4187eaca8c4277efe7ee2000a2468ce3d6f77ab9f4e9becb41837d76c72b4758"
+        },
+        {
+          "path": "internal/rules/slug_test.go",
+          "sha256": "b381b51bf8607c72343d15b705332af8e4c173118f5df23ba8a0b06588cdd3c1"
+        },
+        {
+          "path": "internal/rules/template.go",
+          "absent": true
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "a9579931fa914a7619ed1afdfcebcd1a0fcf269299f19c50d6bc9890810cae2d"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "9e0cb76bb6fc74dfee0887f1d4c7611a61c2e9c4c10428644c1dbee6a2a4f2b3"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "65ffba35295a66c543c2f1a7ee68e85a0d49363aaa969f4d428861ab4e7514ad"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "8e6e4a8459ab91a996b22ce6ba1ce79094510427ddcc1382f68b251018b174ed"
+        }
+      ]
     },
     {
       "id": 2,
