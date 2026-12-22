@@ -4,8 +4,10 @@ package testutil
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,7 @@ type FakeOAuth struct {
 	identities map[string]identity // code (also the access token) → identity
 	ids        map[string]int64    // login → stable numeric id
 	next       int
+	pending    []identity // the people the next visits of /authorize sign in
 }
 
 type identity struct {
@@ -36,7 +39,7 @@ func NewFakeOAuth(t testing.TB) *FakeOAuth {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", f.token)
 	mux.HandleFunc("GET /user", f.user)
-	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /authorize", f.authorize)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -92,5 +95,43 @@ func (f *FakeOAuth) user(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"login": who.Login, "email": who.Email, "id": who.ID})
+	// The github fields, and the OpenID Connect claims for a provider of
+	// the oidc type.
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"login": who.Login, "email": who.Email, "id": who.ID,
+		"sub": fmt.Sprint(who.ID), "preferred_username": who.Login, "email_verified": true,
+	})
+}
+
+// Next chooses the person the next visit of /authorize signs in: it sends
+// the browser back to its redirect_uri with the state it was given and a
+// code for them. Without a person chosen, /authorize answers a page and
+// sends the browser nowhere.
+func (f *FakeOAuth) Next(login, email string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pending = append(f.pending, identity{Login: login, Email: email})
+}
+
+func (f *FakeOAuth) authorize(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	if len(f.pending) == 0 {
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<!doctype html><title>Fake provider</title><p>No person is chosen to sign in.</p>")
+		return
+	}
+	who := f.pending[0]
+	f.pending = f.pending[1:]
+	f.mu.Unlock()
+	back, err := url.Parse(r.URL.Query().Get("redirect_uri"))
+	if err != nil || back.Scheme == "" {
+		http.Error(w, "redirect_uri is missing", http.StatusBadRequest)
+		return
+	}
+	q := back.Query()
+	q.Set("code", f.Code(who.Login, who.Email))
+	q.Set("state", r.URL.Query().Get("state"))
+	back.RawQuery = q.Encode()
+	http.Redirect(w, r, back.String(), http.StatusFound)
 }

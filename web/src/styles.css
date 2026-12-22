@@ -1,0 +1,951 @@
+/*
+ * The design system's own styles, over the theme (theme.css: Tailwind CSS v4
+ * and shadcn/ui's variables): the defaults of plain elements, which Tailwind
+ * resets, then the frame of a page and the parts pages share. Every colour is
+ * one of the theme's variables, so light and dark follow the system. The
+ * rules sit in Tailwind's layers, so a utility on an element always wins.
+ *
+ * What only one application has goes in app.css, not here.
+ */
+
+@layer base {
+  body {
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin: 0 0 0.5rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--brand) 22%, transparent);
+  }
+
+  h1 {
+    font-size: var(--text-2xl);
+  }
+
+  h2 {
+    font-size: var(--text-xl);
+  }
+
+  h3 {
+    font-size: var(--text-base);
+  }
+
+  p,
+  ul,
+  ol,
+  dl,
+  table,
+  pre,
+  blockquote {
+    margin: 0 0 1rem;
+  }
+
+  /*
+   * The theme has no link colour: a link is the text's own colour, underlined
+   * when pointed at, and always underlined where it sits in running text.
+   */
+  a {
+    color: inherit;
+    text-underline-offset: 0.2rem;
+  }
+
+  a:hover {
+    text-decoration: underline;
+  }
+
+  :is(p, dd, .markdown) a:not([data-slot]) {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+  }
+
+  :is(p, dd, .markdown) a:not([data-slot]):hover {
+    text-decoration-color: currentColor;
+  }
+
+  strong,
+  b {
+    font-weight: 600;
+  }
+
+  hr {
+    margin: 1rem 0;
+    border-color: var(--border);
+  }
+
+  img,
+  svg,
+  video {
+    display: inline;
+    max-width: 100%;
+    vertical-align: middle;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  code,
+  samp {
+    padding: 0.2em 0.4em;
+    border-radius: var(--radius-sm);
+    background: var(--muted);
+    font-size: 85%;
+  }
+
+  pre {
+    overflow-x: auto;
+    padding: 1rem;
+    border-radius: var(--radius-md);
+    background: var(--muted);
+    font-size: 85%;
+    line-height: 1.45;
+  }
+
+  pre code {
+    padding: 0;
+    background: none;
+    font-size: inherit;
+  }
+
+  kbd {
+    display: inline-block;
+    min-width: 1.25rem;
+    padding: 0 0.3rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 0.6875rem;
+    line-height: 1.125rem;
+    text-align: center;
+    vertical-align: middle;
+  }
+
+  mark {
+    padding: 0 0.1em;
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklab, var(--brand) 20%, transparent);
+    color: inherit;
+  }
+
+  th {
+    font-weight: 600;
+    text-align: left;
+  }
+
+  /* Rendered text (.markdown) keeps its lists and quotes. */
+  .markdown ul {
+    padding-left: 1.5rem;
+    list-style: disc;
+  }
+
+  .markdown ol {
+    padding-left: 1.5rem;
+    list-style: decimal;
+  }
+
+  .markdown blockquote {
+    padding-left: 1rem;
+    border-left: 2px solid var(--border);
+    color: var(--muted-foreground);
+  }
+
+  .markdown :is(th, td) {
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border);
+  }
+}
+
+@layer components {
+  /* ── Parts shared by the pages, in the look of shadcn/ui's own. ── */
+
+  .icon {
+    flex: none;
+  }
+
+  /* The header, on one line: the mark, the tabs, then the actions (a search box, signing out). */
+  .site-header {
+    display: flex;
+    align-items: center;
+    gap: 0 0.75rem;
+    padding: 0 1rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  /* On a screen with room for it, the header stays in reach while the page scrolls. */
+  @media (min-width: 48.0625rem) and (min-height: 30rem) {
+    .site-header {
+      position: sticky;
+      z-index: 20;
+      top: 0;
+    }
+  }
+
+  .brand {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    border-radius: 50%;
+  }
+
+  /* The search box gives up its width first, down to 10rem, before the tabs lose theirs. */
+  .site-header-actions {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-left: auto;
+    /* Room for the search box at its narrowest and the sign-out button. */
+    min-width: 12.75rem;
+  }
+
+  .site-header-actions > .search {
+    flex: 0 1 28rem;
+    width: 28rem;
+    min-width: 10rem;
+  }
+
+  .site-header-actions form {
+    margin: 0;
+  }
+
+  /* The tabs: one per section, the current one underlined. */
+  .site-nav {
+    display: flex;
+    flex: 1 0.001 auto;
+    align-items: center;
+    gap: 0.25rem;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .site-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Windows too narrow for every label: the tabs show their icons only, the label as a tooltip. */
+  @media (max-width: 78rem) {
+    .site-nav-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
+  /* Phones and narrow windows: the tabs, with their labels, drop to a line of their own and scroll sideways. */
+  @media (max-width: 48rem) {
+    .site-header {
+      flex-wrap: wrap;
+      padding-top: 0.5rem;
+    }
+
+    .site-header-actions {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .site-header-actions > .search {
+      flex: 1 1 auto;
+      width: auto;
+      min-width: 0;
+    }
+
+    .site-nav {
+      flex: 1 1 100%;
+      order: 1;
+      margin: 0 -0.25rem;
+    }
+
+    .site-nav-label {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip-path: none;
+    }
+  }
+
+  .site-nav-item {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2rem;
+    margin: 0.625rem 0;
+    padding: 0 0.625rem;
+    border-radius: var(--radius-md);
+    color: var(--muted-foreground);
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+      color var(--godui-duration-fast) var(--ease-out-expo),
+      background-color var(--godui-duration-fast) var(--ease-out-expo);
+  }
+
+  .site-nav-item:hover {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .site-nav-item[aria-current]:not([aria-current='false']) {
+    color: var(--foreground);
+  }
+
+  .site-nav-item[aria-current]:not([aria-current='false'])::after {
+    content: '';
+    position: absolute;
+    right: 0.625rem;
+    bottom: -0.625rem;
+    left: 0.625rem;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--brand);
+  }
+
+  /* The page under the header. */
+  .page {
+    width: 100%;
+    max-width: 63.25rem;
+    margin: 0 auto;
+    padding: 2rem 1rem 4rem;
+  }
+
+  /* The search box: an input with its icon and the key that focuses it. */
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.25rem;
+    padding: 0 0.5rem 0 0.75rem;
+    border: 1px solid var(--input);
+    border-radius: var(--radius-md);
+    background: var(--background);
+    color: var(--muted-foreground);
+    transition: box-shadow var(--godui-duration-fast) var(--ease-out-expo);
+  }
+
+  .search:focus-within {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  .search input {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--foreground);
+  }
+
+  .search input:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  /* An item of a list of actions on a page, in the look of a menu's. */
+  .action-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border-radius: var(--radius-sm);
+    color: inherit;
+    font-size: var(--text-sm);
+    text-align: left;
+    text-decoration: none;
+    user-select: none;
+  }
+
+  .action-item:hover,
+  .action-item:focus-visible {
+    background: var(--accent);
+    color: var(--accent-foreground);
+    outline: none;
+  }
+
+  .action-item > svg {
+    color: var(--muted-foreground);
+  }
+
+  .action-item-danger,
+  .action-item-danger > svg {
+    color: var(--destructive);
+  }
+
+  .action-item-danger:hover,
+  .action-item-danger:focus-visible {
+    background: color-mix(in oklab, var(--destructive) 10%, transparent);
+    color: var(--destructive);
+  }
+
+  .notice-box {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin: 1rem 0;
+  }
+
+  .notice-box p {
+    margin: 0;
+  }
+
+  .blankslate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 3rem 2rem;
+    text-align: center;
+  }
+
+  /* A bordered list of rows. */
+  .list-box {
+    margin: 1rem 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    box-shadow: var(--shadow-surface);
+    list-style: none;
+  }
+
+  .list-box:empty {
+    display: none;
+  }
+
+  .list-row {
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .list-row:first-child {
+    border-top: 0;
+  }
+
+  /* A table of data: quiet headers, hairlines between rows, numbers in a column. */
+  .data-table {
+    width: 100%;
+    margin: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--text-sm);
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 0.5rem 0.75rem;
+    border-top: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .data-table thead th {
+    border-top: 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .data-table tbody tr:first-child :is(th, td) {
+    border-top: 0;
+  }
+
+  .data-table thead + tbody tr:first-child :is(th, td) {
+    border-top: 1px solid var(--border);
+  }
+
+  .data-table tbody tr:hover {
+    background: color-mix(in oklab, var(--muted) 50%, transparent);
+  }
+
+  .data-table .number {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .counter {
+    display: inline-block;
+    min-width: 1.25rem;
+    padding: 0 0.375rem;
+    border-radius: 9999px;
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: 1.125rem;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .form-control {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.375rem;
+    margin-bottom: 1rem;
+  }
+
+  .form-caption {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+
+  .panel {
+    margin: 1rem 0;
+  }
+
+  .panel p {
+    margin: 0;
+  }
+
+  .muted {
+    color: var(--muted-foreground);
+  }
+
+  .lead {
+    margin: 0;
+    color: var(--muted-foreground);
+    text-wrap: balance;
+  }
+
+  .notice {
+    color: var(--destructive);
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* ── The frame: the header (where you are, search, tabs) over the page. ── */
+
+  .shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+
+  .mark {
+    flex: none;
+  }
+
+  .search {
+    margin: 0;
+  }
+
+  .page:focus {
+    outline: none;
+  }
+
+  /* Reading pages keep a comfortable measure. */
+  .reading {
+    max-width: 48rem;
+    margin: 0 auto;
+  }
+
+  /*
+   * Page headings: a section page's title is only for screen readers (its tab
+   * already says it); the name of one thing (a record, a project) is a light title.
+   */
+  .page h1 {
+    margin: 0 0 1.25rem;
+    font-size: var(--text-2xl);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  .page h1 a {
+    color: var(--foreground);
+  }
+
+  .page h1 a:hover {
+    color: var(--primary);
+    text-decoration: none;
+  }
+
+  .page h2 {
+    margin: 2rem 0 0.5rem;
+    font-size: var(--text-lg);
+  }
+
+  /* What comes first on a page has no gap above it. */
+  .page > * > .visually-hidden:first-child + * {
+    margin-top: 0;
+  }
+
+  /* ── Forms and small parts. ── */
+
+  .inline-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 1rem 0;
+  }
+
+  .inline-form input {
+    flex: 1 1 12rem;
+  }
+
+  .stacked-form {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+    max-width: 28rem;
+    margin: 1rem 0;
+  }
+
+  .stacked-form button {
+    align-self: flex-start;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+
+  .secret {
+    display: block;
+    padding: 0.5rem 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  /* A label belongs to the field under it: more room above it than below. */
+  .stacked-form > label:not(:first-child) {
+    margin-top: 0.5rem;
+  }
+
+  .stacked-form > button {
+    margin-top: 0.5rem;
+  }
+
+  /* ── The sign-in page: the mark, the name and one button, on a card. ── */
+
+  .signin {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 3rem 1rem 22vh;
+  }
+
+  .signin-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+    width: min(22rem, 100%);
+    padding: 2.5rem 2rem 2rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--card);
+    box-shadow: var(--shadow-surface);
+    text-align: center;
+  }
+
+  .signin-card h1 {
+    margin: 0.5rem 0 0;
+    font-size: var(--text-2xl);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  .signin-box {
+    margin-top: 0.75rem;
+  }
+
+  .signin-box,
+  .signin-card [data-slot='alert'] {
+    align-self: stretch;
+    text-align: left;
+  }
+
+  /* ── Surfaces and small parts of a page. ── */
+
+  /* What lifts off the page: a hairline border, the surface colour and the one faint shadow. */
+  .surface {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    box-shadow: var(--shadow-surface);
+  }
+
+  /* Where there is nothing yet: a dashed outline around a blankslate or a line of text. */
+  .empty {
+    margin: 0;
+    border: 1px dashed var(--input);
+    border-radius: var(--radius-lg);
+  }
+
+  /*
+   * A line of small facts: one · another · a third. Every fact carries
+   * its dot in front, and the dot of the first one on each line falls in a
+   * strip on the left that is clipped away.
+   */
+  .meta-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0;
+    margin: 0.125rem 0 0 -1rem;
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    clip-path: inset(-0.5rem -0.5rem -0.5rem 0.75rem);
+  }
+
+  .meta-line > *::before {
+    content: '·' / '';
+    display: inline-block;
+    width: 1rem;
+    color: var(--muted-foreground);
+    font-style: normal;
+    font-weight: normal;
+    text-align: center;
+  }
+
+  /* A state in words; what is still under way takes the warning colour. */
+  .state {
+    text-transform: lowercase;
+  }
+
+  .state-pending {
+    color: var(--warning);
+  }
+
+  /* Facts as a list of names and values. */
+  .facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1rem;
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+
+  .facts dt {
+    color: var(--muted-foreground);
+  }
+
+  .facts dd {
+    min-width: 0;
+    margin: 0;
+  }
+
+  /* A page of sections one after another, each under a hairline with room above it. */
+  .sections > h2 {
+    margin-top: 2.5rem;
+    padding-top: 2rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .sections > h1 + h2,
+  .sections .danger-zone h2 {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .sections > h2 + p {
+    max-width: 40rem;
+  }
+
+  /* Where a file is dropped or chosen. */
+  .dropzone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 2rem 1rem;
+    border: 1.5px dashed var(--input);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    text-align: center;
+    transition:
+      border-color var(--godui-duration-fast) var(--ease-out-expo),
+      background var(--godui-duration-fast) var(--ease-out-expo);
+  }
+
+  .dropzone .icon {
+    color: var(--muted-foreground);
+  }
+
+  .dropzone.is-dragging {
+    border-color: var(--ring);
+    background: var(--accent);
+  }
+
+  .dropzone p {
+    margin: 0;
+  }
+
+  /* The file input is hidden; its label, a button, shows its focus. */
+  .dropzone input:focus-visible + label {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* What cannot be undone sits in a red box at the end of its page. */
+  .danger-zone {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-top: 2.5rem;
+    padding: 1rem;
+    border: 1px solid color-mix(in oklab, var(--destructive) 45%, var(--border));
+    border-radius: var(--radius-lg);
+    background: color-mix(in oklab, var(--destructive) 4%, var(--card));
+  }
+
+  .page .danger-zone h2 {
+    margin: 0;
+    color: var(--destructive);
+    font-size: var(--text-base);
+  }
+
+  .danger-zone p {
+    margin: 0;
+  }
+
+  .danger-zone input {
+    width: 100%;
+    max-width: 24rem;
+  }
+
+  /* ── Charts. ── */
+
+  /* Charts and tables side by side, two to a row (one on a phone). */
+  .chart-grid {
+    display: grid;
+    align-items: start;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem 2rem;
+  }
+
+  @media (max-width: 40rem) {
+    .chart-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* A bar chart: the bars in the accent colour, over a baseline. */
+  /* Clipped to its own box, so that its visually hidden table never widens the page. */
+  .bar-chart {
+    margin: 0;
+    contain: paint;
+  }
+
+  .bar-chart figcaption {
+    font-weight: 600;
+    padding-block-end: 0.5rem;
+  }
+
+  .bar-chart svg {
+    display: block;
+    width: 100%;
+    height: 5rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .bar-chart rect {
+    fill: var(--primary);
+  }
+
+  .bar-chart rect:hover {
+    fill: var(--primary);
+  }
+
+  .bar-chart p {
+    margin-block: 0.25rem 0;
+  }
+
+  /* The Trends section's charts: a second series in the attention colour, lines without fill. */
+  .trend-chart rect.series-1 {
+    fill: var(--muted-foreground);
+  }
+
+  .trend-chart polyline {
+    fill: none;
+    stroke: var(--primary);
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .trend-chart polyline.series-1,
+  .trend-chart polyline.series-2,
+  .trend-chart polyline.series-3,
+  .trend-chart polyline.series-4,
+  .trend-chart polyline.series-5 {
+    stroke: var(--muted-foreground);
+    stroke-dasharray: 3 2;
+  }
+
+  .trend-chart .hover-slot {
+    fill: transparent;
+  }
+
+  .trend-chart .not-recorded {
+    fill: var(--accent);
+  }
+
+  .trend-chart .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  /* The legend's keys: the first series' line is solid, the others' dashed. */
+  .trend-chart .legend-item::before {
+    content: '';
+    display: inline-block;
+    width: 1rem;
+    margin-right: 0.375rem;
+    border-top: 2px solid var(--primary);
+    vertical-align: middle;
+  }
+
+  .trend-chart .legend-item:not(.series-0)::before {
+    border-top: 2px dashed var(--muted-foreground);
+  }
+}

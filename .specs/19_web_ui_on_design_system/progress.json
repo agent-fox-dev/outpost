@@ -3,7 +3,7 @@
   "spec_id": "19",
   "spec_name": "web_ui_on_design_system",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-22T05:34:43Z",
   "activation": {
     "profile": "full",
     "intent_hash": "93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d",
@@ -15,7 +15,529 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/web:TestServe",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/web_test.go",
+              "red": "61a4c96d7774022e6d41b07870712867bd2e28919fc844fd82c2218f66cdfdea"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/web:TestSignIn",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "95e5f74ac55b64ad92ec626ae21517fa7071a4e3eda5a01c1176f565563191f8"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/web:TestInvite",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "95e5f74ac55b64ad92ec626ae21517fa7071a4e3eda5a01c1176f565563191f8"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/web:TestVitest/design-system",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/vitest_test.go",
+              "red": "54da34ec14d52f2928e8a253fe727b6dffa24a74cba529d53a41cc4f7c58b42e"
+            },
+            {
+              "path": "web/src/design-system.test.ts",
+              "red": "729f87a5de8147d8af9f47e1e6297e7c3039aab86a8bb4a5a234e8c26dd2b97c"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/web:TestVitest/design-rules",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            },
+            {
+              "test": "./internal/web:TestShell",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/vitest_test.go",
+              "red": "54da34ec14d52f2928e8a253fe727b6dffa24a74cba529d53a41cc4f7c58b42e"
+            },
+            {
+              "path": "web/src/design-rules.test.ts",
+              "red": "21e91135d1589d8bc0162b7c0bed03de59ff0c9a2be133bb43662961f24bc58b"
+            },
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "95e5f74ac55b64ad92ec626ae21517fa7071a4e3eda5a01c1176f565563191f8"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/arbitrary.tsx",
+              "red": "fe427fdc6e780ab65b415d945f4fbdfcfdda1dc6845b2b81242c06db94f52953"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/bg-palette.tsx",
+              "red": "970a3e1d142b37f0da54142e59954d37c10f6da11fe667ac7f1e03ac4c60fec2"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/border-side.tsx",
+              "red": "03bb0571e67da5a85be045a063c263dbb875f1c6b542467b2f39a9f1cd4e31e0"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/div-onclick.tsx",
+              "red": "0a630057b7289a9e4c9f06aa342150ff0dde17dbd5e473b020f64f96ca441925"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/green.css",
+              "red": "ec82405c8a649f1df0ae6b5887d8adcf27c56bc8a41df0814eb0b012c6016929"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/radix.tsx",
+              "red": "261a0fb7d49fc3bca1dbce45c88cedeee360cc0e069f8e0cd9042bfbeeb714f3"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/redefine.css",
+              "red": "13bdc57a9e278095421ed2b002434203ef344631332981af349795db5efe5896"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/site-header.tsx",
+              "red": "3668510116f5bab97e60d01d7d9ecdee45a96f112a491a821d830cf21fee81ca"
+            },
+            {
+              "path": "web/test-fixtures/design-rules/white.ts",
+              "red": "77cc8ba326590ad6860699f196646ce147ab131f89f6aa107288125ac4786935"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/web:TestColorScheme",
+              "failed": {
+                "at": "2026-12-22T05:20:45Z",
+                "tree": "1d572afbf4f22f407a9c9f707b148592aed9b42c",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "e43bf5b80b52d4d7d84b15a38402511d3da06513a894e42e2cbbf2aaab48510f"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "95e5f74ac55b64ad92ec626ae21517fa7071a4e3eda5a01c1176f565563191f8"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.8",
+          "tests": [
+            {
+              "test": "./internal/web:TestVitest/ui-check",
+              "failed": {
+                "at": "2026-12-22T05:26:00Z",
+                "tree": "5a1cc1b923c0ede4d5814594230bc240251a62be",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "8b3500d9cb18fe29cd5831eaa22d24583b84c5ef728ecaa60d7f0904d7c5551a"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            },
+            {
+              "test": "./internal/web:TestDistEmbedded",
+              "failed": {
+                "at": "2026-12-22T05:26:00Z",
+                "tree": "5a1cc1b923c0ede4d5814594230bc240251a62be",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "8b3500d9cb18fe29cd5831eaa22d24583b84c5ef728ecaa60d7f0904d7c5551a"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/vitest_test.go",
+              "red": "54da34ec14d52f2928e8a253fe727b6dffa24a74cba529d53a41cc4f7c58b42e"
+            },
+            {
+              "path": "web/scripts/ui-check.test.ts",
+              "red": "0321429c6a89c0404967f345070e68e0e21aae2438e2c6a5f8fedd72a5e9301d"
+            },
+            {
+              "path": "internal/web/web_test.go",
+              "red": "61a4c96d7774022e6d41b07870712867bd2e28919fc844fd82c2218f66cdfdea"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/web:TestVitest/api",
+              "failed": {
+                "at": "2026-12-22T05:26:00Z",
+                "tree": "5a1cc1b923c0ede4d5814594230bc240251a62be",
+                "commit": "5b6fa841db53ccf11fcc60b8185ad38b316265f8",
+                "patch": "8b3500d9cb18fe29cd5831eaa22d24583b84c5ef728ecaa60d7f0904d7c5551a"
+              },
+              "passed": {
+                "at": "2026-12-22T05:34:37Z",
+                "tree": "dd6df681b1f0d31e91a003d09aa98643f46b4b85"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/vitest_test.go",
+              "red": "54da34ec14d52f2928e8a253fe727b6dffa24a74cba529d53a41cc4f7c58b42e"
+            },
+            {
+              "path": "web/src/api.test.ts",
+              "red": "aa0c4c714a2755b9f6e89eff602a29355957d0d928a79a0aead382c9a98afb36"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": ".gitignore",
+          "sha256": "7bdec18219829190273c08b27b6ca7ee7e5ab1e8a3431e06a8ea7d94bd24ab4d"
+        },
+        {
+          "path": "Makefile",
+          "absent": true
+        },
+        {
+          "path": "go.mod",
+          "sha256": "fcfb5e48a1ae48e43faa6c62fa28fce38b5f0a8aab484564166fe1a5d7704abe"
+        },
+        {
+          "path": "go.sum",
+          "sha256": "8e71874eb11b65fdb07dc4ab80af55699f661f939dac5891176fcb69d662a899"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "cff365d0de481b8004c74f6d58be8e87cf3546e31d40904bb1cc462093dfc6a3"
+        },
+        {
+          "path": "internal/server/signin.go",
+          "sha256": "099c641dc982cd9fbb90ddba518b3b6b7704d8787989e20a89e5a520b72ea0b9"
+        },
+        {
+          "path": "internal/servertest/servertest.go",
+          "sha256": "937ae4edfc6135ac80263953e93c8eddc3cfce14bf0c696a4f31fd45ea63d1d1"
+        },
+        {
+          "path": "internal/testutil/fakeoauth.go",
+          "sha256": "be61c6e06c28fb39ee05a476700bf66963bc3a14a5c317b2bc1da203b70fe28d"
+        },
+        {
+          "path": "internal/web/browser_test.go",
+          "sha256": "95e5f74ac55b64ad92ec626ae21517fa7071a4e3eda5a01c1176f565563191f8"
+        },
+        {
+          "path": "internal/web/dist",
+          "absent": true
+        },
+        {
+          "path": "internal/web/web.go",
+          "sha256": "a7f9ca2c6fe3c01a7dbf3f8ca1a95f2c5939dd1b927778c3968a0d0f75cebb6d"
+        },
+        {
+          "path": "internal/web/web_test.go",
+          "sha256": "61a4c96d7774022e6d41b07870712867bd2e28919fc844fd82c2218f66cdfdea"
+        },
+        {
+          "path": "internal/web/webtest/webtest.go",
+          "sha256": "4d1b7c2e1b668492a44d66ded1a8c14204de37b70f0594665fd14fdefcf9e31b"
+        },
+        {
+          "path": "web/.prettierignore",
+          "sha256": "cb792fc119098234a98be94dbcc8fa77441cd0f3c7f5942b43dff98a67675b49"
+        },
+        {
+          "path": "web/.prettierrc.json",
+          "sha256": "ebe733191f06a29fdd34a4683327d9a36c008ed8da564d8e7def1c700d7463ff"
+        },
+        {
+          "path": "web/LICENSE.design-system",
+          "absent": true
+        },
+        {
+          "path": "web/components.json",
+          "absent": true
+        },
+        {
+          "path": "web/design-system.lock.json",
+          "absent": true
+        },
+        {
+          "path": "web/design-system/upstream",
+          "absent": true
+        },
+        {
+          "path": "web/eslint.config.js",
+          "sha256": "ed38ecb9ea70ec58bcb60994ceb58408f7717ae439c42351577c908278875f79"
+        },
+        {
+          "path": "web/index.html",
+          "sha256": "229b8e99f2d75c827e8cf57baa5557d15a17f588995ca46075252b0fdf02d825"
+        },
+        {
+          "path": "web/package-lock.json",
+          "sha256": "0ff7de18a7a83dfa71f73bacdd72e3ead355163eedce904d02fb4c40faf72e71"
+        },
+        {
+          "path": "web/package.json",
+          "sha256": "73e301b449f504685d7a5b6c9d4ca1714f5097d075889ee15eac21b41351921c"
+        },
+        {
+          "path": "web/public/favicon.svg",
+          "sha256": "7537148a99e15cd67a1b31aedc74397978af50e6fc77f230c4a47c70c309517c"
+        },
+        {
+          "path": "web/scripts/ui-check.mjs",
+          "sha256": "f33d92eb73e2cddf657f6ac0bf64edb14a0a124401891e75884d30f8c953fd62"
+        },
+        {
+          "path": "web/scripts/ui-check.test.ts",
+          "sha256": "2681ab8ca63d765446393e691f269a690733c71e67733f68e6e729b46c9d30b6"
+        },
+        {
+          "path": "web/src/App.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/api.test.ts",
+          "sha256": "0086a143d3468ba29af58a843b7c7275a4c1d7b556242b2daf086c37c3b1a189"
+        },
+        {
+          "path": "web/src/api.ts",
+          "sha256": "33345354921bac64acdb7dcc5f5f43495cf6855ac8bd41f3d4ab152396e6e92d"
+        },
+        {
+          "path": "web/src/app.css",
+          "absent": true
+        },
+        {
+          "path": "web/src/brand.ts",
+          "absent": true
+        },
+        {
+          "path": "web/src/components/AppShell.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/components/BarChart.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/components/Icon.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/components/ui",
+          "absent": true
+        },
+        {
+          "path": "web/src/confirm.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/design-rules.test.ts",
+          "sha256": "21e91135d1589d8bc0162b7c0bed03de59ff0c9a2be133bb43662961f24bc58b"
+        },
+        {
+          "path": "web/src/design-system.test.ts",
+          "sha256": "729f87a5de8147d8af9f47e1e6297e7c3039aab86a8bb4a5a234e8c26dd2b97c"
+        },
+        {
+          "path": "web/src/hooks/use-animate-on-change.ts",
+          "absent": true
+        },
+        {
+          "path": "web/src/hooks/use-loaded.ts",
+          "absent": true
+        },
+        {
+          "path": "web/src/lib/utils.ts",
+          "absent": true
+        },
+        {
+          "path": "web/src/main.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/motion.css",
+          "absent": true
+        },
+        {
+          "path": "web/src/pages/Callback.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/pages/Invite.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/pages/SignIn.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/router.tsx",
+          "absent": true
+        },
+        {
+          "path": "web/src/styles.css",
+          "absent": true
+        },
+        {
+          "path": "web/src/theme.css",
+          "absent": true
+        },
+        {
+          "path": "web/test-fixtures/design-rules/arbitrary.tsx",
+          "sha256": "fe427fdc6e780ab65b415d945f4fbdfcfdda1dc6845b2b81242c06db94f52953"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/bg-palette.tsx",
+          "sha256": "970a3e1d142b37f0da54142e59954d37c10f6da11fe667ac7f1e03ac4c60fec2"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/border-side.tsx",
+          "sha256": "03bb0571e67da5a85be045a063c263dbb875f1c6b542467b2f39a9f1cd4e31e0"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/div-onclick.tsx",
+          "sha256": "0a630057b7289a9e4c9f06aa342150ff0dde17dbd5e473b020f64f96ca441925"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/green.css",
+          "sha256": "ec82405c8a649f1df0ae6b5887d8adcf27c56bc8a41df0814eb0b012c6016929"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/radix.tsx",
+          "sha256": "261a0fb7d49fc3bca1dbce45c88cedeee360cc0e069f8e0cd9042bfbeeb714f3"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/redefine.css",
+          "sha256": "13bdc57a9e278095421ed2b002434203ef344631332981af349795db5efe5896"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/site-header.tsx",
+          "sha256": "3668510116f5bab97e60d01d7d9ecdee45a96f112a491a821d830cf21fee81ca"
+        },
+        {
+          "path": "web/test-fixtures/design-rules/white.ts",
+          "sha256": "77cc8ba326590ad6860699f196646ce147ab131f89f6aa107288125ac4786935"
+        },
+        {
+          "path": "web/tsconfig.json",
+          "sha256": "d11340c2d69f2432c462c56f81a48c8f2547863f6aa431d7a4c94b626fc6e74d"
+        },
+        {
+          "path": "web/vite.config.ts",
+          "sha256": "a64e67d8cf71209482e724eb32d508aef7c7052c95e174aeb39c04442ab2461c"
+        }
+      ]
     },
     {
       "id": 2,
