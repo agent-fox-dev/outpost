@@ -34,7 +34,8 @@ session — not as a follow-up task.
 | CLI commands, subcommands, or flags added/changed/removed | `docs/cli.md` |
 | Config keys or env vars added/changed | `docs/configuration.md` |
 | Architecture, package layout, or data flow changed | `docs/architecture.md` and/or relevant ADR |
-| Setup, quickstart, or project overview changed | `README.md` |
+| Setup, quickstart, or project overview changed | `README.md`, `docs/installation.md` |
+| A feature's behaviour added/changed/removed | Its guide in `docs/` (see Repository Specifics) |
 
 Do not write tests that check whether a doc or PRD exists or what it says.
 
@@ -114,4 +115,50 @@ grepping for declarations.
 
 ## Repository Specifics
 
-<!-- TBD -->
+### Documentation layout
+
+| File | Holds |
+|---|---|
+| `README.md` | What Outpost is, the problem it solves, how, a short example, the map of the docs, install and develop in brief |
+| `docs/installation.md` | Running the server: requirements, Podman, compose, the first start, sign-in providers, backups |
+| `docs/configuration.md` | Server flags and environment variables, `config.toml`, the files the server keeps, the CLI's settings |
+| `docs/team-and-access.md`, `docs/workspaces.md`, `docs/tasks.md`, `docs/sandbox-and-credentials.md`, `docs/work-items.md`, `docs/requests-and-notifications.md`, `docs/rules-brief-and-issues.md`, `docs/events-and-mcp.md`, `docs/web-ui.md` | One guide per feature area |
+| `docs/cli.md` | Every command and subcommand of `outpost` |
+| `docs/api.md` | Every route of the HTTP API |
+| `docs/architecture.md` | Components, packages, data flow, storage, security model |
+| `docs/development.md` | Building, testing, the UI's toolchain, how changes are made |
+| `docs/adr/` | Decision records, with an index in `docs/adr/README.md` |
+
+### Documentation rules
+
+These apply to every document of the repository, new or changed.
+
+1. **The README is the front door.** It says, in this order: what the
+   repository is, the problem it solves, how it solves it, a short example of
+   using it, where the further documentation is, how to install and how to
+   develop. It holds no implementation detail: no internal packages, error
+   messages, field lists or limits. Those go to `docs/`. A README of a
+   subdirectory follows the same rule for its directory.
+2. **Details live in `docs/`**, in the document of their area (the table
+   above). A feature's guide opens with what the feature is and why it
+   exists, then a quick start of real commands, then the reference.
+3. **A document that lists many things opens with an index**: a linked table
+   of contents right after its first paragraph, so a reader jumps to the
+   section they need. `docs/cli.md` and `docs/api.md` always do; so does any
+   guide with more than four sections.
+4. **`docs/api.md`** explains how the API works (base URL, authentication and
+   scopes, errors, pagination, the event stream) with examples, gives an
+   overview table of every route (method, path, purpose, who may call it),
+   and documents each route's parameters, request body, response and error
+   codes. Every operation of `api/openapi.yaml` appears in it.
+5. **`docs/cli.md`** documents every command and subcommand: usage,
+   arguments, flags with defaults, what it prints, an example.
+6. **Facts come from the code.** Every name, flag, default, field, status
+   code and message is copied from the code, its help or the OpenAPI file,
+   never from a PRD. Where the code differs from a spec, the docs say what
+   the code does.
+7. **Implementation detail a user needs** (container commands, encryption,
+   package layout) goes to `docs/architecture.md`; the reasons behind it go
+   to an ADR. Guides describe behaviour as a user or operator sees it.
+8. **Style.** Short, concrete sentences; lists for enumerable things, prose
+   for reasoning; no filler, no marketing words; `->`, not unicode arrows.
