@@ -67,16 +67,42 @@ async function readTranscript(n: number, after: number): Promise<Entry[]> {
   return out;
 }
 
+/** A service the task's last start declared. */
+interface Service {
+  name: string;
+  port: number | null;
+  running: boolean;
+}
+
+/**
+ * Opens the preview of the port in a new tab: the tab is opened at the
+ * click, so no popup blocker stops it, and pointed at the preview once
+ * the server answers, without a way back to this page.
+ */
+async function openPreview(n: number, port: number) {
+  const tab = window.open('', '_blank');
+  if (tab) tab.opener = null;
+  try {
+    const { url } = await api<{ url: string }>('POST', `/tasks/${n}/previews`, { port });
+    if (tab) tab.location.href = new URL(url, location.origin).href;
+  } catch (e) {
+    tab?.close();
+    toast.error(`Opening the preview failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 /** Everything the view shows, read afresh. */
 async function readView(n: number) {
-  const [me, task, access, team] = await Promise.all([
+  const [me, task, access, team, services] = await Promise.all([
     api<{ id: string }>('GET', '/user'),
     api<Task>('GET', `/tasks/${n}`),
     api<Access>('GET', `/tasks/${n}/access`),
     api<{ members: { id: string; username: string }[] }>('GET', '/team'),
+    api<{ services: Service[] }>('GET', `/tasks/${n}/services`),
   ]);
   return {
     task,
+    services: services.services,
     access,
     role: roleOf(task, access, me.id),
     names: new Map(team.members.map((m) => [m.id, m.username])),
@@ -146,6 +172,7 @@ export function TaskView({ n }: { n: number }) {
   const [role, setRole] = useState<Role>('watcher');
   const [access, setAccess] = useState<Access>();
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
   const [names, setNames] = useState(new Map<string, string>());
   const [failure, setFailure] = useState<string>();
   const [message, setMessage] = useState('');
@@ -166,6 +193,7 @@ export function TaskView({ n }: { n: number }) {
         setRole(view.role);
         setNames(view.names);
         setEntries(view.entries);
+        setServices(view.services);
         setFailure(undefined);
       },
       (e: unknown) => live && setFailure(e instanceof Error ? e.message : String(e)),
@@ -321,6 +349,27 @@ export function TaskView({ n }: { n: number }) {
             {`git fetch ${takenOver.remote} ${takenOver.branch}\ngit checkout -B ${takenOver.branch} FETCH_HEAD\n# work, commit, then\ngit push ${takenOver.remote} HEAD:${takenOver.branch}`}
           </pre>
         </div>
+      )}
+      <h2>Previews</h2>
+      {services.length === 0 ? (
+        <p className="empty">The task declares no service.</p>
+      ) : (
+        <ul className="list-box">
+          {services.map((s) => (
+            <li key={s.name} className="list-row" data-service={s.name} data-port={s.port ?? ''}>
+              {s.name}
+              {s.port !== null && <span className="muted"> :{s.port}</span>}{' '}
+              <Badge variant={s.running ? 'default' : 'secondary'}>
+                {s.running ? 'running' : 'stopped'}
+              </Badge>{' '}
+              {s.port !== null && (
+                <Button size="sm" variant="outline" onClick={() => void openPreview(n, s.port!)}>
+                  Open
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
       <h2>Transcript</h2>
       {entries.length === 0 ? (

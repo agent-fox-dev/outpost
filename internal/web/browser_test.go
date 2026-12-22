@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -1109,4 +1110,232 @@ func TestInbox_AnswerFails(t *testing.T) {
 	s.request(t, n, s.A.ID, "Anything else?")
 	a.WaitText("Anything else?")
 	gone(a, entry)
+}
+
+// freePort answers a TCP port of the loopback interface that nothing
+// listens on.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestDiff(t *testing.T) {
+	s := newShared(t)
+	n := s.CreateTask(t, s.A.Key, "tool printf 'one\\ntwo\\nthree\\n' > a.go")
+	s.WaitState(t, n, "idle")
+
+	a := s.browser(t, s.A.Key)
+	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	a.ClickText("a", "Diff")
+	a.Until(`location.pathname.endsWith('/diff')`)
+	a.WaitText("a.go")
+	a.WaitText("@@ -0,0 +1,3 @@")
+	var numbers []string
+	a.Eval(`[...document.querySelectorAll('[data-file="a.go"] button[data-line]')].map(e => e.dataset.line)`, &numbers)
+	if !slices.Equal(numbers, []string{"1", "2", "3"}) {
+		t.Fatalf("a.go's lines are numbered %v, want 1, 2 and 3 of the new file", numbers)
+	}
+	a.ClickText(`[data-file="a.go"] button[data-line="3"]`, "3")
+	a.Type(`[data-file="a.go"] textarea[name=comment]`, "rename this")
+	a.ClickText(`[data-file="a.go"] button`, "Comment")
+	r := waitSent(t, a, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/comments", n))
+	if got := body(t, r); got["path"] != "a.go" || got["line"] != float64(3) || got["text"] != "rename this" {
+		t.Fatalf("the comment sent %s", r.Body)
+	}
+	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	a.WaitText("echo: Review comment on a.go:3: rename this")
+
+	// A diff cut at 1 MiB, whose hunk starts at line 40 of b.go: the
+	// snapshot an archived task keeps.
+	m := s.CreateTask(t, s.A.Key, "start")
+	s.WaitState(t, m, "idle")
+	if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/archive", m), s.A.Key, nil); r.Status != http.StatusOK {
+		t.Fatalf("archiving: %d %s", r.Status, r.Body)
+	}
+	patch := "diff --git a/b.go b/b.go\nindex 1111111..2222222 100644\n--- a/b.go\n+++ b/b.go\n@@ -40,5 +40,6 @@ func B() {\n a\n-b\n+c\n d\n+e\n f\n g\n"
+	snapshot, _ := json.Marshal(map[string]any{
+		"base": "main", "merge_base": strings.Repeat("1", 40), "patch": patch, "truncated": true,
+		"files": []map[string]any{{"path": "b.go", "status": "modified", "additions": 2, "deletions": 1}},
+	})
+	s.exec(t, `INSERT INTO outpost_task_diffs (task_number, diff, snapshot_at) VALUES (?, ?, ?)
+		ON CONFLICT (task_number) DO UPDATE SET diff = excluded.diff, snapshot_at = excluded.snapshot_at`, m, string(snapshot), now())
+	a.Open(fmt.Sprintf("/ui/tasks/%d/diff", m))
+	a.WaitText("The diff is cut at 1 MiB")
+	var d string
+	a.Eval(`(() => { const row = [...document.querySelectorAll('[data-file="b.go"] [data-kind]')].find(e => e.dataset.kind === 'context' && e.innerText.trim().endsWith('d')); return row?.querySelector('button[data-line]')?.dataset.line ?? '' })()`, &d)
+	if d != "42" {
+		t.Fatalf("the line ' d' is numbered %q, want 42", d)
+	}
+	a.ClickText(`[data-file="b.go"] button[data-line="42"]`, "42")
+	a.Type(`[data-file="b.go"] textarea[name=comment]`, "why d?")
+	a.ClickText(`[data-file="b.go"] button`, "Comment")
+	r = waitSent(t, a, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/comments", m))
+	if got := body(t, r); got["path"] != "b.go" || got["line"] != float64(42) {
+		t.Fatalf("the comment on ' d' sent %s", r.Body)
+	}
+}
+
+// resizeFrame is a terminal's {resize: {cols, rows}} frame.
+type resizeFrame struct {
+	Resize *struct {
+		Cols int `json:"cols"`
+		Rows int `json:"rows"`
+	} `json:"resize"`
+}
+
+// resizes are the resize frames the tab sent.
+func resizes(b *webtest.B) []resizeFrame {
+	var out []resizeFrame
+	for _, f := range b.WSFramesSent() {
+		var r resizeFrame
+		if json.Unmarshal([]byte(f), &r) == nil && r.Resize != nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// resizedTo resizes the window and answers the last resize frame sent
+// after it, with the rows the terminal renders.
+func resizedTo(t *testing.T, b *webtest.B, width, height int64) (resizeFrame, int) {
+	t.Helper()
+	before := len(resizes(b))
+	b.Resize(width, height)
+	deadline := time.Now().Add(webtest.Wait)
+	for len(resizes(b)) == before {
+		if time.Now().After(deadline) {
+			t.Fatalf("no resize frame after resizing to %dx%d", width, height)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(500 * time.Millisecond)
+	all := resizes(b)
+	var rows int
+	b.Eval(`document.querySelectorAll('#terminal .xterm-rows > div').length`, &rows)
+	return all[len(all)-1], rows
+}
+
+// pixels draws the CSS colours of the terminal's viewport and of the body
+// onto a canvas and reads them back.
+func pixels(b *webtest.B) (viewport, body [3]int) {
+	var got [2][3]int
+	b.Eval(`(() => {
+		const c = document.createElement('canvas');
+		c.width = c.height = 1;
+		const x = c.getContext('2d', {willReadFrequently: true});
+		const px = (css) => {
+			x.clearRect(0, 0, 1, 1);
+			x.fillStyle = '#000';
+			x.fillStyle = css;
+			x.fillRect(0, 0, 1, 1);
+			return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3);
+		};
+		return [
+			px(getComputedStyle(document.querySelector('#terminal .xterm-viewport')).backgroundColor),
+			px(getComputedStyle(document.body).backgroundColor),
+		];
+	})()`, &got)
+	return got[0], got[1]
+}
+
+func near(a, b [3]int) bool {
+	for i := range a {
+		if d := a[i] - b[i]; d > 2 || d < -2 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestPreviewAndTerminal(t *testing.T) {
+	s := newShared(t)
+	one, two := freePort(t), freePort(t)
+	s.Repo.Commit(t, "main", map[string]string{".agents/services.yaml": fmt.Sprintf(
+		"services:\n  - name: one\n    command: fakeweb %d\n    port: %d\n  - name: two\n    command: fakeweb %d\n    port: %d\n",
+		one, one, two, two)}, "Declare the services")
+	n := s.CreateTask(t, s.A.Key, "start")
+	s.WaitState(t, n, "idle")
+
+	a := s.browser(t, s.A.Key)
+	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	a.WaitText("Previews")
+	var listed []string
+	a.Until(`document.querySelectorAll('[data-service]').length === 2`)
+	a.Eval(`[...document.querySelectorAll('[data-service]')].map(e => e.dataset.service + ':' + e.dataset.port)`, &listed)
+	if want := []string{fmt.Sprintf("one:%d", one), fmt.Sprintf("two:%d", two)}; !slices.Equal(listed, want) {
+		t.Fatalf("the Previews panel lists %v, want %v", listed, want)
+	}
+	a.ClickText(`[data-service="two"] button`, "Open")
+	if got := body(t, waitSent(t, a, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/previews", n))); got["port"] != float64(two) {
+		t.Fatalf("Open on two asked for the port %v", got["port"])
+	}
+	tab := a.WaitTab(a.Origin() + "/p/")
+	tab.WaitText("GET /")
+	var where, storage string
+	tab.Eval(`location.href`, &where)
+	tab.Eval(`(() => { try { return 'read ' + localStorage.getItem('outpost.key') } catch (e) { return e.name } })()`, &storage)
+	if storage != "SecurityError" {
+		t.Errorf("the preview reading localStorage got %q, want a SecurityError", storage)
+	}
+	resp, err := http.Get(where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("X-Fake-Web") != fmt.Sprint(two) {
+		t.Errorf("the tab at %s answers the service on %q, want %d", where, resp.Header.Get("X-Fake-Web"), two)
+	}
+	if got := resp.Header.Values("Content-Security-Policy"); !slices.Equal(got, []string{"sandbox allow-scripts allow-forms allow-popups"}) {
+		t.Errorf("the preview's Content-Security-Policy is %q", got)
+	}
+
+	// The terminal, in the first tab again: Chrome draws no frame in a tab
+	// behind another.
+	a.Front()
+	a.ClickText("a", "Terminal")
+	a.Until(`location.pathname.endsWith('/terminal')`)
+	waitSent(t, a, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/terminal", n))
+	a.Until(`document.querySelector('#terminal .xterm-rows') !== null`)
+	deadline := time.Now().Add(60 * time.Second)
+	for len(resizes(a)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal never sent its size")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	a.Keys(`#terminal textarea`, "echo hi\n")
+	a.Until(`[...document.querySelectorAll('#terminal .xterm-rows > div')].some(e => e.innerText.trim() === 'hi')`)
+
+	wide, wideRows := resizedTo(t, a, 1000, 600)
+	narrow, narrowRows := resizedTo(t, a, 700, 600)
+	if wide.Resize.Rows != wideRows || narrow.Resize.Rows != narrowRows {
+		t.Errorf("the frames' rows %d and %d, the rendered rows %d and %d", wide.Resize.Rows, narrow.Resize.Rows, wideRows, narrowRows)
+	}
+	if narrow.Resize.Cols >= wide.Resize.Cols || narrow.Resize.Rows != wide.Resize.Rows {
+		t.Errorf("700 wide sent %+v after 1000 wide sent %+v", *narrow.Resize, *wide.Resize)
+	}
+
+	// The colours follow the theme.
+	a.ColorScheme("dark")
+	a.Until(`matchMedia('(prefers-color-scheme: dark)').matches`)
+	time.Sleep(300 * time.Millisecond)
+	darkTerm, darkBody := pixels(a)
+	if !near(darkTerm, darkBody) {
+		t.Errorf("dark: the terminal's background %v, the body's %v", darkTerm, darkBody)
+	}
+	a.ColorScheme("light")
+	a.Until(`matchMedia('(prefers-color-scheme: light)').matches`)
+	time.Sleep(300 * time.Millisecond)
+	lightTerm, lightBody := pixels(a)
+	if !near(lightTerm, lightBody) {
+		t.Errorf("light: the terminal's background %v, the body's %v", lightTerm, lightBody)
+	}
+	if near(darkBody, lightBody) {
+		t.Errorf("the body is %v in both schemes", darkBody)
+	}
 }

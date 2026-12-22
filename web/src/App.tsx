@@ -3,11 +3,13 @@ import { Toaster } from '@/components/ui/sonner';
 import { AppShell, type Section } from './components/AppShell';
 import { ConfirmProvider } from './confirm';
 import { Callback } from './pages/Callback';
+import { Diff } from './pages/Diff';
 import { Inbox } from './pages/Inbox';
 import { Invite } from './pages/Invite';
 import { ItemView, Items } from './pages/Items';
 import { SignIn } from './pages/SignIn';
 import { Tasks } from './pages/Tasks';
+import { Terminal } from './pages/Terminal';
 import { TaskView } from './pages/TaskView';
 import { navigate, useLocation } from './router';
 
@@ -42,8 +44,8 @@ function Blank({ title }: { title: string }) {
 const ROUTES: [string, Page][] = [
   ['/ui/tasks', (_, search) => <Tasks search={search} />],
   ['/ui/tasks/:n', (p) => <TaskView key={p.n} n={Number(p.n)} />],
-  ['/ui/tasks/:n/diff', () => <Blank title="Diff" />],
-  ['/ui/tasks/:n/terminal', () => <Blank title="Terminal" />],
+  ['/ui/tasks/:n/diff', (p) => <Diff key={p.n} n={Number(p.n)} />],
+  ['/ui/tasks/:n/terminal', (p) => <Terminal key={p.n} n={Number(p.n)} />],
   ['/ui/items', (_, search) => <Items search={search} />],
   ['/ui/items/:n', (p) => <ItemView key={p.n} n={Number(p.n)} />],
   ['/ui/inbox', () => <Inbox />],

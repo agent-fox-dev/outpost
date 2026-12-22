@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
@@ -312,6 +314,45 @@ func (b *B) attach(id target.ID) *B {
 	tab := &B{t: b.t, ctx: ctx, origin: b.origin}
 	tab.listen(ctx)
 	return tab
+}
+
+// Keys types the text into the element the CSS selector matches as a
+// keyboard does for a terminal: the text inserted as typed input, each
+// "\n" a press of Enter. Type's events (a keyDown and a separate char per
+// key) reach a terminal emulator, which reads both, twice.
+func (b *B) Keys(selector, text string) {
+	b.t.Helper()
+	b.do("focusing "+selector, chromedp.Focus(chromedp.CSS(selector)))
+	ctx, cancel := context.WithTimeout(b.ctx, Wait)
+	defer cancel()
+	for i, part := range strings.Split(text, "\n") {
+		if i > 0 {
+			for _, typ := range []input.DispatchKeyEventType{input.DispatchKeyEventTypeRawKeyDown, input.DispatchKeyEventTypeKeyUp} {
+				if _, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{
+					Type: typ, Key: "Enter", Code: "Enter", WindowsVirtualKeyCode: 13, NativeVirtualKeyCode: 13,
+				}); err != nil {
+					b.t.Fatalf("pressing Enter in %s: %v", selector, err)
+				}
+			}
+		}
+		if part == "" {
+			continue
+		}
+		if _, err := chromedp.Call(ctx, input.InsertText, input.InsertTextParams{Text: part}); err != nil {
+			b.t.Fatalf("typing into %s: %v", selector, err)
+		}
+	}
+}
+
+// Front brings the tab to the front, as a person switching back to it
+// does: Chrome runs no animation frame in a tab behind another.
+func (b *B) Front() {
+	b.t.Helper()
+	ctx, cancel := context.WithTimeout(b.ctx, Wait)
+	defer cancel()
+	if _, err := chromedp.Call(ctx, page.BringToFront, cdp.Empty{}); err != nil {
+		b.t.Fatalf("bringing the tab to the front: %v", err)
+	}
 }
 
 // ColorScheme makes the tab prefer the colour scheme, light or dark.
