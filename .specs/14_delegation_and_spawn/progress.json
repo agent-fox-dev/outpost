@@ -3,7 +3,7 @@
   "spec_id": "14",
   "spec_name": "delegation_and_spawn",
   "schema_version": 3,
-  "updated_at": "2026-12-22T00:52:25Z",
+  "updated_at": "2026-12-22T01:02:42Z",
   "activation": {
     "profile": "full",
     "intent_hash": "0e3fbc10e9ead6b6c452a426a0fa3cfd1aa484bd022a9f15a5837f9fc6e97813",
@@ -658,7 +658,87 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "changed_after_red": "the task create cases pass --agent and --model, which POST /tasks requires; the commands and flags were missing at the red run",
+          "tests": [
+            {
+              "test": "./internal/cli:TestDelegationCommands",
+              "failed": {
+                "at": "2026-12-22T00:53:55Z",
+                "tree": "11cc45742d4d86e3140acbc6d7a4ca89ebff9486",
+                "commit": "fd6692d077175b17004a5151acd09a9732b14cea",
+                "patch": "0d695f62c05bc9640bf7101cc023fd581dd3838cf42c4a295700c5cc4db287b5"
+              },
+              "passed": {
+                "at": "2026-12-22T01:02:38Z",
+                "tree": "160a3e190870cb3ebe136a1512388881876f1161"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/delegation_test.go",
+              "red": "f393e133be90e7c11474a5aa390eac26f978738efbcce40236d7c806f7f779cb",
+              "green": "aebba60d3320ca6a8ff6951cb96a2b8fc3e093e58ded05441cb2802ad3d74b81"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "changed_after_red": "the task create cases pass --agent and --model, which POST /tasks requires; the commands and flags were missing at the red run",
+          "tests": [
+            {
+              "test": "./internal/cli:TestDelegationCommands_Errors",
+              "failed": {
+                "at": "2026-12-22T00:53:55Z",
+                "tree": "11cc45742d4d86e3140acbc6d7a4ca89ebff9486",
+                "commit": "fd6692d077175b17004a5151acd09a9732b14cea",
+                "patch": "0d695f62c05bc9640bf7101cc023fd581dd3838cf42c4a295700c5cc4db287b5"
+              },
+              "passed": {
+                "at": "2026-12-22T01:02:38Z",
+                "tree": "160a3e190870cb3ebe136a1512388881876f1161"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/delegation_test.go",
+              "red": "f393e133be90e7c11474a5aa390eac26f978738efbcce40236d7c806f7f779cb",
+              "green": "aebba60d3320ca6a8ff6951cb96a2b8fc3e093e58ded05441cb2802ad3d74b81"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "bfe291694cd404389bebcd1085261b8c26721515cf3abd75a2ed3aa2c8c94e0f"
+        },
+        {
+          "path": "internal/cli/delegation.go",
+          "absent": true
+        },
+        {
+          "path": "internal/cli/delegation_test.go",
+          "sha256": "f393e133be90e7c11474a5aa390eac26f978738efbcce40236d7c806f7f779cb"
+        },
+        {
+          "path": "internal/cli/items.go",
+          "sha256": "e12dd127fe3499fa14e1548a07e0ad59436a4c47a3edfc4e824862d4577f399d"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "360050b4d6ee5a5a1ec3809be4dd8e800df11a60ab658ac1293dda6cb3db6f9f"
+        },
+        {
+          "path": "internal/cli/tasks.go",
+          "sha256": "59bd8a23d217f82c51a1422ebe7ce04383e589a01b834d1cc37a9f02b8eec64a"
+        }
+      ]
     },
     {
       "id": 7,

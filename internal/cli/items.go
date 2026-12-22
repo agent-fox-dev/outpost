@@ -27,6 +27,7 @@ func newItemsCmd() *cobra.Command {
 		itemCmd("resume <n>", "Resume paused item n", http.MethodPost, "/resume"),
 		itemCmd("abandon <n>", "Abandon item n, cancelling its requests and decisions", http.MethodPost, "/abandon"),
 		itemCmd("give-back <n>", "Give item n, taken over, back to Outpost", http.MethodPost, "/give-back"),
+		newOfferCmd("item", itemPath),
 		&cobra.Command{
 			Use:   "implement <n>",
 			Short: "Start implementing ready item n",
@@ -141,7 +142,7 @@ func (f *itemFlags) body(cmd *cobra.Command) map[string]any {
 // --text-file, --issue and --package is the item's source.
 func newCreateItemCmd() *cobra.Command {
 	var flags itemFlags
-	var title, textFile, pkg string
+	var title, textFile, pkg, forMember string
 	var issue int64
 	create := &cobra.Command{
 		Use:   "create <workspace>",
@@ -164,6 +165,9 @@ func newCreateItemCmd() *cobra.Command {
 			if cmd.Flags().Changed("title") {
 				body["title"] = title
 			}
+			if cmd.Flags().Changed("for") {
+				body["for"] = forMember
+			}
 			switch {
 			case cmd.Flags().Changed("text-file"):
 				text, err := os.ReadFile(textFile)
@@ -185,6 +189,7 @@ func newCreateItemCmd() *cobra.Command {
 	f.StringVar(&textFile, "text-file", "", "the file holding what the item asks for")
 	f.Int64Var(&issue, "issue", 0, "the number of an issue of the workspace's hub")
 	f.StringVar(&pkg, "package", "", "the number of a package active on the default branch")
+	f.StringVar(&forMember, "for", "", "create the item for this member, offered to them; it plans once they accept")
 	return create
 }
 
