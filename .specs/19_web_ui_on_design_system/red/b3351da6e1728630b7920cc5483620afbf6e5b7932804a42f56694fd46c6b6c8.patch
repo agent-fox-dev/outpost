@@ -1,0 +1,206 @@
+diff --git a/internal/web/browser_test.go b/internal/web/browser_test.go
+index d84fb43..4c96893 100644
+--- a/internal/web/browser_test.go
++++ b/internal/web/browser_test.go
+@@ -10,6 +10,7 @@ import (
+ 	"net/url"
+ 	"os"
+ 	"regexp"
++	"slices"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -17,6 +18,7 @@ import (
+ 
+ 	"github.com/sirupsen/logrus"
+ 
++	"github.com/agent-fox-dev/outpost/internal/asks"
+ 	"github.com/agent-fox-dev/outpost/internal/audit"
+ 	"github.com/agent-fox-dev/outpost/internal/decisions"
+ 	"github.com/agent-fox-dev/outpost/internal/events"
+@@ -926,3 +928,185 @@ func TestLists(t *testing.T) {
+ 	}
+ 	_ = mine
+ }
++
++// ask stores, in one transaction with its notification, the request or
++// decision make creates, and returns its id. Asks are a few milliseconds
++// apart, so that their order in the inbox is the order they were made.
++func (s *shared) ask(t *testing.T, make func(ctx context.Context, tx *sql.Tx) (string, error)) string {
++	t.Helper()
++	time.Sleep(20 * time.Millisecond)
++	var id string
++	s.publish(t, events.Event{}, func(tx *sql.Tx) error {
++		var err error
++		id, err = make(context.Background(), tx)
++		return err
++	})
++	return id
++}
++
++func (s *shared) request(t *testing.T, n int64, to, question string) string {
++	t.Helper()
++	return s.ask(t, func(ctx context.Context, tx *sql.Tx) (string, error) {
++		a, err := asks.CreateRequest(ctx, tx, asks.RequestSpec{TaskNumber: n, Kind: asks.KindConfirm, Question: question, To: to, Source: asks.SourceRequest})
++		return a.ID, err
++	})
++}
++
++func (s *shared) decision(t *testing.T, n int64, kind, title string, options ...string) string {
++	t.Helper()
++	return s.ask(t, func(ctx context.Context, tx *sql.Tx) (string, error) {
++		d, err := decisions.Create(ctx, tx, decisions.New{Kind: kind, TaskNumber: n, Title: title, Options: options})
++		return d.ID, err
++	})
++}
++
++// choose sets the select to the value as a person would, so that React
++// sees the change.
++func choose(t *testing.T, b *webtest.B, selector, value string) {
++	t.Helper()
++	var ok bool
++	b.Eval(fmt.Sprintf(`(() => {
++		const s = document.querySelector(%q);
++		if (!s) return false;
++		Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, %q);
++		s.dispatchEvent(new Event('change', {bubbles: true}));
++		return s.value === %q;
++	})()`, selector, value, value), &ok)
++	if !ok {
++		t.Fatalf("could not choose %s in %s", value, selector)
++	}
++}
++
++// body is the JSON body of the request, as a map.
++func body(t *testing.T, r webtest.Request) map[string]any {
++	t.Helper()
++	var m map[string]any
++	if err := json.Unmarshal([]byte(r.Body), &m); err != nil {
++		t.Fatalf("%s %s: the body %q is not JSON: %v", r.Method, r.URL, r.Body, err)
++	}
++	return m
++}
++
++// gone waits until no element matches the selector.
++func gone(b *webtest.B, selector string) {
++	b.Until(fmt.Sprintf(`document.querySelector(%q) === null`, selector))
++}
++
++func TestInbox(t *testing.T) {
++	s := newShared(t)
++	n := s.CreateTask(t, s.A.Key, "plan the work")
++	s.WaitState(t, n, "idle")
++	plan := s.decision(t, n, "plan", "Approve the plan")
++	ship := s.request(t, n, s.A.ID, "Ship it?")
++	block := s.decision(t, n, "blocked", "The build is blocked")
++	s.request(t, n, s.B.ID, "Is the staging host up?")
++	mention, done := "mention-1", "done-1"
++	s.exec(t, `INSERT INTO outpost_task_mentions (id, task_number, user_id, by_id, kind, excerpt, state, created_at) VALUES ('tm-1', ?, ?, ?, 'message', '@a have a look', 'delivered', ?)`, n, s.A.ID, s.B.ID, now())
++	s.exec(t, `INSERT INTO outpost_mentions (id, user_id, task_mention_id, created_at) VALUES (?, ?, 'tm-1', ?)`, mention, s.A.ID, now())
++	s.exec(t, `INSERT INTO outpost_done_entries (id, user_id, item_number, change, commit_sha, tokens, created_at) VALUES (?, ?, 7, NULL, ?, 1234, ?)`, done, s.A.ID, strings.Repeat("ab", 20), now())
++
++	a := s.browser(t, s.A.Key)
++	a.Open("/ui/inbox")
++	a.WaitText("The build is blocked")
++	var order []string
++	a.Eval(`[...document.querySelectorAll('[data-section="needs-you"] [data-ask]')].map(e => e.dataset.ask)`, &order)
++	if want := []string{plan, ship, block}; !slices.Equal(order, want) {
++		t.Fatalf("the needs-you list is %v, want %v", order, want)
++	}
++	for id, options := range map[string][]string{plan: decisions.OptionsOf("plan"), ship: {"yes", "no"}, block: decisions.OptionsOf("blocked")} {
++		var got []string
++		a.Eval(fmt.Sprintf(`[...document.querySelectorAll('[data-ask=%q] [data-option]')].map(e => e.dataset.option)`, id), &got)
++		if !slices.Equal(got, options) {
++			t.Errorf("entry %s offers %v, want %v", id, got, options)
++		}
++	}
++	var cards bool
++	a.Eval(`[...document.querySelectorAll('[data-ask]')].every(e => e.dataset.slot === 'card')`, &cards)
++	if !cards {
++		t.Error("an entry is not a design-system Card")
++	}
++	var forms []string
++	a.Eval(fmt.Sprintf(`[...document.querySelectorAll('[data-ask=%q] select[name=record] option')].map(e => e.value)`, plan), &forms)
++	if !slices.Equal(forms, []string{"none", "adr", "steering", "decision"}) {
++		t.Errorf("the record choices are %v, want none, adr, steering and decision", forms)
++	}
++	var waiting string
++	a.Eval(`document.querySelector('[data-section="waiting-on"]').innerText`, &waiting)
++	if !strings.Contains(waiting, "Is the staging host up?") || !strings.Contains(waiting, "b") {
++		t.Errorf("Waiting on shows:\n%s", waiting)
++	}
++
++	// The request, answered yes, recorded as steering.
++	choose(t, a, fmt.Sprintf(`[data-ask=%q] select[name=record]`, ship), "steering")
++	a.ClickText(fmt.Sprintf(`[data-ask=%q] [data-option]`, ship), "yes")
++	r := waitSent(t, a, http.MethodPost, "/api/v1/requests/"+ship+"/answer")
++	if got := body(t, r); got["answer"] != "yes" || fmt.Sprint(got["record"]) != "map[form:steering]" {
++		t.Errorf("the request's answer sent %s", r.Body)
++	}
++	gone(a, fmt.Sprintf(`[data-ask=%q]`, ship))
++
++	// The decision, revised with a comment, recorded as a decision.
++	a.Type(fmt.Sprintf(`[data-ask=%q] textarea[name=comment]`, plan), "split it in two")
++	choose(t, a, fmt.Sprintf(`[data-ask=%q] select[name=record]`, plan), "decision")
++	a.ClickText(fmt.Sprintf(`[data-ask=%q] [data-option]`, plan), "revise")
++	r = waitSent(t, a, http.MethodPost, "/api/v1/decisions/"+plan+"/answer")
++	if got := body(t, r); got["option"] != "revise" || got["comment"] != "split it in two" || fmt.Sprint(got["record"]) != "map[form:decision]" {
++		t.Errorf("the decision's answer sent %s", r.Body)
++	}
++	gone(a, fmt.Sprintf(`[data-ask=%q]`, plan))
++
++	// The record choice none sends no record.
++	a.ClickText(fmt.Sprintf(`[data-ask=%q] [data-option]`, block), "revise")
++	r = waitSent(t, a, http.MethodPost, "/api/v1/decisions/"+block+"/answer")
++	if got := body(t, r); got["option"] != "revise" {
++		t.Errorf("the second decision's answer sent %s", r.Body)
++	} else if _, ok := got["record"]; ok {
++		t.Errorf("the record choice none sent %s", r.Body)
++	}
++
++	// A mention and a done entry, dismissed.
++	a.WaitText("@a have a look")
++	a.ClickText(fmt.Sprintf(`[data-mention=%q] button`, mention), "Dismiss")
++	waitSent(t, a, http.MethodDelete, "/api/v1/me/mentions/"+mention)
++	gone(a, fmt.Sprintf(`[data-mention=%q]`, mention))
++	a.ClickText(fmt.Sprintf(`[data-done=%q] button`, done), "Dismiss")
++	waitSent(t, a, http.MethodDelete, "/api/v1/me/done/"+done)
++	gone(a, fmt.Sprintf(`[data-done=%q]`, done))
++}
++
++func TestInbox_AnswerFails(t *testing.T) {
++	s := newShared(t)
++	n := s.CreateTask(t, s.A.Key, "ship the fix")
++	s.WaitState(t, n, "idle")
++	if r := s.Do(t, http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d/grants/b", n), s.A.Key, map[string]any{"role": "driver"}); r.Status != http.StatusOK {
++		t.Fatalf("granting B: %d %s", r.Status, r.Body)
++	}
++	id := s.decision(t, n, "plan", "Ship the fix?", "approve", "revise")
++
++	a := s.browser(t, s.A.Key)
++	a.Open("/ui/inbox")
++	a.WaitText("Ship the fix?")
++	if r := s.Do(t, http.MethodPost, "/api/v1/decisions/"+id+"/answer", s.B.Key, map[string]any{"option": "approve"}); r.Status != http.StatusOK {
++		t.Fatalf("B answering: %d %s", r.Status, r.Body)
++	}
++	a.ClickText(fmt.Sprintf(`[data-ask=%q] [data-option]`, id), "approve")
++	waitSent(t, a, http.MethodPost, "/api/v1/decisions/"+id+"/answer")
++	entry := fmt.Sprintf(`[data-ask=%q]`, id)
++	a.Until(fmt.Sprintf(`document.querySelector('%s [role=alert]')?.innerText.includes('decision already answered: approve by b')`, entry))
++	var destructive bool
++	a.Eval(fmt.Sprintf(`(() => { const e = document.querySelector('%s [role=alert]'); return e.dataset.slot === 'alert' && e.classList.contains('text-destructive') })()`, entry), &destructive)
++	if !destructive {
++		t.Error("the refusal is not in the destructive Alert")
++	}
++	time.Sleep(time.Second)
++	var still bool
++	a.Eval(fmt.Sprintf(`document.querySelector(%q) !== null`, entry), &still)
++	if !still {
++		t.Fatal("the refused entry left the list")
++	}
++
++	// The next inbox event removes it.
++	s.request(t, n, s.A.ID, "Anything else?")
++	a.WaitText("Anything else?")
++	gone(a, entry)
++}

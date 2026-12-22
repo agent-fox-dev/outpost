@@ -3,6 +3,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { AppShell, type Section } from './components/AppShell';
 import { ConfirmProvider } from './confirm';
 import { Callback } from './pages/Callback';
+import { Inbox } from './pages/Inbox';
 import { Invite } from './pages/Invite';
 import { ItemView, Items } from './pages/Items';
 import { SignIn } from './pages/SignIn';
@@ -45,7 +46,7 @@ const ROUTES: [string, Page][] = [
   ['/ui/tasks/:n/terminal', () => <Blank title="Terminal" />],
   ['/ui/items', (_, search) => <Items search={search} />],
   ['/ui/items/:n', (p) => <ItemView key={p.n} n={Number(p.n)} />],
-  ['/ui/inbox', () => <Blank title="Needs you" />],
+  ['/ui/inbox', () => <Inbox />],
   ['/ui/settings', () => <Blank title="Settings" />],
 ];
 
