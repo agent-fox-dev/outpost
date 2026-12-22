@@ -550,6 +550,11 @@ func (r *Runner) start(ctx context.Context, n int64) {
 // container started removes the container and keeps the volume.
 func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	r.stopAgent(t.number)
+	if t.restartDue {
+		if err := r.takeOwnersAccount(ctx, t); err != nil {
+			return err
+		}
+	}
 	r.mu.Lock()
 	s := r.session(t.number)
 	interrupted := s.interrupted
@@ -600,6 +605,9 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	t.containerID = id
 
 	if err := r.prepare(ctx, t, ws, id); err != nil {
+		return err
+	}
+	if err := r.commitAs(ctx, t, id); err != nil {
 		return err
 	}
 	given, err := r.enterSession(ctx, t, ws, id)
@@ -1153,6 +1161,11 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	if err != nil {
 		return err
 	}
+	if t.restartDue {
+		if err := r.restartForOwner(ctx, t); err != nil {
+			return err
+		}
+	}
 	account, by, err := r.turnAccount(ctx, t, m)
 	if err != nil {
 		return err
@@ -1285,6 +1298,84 @@ func (r *Runner) agentFor(ctx context.Context, t *task, account storedAccount) (
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()
 	return r.runAgent(sctx, t, t.containerID, given, true, account)
+}
+
+// HandOver makes the member to the owner of task n in tx, as an accepted
+// offer or a reassign does. Its agent is restarted before the next turn
+// on to's account, resolved then (none leaves the turn to ask for one),
+// with to's personal secrets and committing as to; its services start
+// again with those secrets. A turn that runs finishes as it began.
+func HandOver(ctx context.Context, tx *sql.Tx, n int64, to string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET owner_id = ?, restart_due = 1 WHERE number = ?`, to, n)
+	return err
+}
+
+// takeOwnersAccount gives task t the account of its owner for its agent,
+// "" when they have none, once it changed hands.
+func (r *Runner) takeOwnersAccount(ctx context.Context, t *task) error {
+	id := ""
+	a, err := accounts.Resolve(ctx, r.db, t.ownerID, t.agent)
+	switch {
+	case err == nil:
+		id = a.ID
+	case !errors.Is(err, accounts.ErrNoAccount):
+		return err
+	}
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET account_id = ?, restart_due = 0 WHERE id = ?`, id, t.id); err != nil {
+		return err
+	}
+	t.accountID, t.restartDue = id, false
+	return nil
+}
+
+// restartForOwner ends the agent and the services of task t, which
+// changed hands, so that its next turn starts the agent again, resuming
+// its session, on the new owner's account and secrets, and starts its
+// services with those secrets, the repository committing as the owner;
+// task t's lock is held.
+func (r *Runner) restartForOwner(ctx context.Context, t *task) error {
+	r.stopAgent(t.number)
+	r.mu.Lock()
+	if s, ok := r.sessions[t.number]; ok {
+		s.given = nil
+	}
+	r.mu.Unlock()
+	if err := r.takeOwnersAccount(ctx, t); err != nil {
+		return err
+	}
+	if t.containerID == "" {
+		return nil
+	}
+	if err := r.commitAs(ctx, t, t.containerID); err != nil {
+		return err
+	}
+	env, err := r.sessionEnv(ctx, t)
+	if err != nil {
+		return err
+	}
+	r.stopServices(t.number)
+	return r.startServices(ctx, t, t.containerID, env)
+}
+
+// commitAs sets the repository of task t in the container id to commit
+// as its owner: git config user.name and user.email.
+func (r *Runner) commitAs(ctx context.Context, t *task, id string) error {
+	var username, email string
+	if err := r.db.QueryRowContext(ctx, `SELECT username, email FROM users WHERE id = ?`, t.ownerID).Scan(&username, &email); err != nil {
+		return err
+	}
+	for _, kv := range [][2]string{{"user.name", username}, {"user.email", email}} {
+		code, out, err := r.runExec(ctx, id, engine.ExecSpec{
+			Cmd: []string{"git", "config", kv[0], kv[1]}, Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
+		}, gitTimeout)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return failed("git config %s: %s", kv[0], strings.TrimSpace(out))
+		}
+	}
+	return nil
 }
 
 // MsgRestarted is the notice that ends a turn a stopped server

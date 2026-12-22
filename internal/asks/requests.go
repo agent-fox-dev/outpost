@@ -71,9 +71,11 @@ const (
 	SubjectRequest      = "request"
 )
 
-// RequestSpec is a request to create: To is the addressee's user id.
+// RequestSpec is a request to create: To is the addressee's user id. A
+// request of an item gives ItemRef and no TaskNumber.
 type RequestSpec struct {
 	TaskNumber int64
+	ItemRef    string
 	Kind       string
 	Question   string
 	Options    []string
@@ -85,17 +87,19 @@ type RequestSpec struct {
 // as given (no redirect), notifies its addressee, and answers it.
 // Confirm's options are yes and no, a question's none.
 func CreateRequest(ctx context.Context, tx *sql.Tx, spec RequestSpec) (Ask, error) {
-	// Read in the transaction that stores it, so an archive cannot come
-	// between the check and the insert.
-	var archived sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT archived_at FROM outpost_tasks WHERE number = ?`, spec.TaskNumber).Scan(&archived); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Ask{}, echo.NewHTTPError(http.StatusNotFound, tasks.MsgTaskNotFound)
+	if spec.ItemRef == "" {
+		// Read in the transaction that stores it, so an archive cannot
+		// come between the check and the insert.
+		var archived sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT archived_at FROM outpost_tasks WHERE number = ?`, spec.TaskNumber).Scan(&archived); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Ask{}, echo.NewHTTPError(http.StatusNotFound, tasks.MsgTaskNotFound)
+			}
+			return Ask{}, err
 		}
-		return Ask{}, err
-	}
-	if archived.Valid {
-		return Ask{}, echo.NewHTTPError(http.StatusConflict, tasks.MsgArchived)
+		if archived.Valid {
+			return Ask{}, echo.NewHTTPError(http.StatusConflict, tasks.MsgArchived)
+		}
 	}
 	options := spec.Options
 	switch spec.Kind {
@@ -105,16 +109,97 @@ func CreateRequest(ctx context.Context, tx *sql.Tx, spec RequestSpec) (Ask, erro
 		options = []string{}
 	}
 	a, err := Insert(ctx, tx, Ask{
-		ID: uuid.NewString(), Type: TypeRequest, TaskNumber: spec.TaskNumber, Kind: spec.Kind,
+		ID: uuid.NewString(), Type: TypeRequest, TaskNumber: spec.TaskNumber, ItemRef: spec.ItemRef, Kind: spec.Kind,
 		Text: spec.Question, Options: options, ToID: spec.To, Source: spec.Source,
 	})
 	if err != nil {
 		return Ask{}, err
 	}
-	return a, notify.Notify(ctx, tx, notify.Event{
-		Type: notify.TypeRequest, Title: fmt.Sprintf("Task %d asks you", a.TaskNumber), Body: a.Text,
-		Link: fmt.Sprintf("/tasks/%d", a.TaskNumber),
-	}, []string{a.ToID})
+	title, link := fmt.Sprintf("Task %d asks you", a.TaskNumber), fmt.Sprintf("/tasks/%d", a.TaskNumber)
+	if a.ItemRef != "" {
+		title, link = "Item "+a.ItemRef+" asks you", "/items/"+a.ItemRef
+	}
+	return a, notify.Notify(ctx, tx, notify.Event{Type: notify.TypeRequest, Title: title, Body: a.Text, Link: link}, []string{a.ToID})
+}
+
+// Cancel cancels the open request id in tx; no answer handler runs, and a
+// request no longer open is left as it is.
+func Cancel(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE id = ? AND state = ?`, StateCancelled, id, StateOpen)
+	return err
+}
+
+// CancelFunc is told, in the transaction, of an open request of its
+// source that an archive or an abandon cancels.
+type CancelFunc func(ctx context.Context, tx *sql.Tx, a Ask) error
+
+var cancelHooks struct {
+	mu sync.Mutex
+	m  map[string]CancelFunc
+}
+
+// OnCancel makes fn told of the requests whose Source starts with
+// "<prefix>:" that the archive of their task or the abandon of their item
+// cancels, before they are; an error rolls the archive or abandon back.
+func OnCancel(prefix string, fn CancelFunc) {
+	cancelHooks.mu.Lock()
+	defer cancelHooks.mu.Unlock()
+	if cancelHooks.m == nil {
+		cancelHooks.m = map[string]CancelFunc{}
+	}
+	cancelHooks.m[prefix] = fn
+}
+
+// tellCancelled tells the cancel hooks of the open requests where selects
+// (over outpost_asks a) that they are cancelled.
+func tellCancelled(ctx context.Context, tx *sql.Tx, where string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.source FROM outpost_asks a WHERE a.type = 'request' AND a.state = 'open'
+		AND a.source <> '' AND `+where, args...)
+	if err != nil {
+		return err
+	}
+	type told struct {
+		id string
+		fn CancelFunc
+	}
+	var todo []told
+	for rows.Next() {
+		var id, source string
+		if err := rows.Scan(&id, &source); err != nil {
+			rows.Close()
+			return err
+		}
+		prefix, _, _ := strings.Cut(source, ":")
+		cancelHooks.mu.Lock()
+		fn := cancelHooks.m[prefix]
+		cancelHooks.mu.Unlock()
+		if fn != nil {
+			todo = append(todo, told{id, fn})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, t := range todo {
+		a, err := Load(ctx, tx, t.id)
+		if err != nil {
+			return err
+		}
+		if err := t.fn(ctx, tx, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cancelArchived cancels the archived task n's open asks in tx, telling
+// the cancel hooks of its requests first.
+func cancelArchived(ctx context.Context, tx *sql.Tx, n int64) error {
+	if err := tellCancelled(ctx, tx, `a.task_number = ?`, n); err != nil {
+		return err
+	}
+	return cancelOpen(ctx, tx, n)
 }
 
 // requestView is a request as the API answers it.
@@ -459,15 +544,20 @@ func answerHandler(source string) AnswerHandler {
 // notifyAnswer tells the task's owner of an answer by someone else.
 func notifyAnswer(ctx context.Context, tx *sql.Tx, a Ask, by, answer string) error {
 	var owner string
-	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM outpost_tasks WHERE number = ?`, a.TaskNumber).Scan(&owner); err != nil {
+	query, ref, what, link := `SELECT owner_id FROM outpost_tasks WHERE number = ?`, any(a.TaskNumber),
+		fmt.Sprintf("task %d", a.TaskNumber), fmt.Sprintf("/tasks/%d", a.TaskNumber)
+	if a.TaskNumber == 0 && a.ItemRef != "" {
+		query, ref, what, link = `SELECT owner_id FROM outpost_items WHERE number = ?`, a.ItemRef, "item "+a.ItemRef, "/items/"+a.ItemRef
+	}
+	if err := tx.QueryRowContext(ctx, query, ref).Scan(&owner); err != nil {
 		return err
 	}
 	if owner == by {
 		return nil
 	}
 	return notify.Notify(ctx, tx, notify.Event{
-		Type: notify.TypeAnswer, Title: fmt.Sprintf("%s answered on task %d", usernameOf(ctx, tx, by), a.TaskNumber),
-		Body: answer, Link: fmt.Sprintf("/tasks/%d", a.TaskNumber),
+		Type: notify.TypeAnswer, Title: fmt.Sprintf("%s answered on %s", usernameOf(ctx, tx, by), what),
+		Body: answer, Link: link,
 	}, []string{owner})
 }
 
@@ -511,7 +601,7 @@ func (h *Handlers) logger() *slog.Logger {
 
 func init() {
 	// Archiving a task cancels its open requests and decisions.
-	tasks.OnArchive(cancelOpen)
+	tasks.OnArchive(cancelArchived)
 	// Every task view carries the caller's status.
 	tasks.SetStatus(taskStatus)
 	mcp.MustRegister(mcp.Tool{
@@ -536,8 +626,12 @@ var workspaceKinds = []any{"policy", "main_red", "origin"}
 
 // CancelForItem cancels in tx every open request and decision of the item
 // itemRef, as an abandon does, but its decisions about the workspace
-// (policy, main_red and origin). No answer handler runs.
+// (policy, main_red and origin). No answer handler runs; the cancel hooks
+// of its requests are told.
 func CancelForItem(ctx context.Context, tx *sql.Tx, itemRef string) error {
+	if err := tellCancelled(ctx, tx, `a.item_ref = ?`, itemRef); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?
 		AND kind NOT IN (?, ?, ?)`, append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...)...)
 	return err

@@ -51,6 +51,21 @@ type ServiceView struct {
 type serviceSet struct {
 	containerID string
 	alive       map[string]bool
+	procs       []engine.Proc
+}
+
+// stopServices ends the services the runner started for task n.
+func (r *Runner) stopServices(n int64) {
+	r.mu.Lock()
+	set := r.services[n]
+	delete(r.services, n)
+	r.mu.Unlock()
+	if set == nil {
+		return
+	}
+	for _, p := range set.procs {
+		_ = p.Kill()
+	}
 }
 
 // parseServices reads a services.yaml: the services it declares in order,
@@ -176,6 +191,7 @@ func (r *Runner) startServices(ctx context.Context, t *task, id string, given ma
 		_ = proc.Stdin().Close()
 		r.mu.Lock()
 		set.alive[s.Name] = true
+		set.procs = append(set.procs, proc)
 		r.mu.Unlock()
 		go func(name string) {
 			_, _ = io.Copy(io.Discard, proc.Stdout())

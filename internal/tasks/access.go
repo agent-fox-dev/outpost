@@ -137,6 +137,14 @@ func AnswersFor(ctx context.Context, q Querier, n int64, addresseeID, userID str
 	return role >= RoleDriver, err
 }
 
+// Grant gives the member the role (watcher or driver) on task n in tx,
+// replacing a grant they hold.
+func Grant(ctx context.Context, tx *sql.Tx, n int64, userID, role string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_grants (task_number, user_id, role) VALUES (?, ?, ?)
+		ON CONFLICT (task_number, user_id) DO UPDATE SET role = excluded.role`, n, userID, role)
+	return err
+}
+
 // noSession refuses a session token: the agent does not change who may
 // reach its task, nor drive it as a person.
 func noSession(next echo.HandlerFunc) echo.HandlerFunc {
@@ -244,9 +252,7 @@ func (h *Handlers) putGrant(c echo.Context) error {
 		return err
 	}
 	return h.changeAccess(c, t, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_grants (task_number, user_id, role) VALUES (?, ?, ?)
-			ON CONFLICT (task_number, user_id) DO UPDATE SET role = excluded.role`, t.number, user.ID, role)
-		return err
+		return Grant(ctx, tx, t.number, user.ID, role)
 	}, http.StatusOK)
 }
 

@@ -267,16 +267,21 @@ func (h *Handlers) clientAction(next echo.HandlerFunc) echo.HandlerFunc {
 
 // patch serves PATCH /tasks/:n: its owner sets the task's idle timeout,
 // idle_timeout_m, to 5, 10, 15 or 30 minutes, and its mode, which applies
-// from the next turn. A session cannot change its own task's settings.
+// from the next turn. A session cannot change its own task's settings,
+// nor its owner.
 func (h *Handlers) patch(c echo.Context) error {
 	t, err := h.at(c, RoleOwner)
 	if err != nil {
 		return err
 	}
+	fields, err := team.ReadObject(c)
 	if _, ok := sessions.TaskOf(c); ok {
+		// Nor give it away.
+		if _, owner := fields["owner"]; owner {
+			return echo.NewHTTPError(http.StatusForbidden, MsgNoSession)
+		}
 		return echo.NewHTTPError(http.StatusForbidden, MsgSessionPatch)
 	}
-	fields, err := team.ReadObject(c)
 	if err != nil {
 		return err
 	}

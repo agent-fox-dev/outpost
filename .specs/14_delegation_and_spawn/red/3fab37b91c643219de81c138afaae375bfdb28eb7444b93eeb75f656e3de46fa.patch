@@ -1,0 +1,652 @@
+diff --git a/internal/delegation/delegation.go b/internal/delegation/delegation.go
+new file mode 100644
+index 0000000..b5182dc
+--- /dev/null
++++ b/internal/delegation/delegation.go
+@@ -0,0 +1,3 @@
++// Package delegation hands work between members: offers, work created
++// for someone, reassignment and spawned children.
++package delegation
+diff --git a/internal/delegation/fixture_test.go b/internal/delegation/fixture_test.go
+new file mode 100644
+index 0000000..59c331d
+--- /dev/null
++++ b/internal/delegation/fixture_test.go
+@@ -0,0 +1,259 @@
++package delegation_test
++
++import (
++	"fmt"
++	"net/http"
++	"slices"
++	"strconv"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
++	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
++)
++
++// member is a member of the fixture's team: their id, API key and, when
++// they have one, their claude-code account's id.
++type member struct {
++	ID, Name, Key, Account string
++}
++
++// fixture is a test server on the local engine with the fake agent: the
++// git workspaces w and s over one repository, s with a spec root, the git
++// workspace v of another repository and the Parley workspace pw; the
++// members a and b with claude-code accounts, c without, and an Admin; a's
++// task 1 on w in mode auto, a's task 2 on s in mode full and a's item 1
++// on s, not planned.
++type fixture struct {
++	s     *servertest.Server
++	eng   *enginetest.Local
++	clock *servertest.Clock
++
++	admin, a, b, c member
++
++	repo, other *gitrepo.Repo
++	p           *fakeparley.Hub
++
++	task1, task2, item1 int64
++}
++
++// newFixture starts the server with the options and builds the fixture.
++func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
++	t.Helper()
++	local := enginetest.New()
++	t.Cleanup(func() { _ = local.Close() })
++	local.PathDirs(agenttest.Install(t))
++	f := &fixture{eng: local, clock: servertest.NewClock()}
++	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local), servertest.WithClock(f.clock)}, opts...)...)
++	f.admin.ID, f.admin.Key = f.s.AdminKey(t)
++	f.admin.Name = "admin"
++	for _, m := range []*member{&f.a, &f.b, &f.c} {
++		m.Name = map[*member]string{&f.a: "a", &f.b: "b", &f.c: "c"}[m]
++		m.ID, m.Key = f.s.MakeMember(t, m.Name)
++	}
++	f.a.Account = f.s.ConnectAccount(t, f.a.Key, "claude-code", "api_key", "a-key").ID
++	f.b.Account = f.s.ConnectAccount(t, f.b.Key, "claude-code", "api_key", "b-key").ID
++
++	f.repo = gitrepo.New(t)
++	srv := gitrepo.ServeHTTP(t, "127.0.0.1:0", f.repo)
++	f.register(t, "w", srv.RepoURL())
++	f.register(t, "s", srv.RepoURL())
++	f.exec(t, `UPDATE outpost_workspaces SET spec_root = 1, items_allowed = 1, items_reason = '' WHERE name = 's'`)
++	f.other = gitrepo.New(t)
++	f.register(t, "v", gitrepo.ServeHTTP(t, "127.0.0.1:0", f.other).RepoURL())
++	f.p = fakeparley.New(t)
++	f.p.AddWorkspace(t, "pw")
++	f.p.SetPolicy("pw", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{
++		Checks: []string{"outpost-gate", "outpost-review", "outpost-release"}, FreshChecks: true,
++	}})
++	if r := f.s.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
++		"name": "pw", "hub": "parley", "repo": "pw", "hub_url": f.p.URL(), "credential": f.p.Token(),
++		"default_branch": "main", "health_command": "test -f README.md", "image": "registry.test/outpost/pw:1",
++	}); r.Status != http.StatusCreated {
++		t.Fatalf("registering pw: %d %s", r.Status, r.Body)
++	}
++
++	f.task1 = f.createTask(t, f.a, map[string]any{"workspace": "w", "prompt": "say 1", "mode": "auto"})
++	f.task2 = f.createTask(t, f.a, map[string]any{"workspace": "s", "prompt": "say 2", "mode": "full"})
++	f.item1 = f.createItem(t, f.a, map[string]any{"workspace": "s", "kind": "change", "title": "Item one", "text": "Do one", "plan": false})
++	f.waitTask(t, f.task1, "idle")
++	f.waitTask(t, f.task2, "idle")
++	return f
++}
++
++// register registers the git workspace name over the repository URL.
++func (f *fixture) register(t *testing.T, name, url string) {
++	t.Helper()
++	if r := f.s.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
++		"name": name, "hub": "git", "repo": url, "default_branch": "main",
++		"health_command": "test -f README.md", "image": "registry.test/outpost/" + name + ":1",
++	}); r.Status != http.StatusCreated {
++		t.Fatalf("registering %s: %d %s", name, r.Status, r.Body)
++	}
++}
++
++// createTask creates a claude-code task of the member with the body's
++// fields, failing the test on anything but 201, and answers its number.
++func (f *fixture) createTask(t *testing.T, m member, fields map[string]any) int64 {
++	t.Helper()
++	body := map[string]any{"agent": "claude-code", "model": "sonnet"}
++	for k, v := range fields {
++		body[k] = v
++	}
++	r := f.s.Do(t, http.MethodPost, "/api/v1/tasks", m.Key, body)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating a task: %d %s", r.Status, r.Body)
++	}
++	var v struct {
++		Number int64 `json:"number"`
++	}
++	r.JSON(t, &v)
++	return v.Number
++}
++
++// createItem creates an item of the member with the body, failing the
++// test on anything but 201, and answers its number.
++func (f *fixture) createItem(t *testing.T, m member, body map[string]any) int64 {
++	t.Helper()
++	r := f.s.Do(t, http.MethodPost, "/api/v1/items", m.Key, body)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("creating an item: %d %s", r.Status, r.Body)
++	}
++	var v struct {
++		Number int64 `json:"number"`
++	}
++	r.JSON(t, &v)
++	return v.Number
++}
++
++// exec runs the statement on the server's database.
++func (f *fixture) exec(t *testing.T, query string, args ...any) {
++	t.Helper()
++	if _, err := f.s.DB().SqlDB.Exec(query, args...); err != nil {
++		t.Fatalf("%s: %v", query, err)
++	}
++}
++
++// count answers the query's count.
++func (f *fixture) count(t *testing.T, query string, args ...any) int {
++	t.Helper()
++	var n int
++	if err := f.s.DB().SqlDB.QueryRow(query, args...).Scan(&n); err != nil {
++		t.Fatalf("%s: %v", query, err)
++	}
++	return n
++}
++
++// text answers the query's one text value.
++func (f *fixture) text(t *testing.T, query string, args ...any) string {
++	t.Helper()
++	var s string
++	if err := f.s.DB().SqlDB.QueryRow(query, args...).Scan(&s); err != nil {
++		t.Fatalf("%s: %v", query, err)
++	}
++	return s
++}
++
++// waitTask waits until task n is in the state.
++func (f *fixture) waitTask(t *testing.T, n int64, state string) {
++	t.Helper()
++	eventually(t, fmt.Sprintf("task %d is %s", n, state), func() bool {
++		return f.text(t, `SELECT state FROM outpost_tasks WHERE number = ?`, n) == state
++	})
++}
++
++// eventually polls cond every 20 ms until it holds, failing the test with
++// what after 20 s.
++func eventually(t *testing.T, what string, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatalf("after 20 s: %s", what)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++// path is the API path of the parts.
++func path(parts ...any) string {
++	p := "/api/v1"
++	for _, part := range parts {
++		p += "/" + fmt.Sprint(part)
++	}
++	return p
++}
++
++// wantError fails the test unless the response has the status and the
++// message.
++func wantError(t *testing.T, r *servertest.Response, status int, message string) {
++	t.Helper()
++	if r.Status != status || r.ErrorMessage() != message {
++		t.Fatalf("got %d %q, want %d %q: %s", r.Status, r.ErrorMessage(), status, message, r.Body)
++	}
++}
++
++// execsOf is every exec in a container of task n, in order.
++func (f *fixture) execsOf(n int64) []enginetest.ExecRecord {
++	ids := map[string]bool{}
++	for _, c := range f.eng.Containers() {
++		if c.Name == "outpost-task-"+strconv.FormatInt(n, 10) {
++			ids[c.ID] = true
++		}
++	}
++	var out []enginetest.ExecRecord
++	for _, e := range f.eng.Execs() {
++		if ids[e.ContainerID] {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// agentExecs is every exec of task n that started its agent.
++func (f *fixture) agentExecs(n int64) []enginetest.ExecRecord {
++	var out []enginetest.ExecRecord
++	for _, e := range f.execsOf(n) {
++		if len(e.Cmd) > 0 && (e.Cmd[0] == "claude" || e.Cmd[0] == "codex") {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// gitConfigs are the values task n's execs set with git config for the
++// key, in order.
++func (f *fixture) gitConfigs(n int64, key string) []string {
++	var out []string
++	for _, e := range f.execsOf(n) {
++		if i := slices.Index(e.Cmd, key); i > 0 && i+1 < len(e.Cmd) && slices.Contains(e.Cmd, "config") {
++			out = append(out, e.Cmd[i+1])
++		}
++	}
++	return out
++}
++
++// auditActions are the team audit log's actions among those given, oldest
++// first.
++func (f *fixture) auditActions(t *testing.T, actions ...string) []string {
++	t.Helper()
++	rows, err := f.s.DB().SqlDB.Query(`SELECT action FROM outpost_audit ORDER BY rowid`)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rows.Close()
++	var out []string
++	for rows.Next() {
++		var a string
++		if err := rows.Scan(&a); err != nil {
++			t.Fatal(err)
++		}
++		if slices.Contains(actions, a) {
++			out = append(out, a)
++		}
++	}
++	return out
++}
+diff --git a/internal/delegation/offer_test.go b/internal/delegation/offer_test.go
+new file mode 100644
+index 0000000..c5500b2
+--- /dev/null
++++ b/internal/delegation/offer_test.go
+@@ -0,0 +1,372 @@
++package delegation_test
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/agent-fox-dev/outpost/internal/servertest"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
++)
++
++// offerView is an offer as the API answers it.
++type offerView struct {
++	ID   string `json:"id"`
++	Kind string `json:"kind"`
++	Ref  int64  `json:"ref"`
++	From struct {
++		ID       string `json:"id"`
++		Username string `json:"username"`
++	} `json:"from"`
++	To struct {
++		ID       string `json:"id"`
++		Username string `json:"username"`
++	} `json:"to"`
++	State     string `json:"state"`
++	CreatedAt string `json:"created_at"`
++}
++
++// offer posts the offer of the work (tasks or items) n to the member as m.
++func (f *fixture) offer(t *testing.T, m member, kind string, n int64, to string) *servertest.Response {
++	t.Helper()
++	return f.s.Do(t, http.MethodPost, path(kind, n, "offer"), m.Key, map[string]any{"to": to})
++}
++
++// offered posts the offer, failing the test on anything but 201, and
++// answers it.
++func (f *fixture) offered(t *testing.T, m member, kind string, n int64, to string) offerView {
++	t.Helper()
++	r := f.offer(t, m, kind, n, to)
++	if r.Status != http.StatusCreated {
++		t.Fatalf("offering %s %d to %s: %d %s", kind, n, to, r.Status, r.Body)
++	}
++	var v offerView
++	r.JSON(t, &v)
++	return v
++}
++
++// inboxRequest is a request of the member's inbox.
++type inboxRequest struct {
++	ID         string `json:"id"`
++	Type       string `json:"type"`
++	TaskNumber int64  `json:"task_number"`
++	ItemRef    string `json:"item_ref"`
++	Kind       string `json:"kind"`
++	Text       string `json:"text"`
++}
++
++// needsYou are the open requests of the member's inbox.
++func (f *fixture) needsYou(t *testing.T, m member) []inboxRequest {
++	t.Helper()
++	r := f.s.Do(t, http.MethodGet, "/api/v1/me/inbox", m.Key, nil)
++	if r.Status != http.StatusOK {
++		t.Fatalf("inbox of %s: %d %s", m.Name, r.Status, r.Body)
++	}
++	var v struct {
++		NeedsYou []inboxRequest `json:"needs_you"`
++	}
++	r.JSON(t, &v)
++	var out []inboxRequest
++	for _, e := range v.NeedsYou {
++		if e.Type == "request" {
++			out = append(out, e)
++		}
++	}
++	return out
++}
++
++// requestOf answers the id of the offer's request.
++func (f *fixture) requestOf(t *testing.T, offerID string) string {
++	t.Helper()
++	return f.text(t, `SELECT request_id FROM outpost_offers WHERE id = ?`, offerID)
++}
++
++// answer answers the request as the member.
++func (f *fixture) answer(t *testing.T, m member, requestID, answer string) {
++	t.Helper()
++	if r := f.s.Do(t, http.MethodPost, path("requests", requestID, "answer"), m.Key, map[string]any{"answer": answer}); r.Status != http.StatusOK {
++		t.Fatalf("%s answering %s: %d %s", m.Name, answer, r.Status, r.Body)
++	}
++}
++
++// offerState is the state of the offer.
++func (f *fixture) offerState(t *testing.T, id string) string {
++	t.Helper()
++	return f.text(t, `SELECT state FROM outpost_offers WHERE id = ?`, id)
++}
++
++// ownerOf is the username of the owner of task or item n.
++func (f *fixture) ownerOf(t *testing.T, kind string, n int64) string {
++	t.Helper()
++	table := map[string]string{"tasks": "outpost_tasks", "items": "outpost_items"}[kind]
++	return f.text(t, `SELECT u.username FROM `+table+` x JOIN users u ON u.id = x.owner_id WHERE x.number = ?`, n)
++}
++
++// sessionToken reads the session token of task n's running session.
++func (f *fixture) sessionToken(t *testing.T, n int64) string {
++	t.Helper()
++	b, err := os.ReadFile(filepath.Join(f.eng.VolumeDir(tasks.ContainerName(n)), "home", ".outpost", "token"))
++	if err != nil {
++		t.Fatalf("task %d's session token: %v", n, err)
++	}
++	return strings.TrimSpace(string(b))
++}
++
++func TestOffer_Create(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	v := f.offered(t, f.a, "tasks", f.task1, "b")
++	if v.ID == "" || v.Kind != "task" || v.Ref != f.task1 || v.From.ID != f.a.ID || v.From.Username != "a" ||
++		v.To.ID != f.b.ID || v.To.Username != "b" || v.State != "open" || v.CreatedAt == "" {
++		t.Fatalf("the offer %+v, want task %d from a to b, open", v, f.task1)
++	}
++	iv := f.offered(t, f.a, "items", f.item1, "b")
++	if iv.Kind != "item" || iv.Ref != f.item1 || iv.State != "open" {
++		t.Fatalf("the item's offer %+v, want item %d, open", iv, f.item1)
++	}
++	got := f.needsYou(t, f.b)
++	want := []string{fmt.Sprintf("Accept task %d 'say 1' from a?", f.task1), fmt.Sprintf("Accept item %d 'Item one' from a?", f.item1)}
++	var texts []string
++	for _, r := range got {
++		texts = append(texts, r.Text)
++		if r.Kind != "confirm" {
++			t.Fatalf("the offer's request %+v is not a confirm", r)
++		}
++	}
++	if !slices.Equal(texts, want) {
++		t.Fatalf("b's inbox holds %q, want %q", texts, want)
++	}
++	if got[1].ItemRef != fmt.Sprint(f.item1) {
++		t.Fatalf("the item's request %+v does not name item %d", got[1], f.item1)
++	}
++	if source := f.text(t, `SELECT source FROM outpost_asks WHERE id = ?`, f.requestOf(t, v.ID)); source != "offer:"+v.ID {
++		t.Fatalf("the request's source is %q, want offer:%s", source, v.ID)
++	}
++	if got := f.auditActions(t, "offer.create"); len(got) != 2 {
++		t.Fatalf("audit holds %v, want offer.create twice", got)
++	}
++}
++
++func TestOffer_Rejects(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	if r := f.s.Do(t, http.MethodPut, path("tasks", f.task1, "grants", "b"), f.a.Key, map[string]any{"role": "driver"}); r.Status != http.StatusOK {
++		t.Fatalf("granting b driver: %d %s", r.Status, r.Body)
++	}
++	if r := f.s.Do(t, http.MethodDelete, path("team", "members", f.c.ID), f.admin.Key, nil); r.Status/100 != 2 {
++		t.Fatalf("removing c: %d %s", r.Status, r.Body)
++	}
++	first := f.offered(t, f.a, "tasks", f.task1, "b")
++	offers := f.count(t, `SELECT COUNT(*) FROM outpost_offers`)
++	requests := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE type = 'request'`)
++	if r := f.s.Do(t, http.MethodPost, path("tasks", f.task2, "archive"), f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("archiving task 2: %d %s", r.Status, r.Body)
++	}
++
++	wantError(t, f.offer(t, f.a, "tasks", f.task1, "a"), http.StatusBadRequest, "cannot offer to yourself")
++	wantError(t, f.offer(t, f.a, "tasks", f.task1, "nobody"), http.StatusBadRequest, "member not found")
++	wantError(t, f.offer(t, f.a, "tasks", f.task1, "c"), http.StatusBadRequest, "member not found")
++	wantError(t, f.offer(t, f.a, "tasks", f.task1, "c"), http.StatusBadRequest, "member not found")
++	wantError(t, f.offer(t, f.a, "tasks", f.task1, "admin"), http.StatusConflict, "an offer is already open")
++	wantError(t, f.offer(t, f.b, "tasks", f.task1, "admin"), http.StatusForbidden, "only the owner can change this")
++	wantError(t, f.offer(t, f.a, "tasks", f.task2, "b"), http.StatusConflict, "task is archived")
++	wantError(t, f.offer(t, f.a, "items", f.item1, "a"), http.StatusBadRequest, "cannot offer to yourself")
++	wantError(t, f.offer(t, f.b, "items", f.item1, "admin"), http.StatusForbidden, "only the owner can change this")
++
++	// A session may not give its own task away, nor reach another's.
++	token := f.sessionToken(t, f.task1)
++	wantError(t, f.s.Do(t, http.MethodPost, path("tasks", f.task1, "offer"), token, map[string]any{"to": "b"}),
++		http.StatusForbidden, "a session cannot do this")
++	wantError(t, f.s.Do(t, http.MethodPatch, path("tasks", f.task1), token, map[string]any{"owner": "b"}),
++		http.StatusForbidden, "a session cannot do this")
++	limited := fmt.Sprintf("this token is limited to task %d", f.task1)
++	wantError(t, f.s.Do(t, http.MethodPost, path("offers", first.ID, "withdraw"), token, nil), http.StatusForbidden, limited)
++	wantError(t, f.s.Do(t, http.MethodPost, path("items", f.item1, "offer"), token, map[string]any{"to": "b"}), http.StatusForbidden, limited)
++
++	if got := f.count(t, `SELECT COUNT(*) FROM outpost_offers`); got != offers {
++		t.Fatalf("%d offers after the refusals, want %d", got, offers)
++	}
++	if got := f.count(t, `SELECT COUNT(*) FROM outpost_asks WHERE type = 'request'`); got != requests {
++		t.Fatalf("%d requests after the refusals, want %d", got, requests)
++	}
++
++	// A declined offer, and a withdrawn one, allow a new offer.
++	f.answer(t, f.b, f.requestOf(t, first.ID), "no")
++	second := f.offered(t, f.a, "tasks", f.task1, "b")
++	if r := f.s.Do(t, http.MethodPost, path("offers", second.ID, "withdraw"), f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("withdrawing: %d %s", r.Status, r.Body)
++	}
++	f.offered(t, f.a, "tasks", f.task1, "b")
++}
++
++func TestOffer_Accept(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.s.SetSecret(t, f.a.Key, "/api/v1/me/secrets", "SECRET_A", "a-secret")
++	f.s.SetSecret(t, f.b.Key, "/api/v1/me/secrets", "SECRET_B", "b-secret")
++	// Children of task 1 and of item 1: open ones, one already offered,
++	// one of another owner, and archived, done and abandoned ones.
++	child := f.createTask(t, f.a, map[string]any{"workspace": "w", "prompt": "child", "mode": "auto"})
++	offeredChild := f.createTask(t, f.a, map[string]any{"workspace": "w", "prompt": "offered child", "mode": "auto"})
++	othersChild := f.createTask(t, f.a, map[string]any{"workspace": "w", "prompt": "c's child", "mode": "auto"})
++	f.exec(t, `UPDATE outpost_tasks SET owner_id = ? WHERE number = ?`, f.c.ID, othersChild)
++	archivedChild := f.createTask(t, f.a, map[string]any{"workspace": "w", "prompt": "archived child", "mode": "auto"})
++	childItem := f.createItem(t, f.a, map[string]any{"workspace": "s", "kind": "change", "title": "Child item", "text": "x", "plan": false})
++	doneItem := f.createItem(t, f.a, map[string]any{"workspace": "s", "kind": "change", "title": "Done item", "text": "x", "plan": false})
++	abandonedItem := f.createItem(t, f.a, map[string]any{"workspace": "s", "kind": "change", "title": "Abandoned item", "text": "x", "plan": false})
++	splitItem := f.createItem(t, f.a, map[string]any{"workspace": "s", "kind": "change", "title": "Split item", "text": "x", "plan": false})
++	for _, n := range []int64{child, offeredChild, othersChild, archivedChild} {
++		f.exec(t, `UPDATE outpost_tasks SET parent_kind = 'task', parent = ? WHERE number = ?`, f.task1, n)
++	}
++	for _, n := range []int64{childItem, doneItem, abandonedItem} {
++		f.exec(t, `UPDATE outpost_items SET parent_kind = 'task', parent = ? WHERE number = ?`, f.task1, n)
++	}
++	f.exec(t, `UPDATE outpost_items SET parent_kind = 'item', parent = ? WHERE number = ?`, f.item1, splitItem)
++	f.exec(t, `UPDATE outpost_tasks SET archived_at = '2026-01-01T00:00:00.000Z' WHERE number = ?`, archivedChild)
++	f.exec(t, `UPDATE outpost_items SET state = 'done' WHERE number = ?`, doneItem)
++	f.exec(t, `UPDATE outpost_items SET state = 'abandoned' WHERE number = ?`, abandonedItem)
++	f.offered(t, f.a, "tasks", offeredChild, "admin")
++	// An open request of task 1 to its owner.
++	f.exec(t, `INSERT INTO outpost_asks (id, type, task_number, kind, text, options, to_id, state, created_at)
++		VALUES ('req-a', 'request', ?, 'question', 'Which?', '[]', ?, 'open', '2026-01-01T00:00:00.000Z')`, f.task1, f.a.ID)
++
++	o := f.offered(t, f.a, "tasks", f.task1, "b")
++	f.answer(t, f.b, f.requestOf(t, o.ID), "yes")
++	if got := f.ownerOf(t, "tasks", f.task1); got != "b" {
++		t.Fatalf("task %d is owned by %s after b's yes, want b", f.task1, got)
++	}
++	if got := f.offerState(t, o.ID); got != "accepted" {
++		t.Fatalf("the offer is %s, want accepted", got)
++	}
++	role, err := tasks.Role(context.Background(), f.s.DB().SqlDB, f.task1, f.a.ID)
++	if err != nil || role != tasks.RoleDriver {
++		t.Fatalf("a's role on task %d is %q (%v), want driver", f.task1, role, err)
++	}
++	if to := f.text(t, `SELECT to_id FROM outpost_asks WHERE id = 'req-a'`); to != f.b.ID {
++		t.Fatalf("task %d's open request is addressed to %s, want b", f.task1, to)
++	}
++	// The children offered: the open child task and item, to b.
++	offeredTo := func(kind string, n int64) int {
++		return f.count(t, `SELECT COUNT(*) FROM outpost_offers WHERE kind = ? AND ref = ? AND to_id = ? AND state = 'open'`, kind, n, f.b.ID)
++	}
++	if offeredTo("task", child) != 1 || offeredTo("item", childItem) != 1 {
++		t.Fatalf("the open children %d and item %d were not offered to b", child, childItem)
++	}
++	for _, n := range []int64{offeredChild, othersChild, archivedChild} {
++		if offeredTo("task", n) != 0 {
++			t.Fatalf("child task %d was offered to b", n)
++		}
++	}
++	for _, n := range []int64{doneItem, abandonedItem} {
++		if offeredTo("item", n) != 0 {
++			t.Fatalf("child item %d was offered to b", n)
++		}
++	}
++	if got := f.auditActions(t, "offer.create", "offer.accept", "task.grant"); !slices.Equal(got,
++		[]string{"offer.create", "offer.create", "task.grant", "offer.create", "offer.create", "offer.accept"}) {
++		t.Fatalf("audit holds %v, want the two offers, the grant, an offer per open child and the accept", got)
++	}
++
++	// The next turn runs on b's account and secrets, the agent restarted
++	// with --resume, committing as b.
++	before := len(f.agentExecs(f.task1))
++	if r := f.s.Do(t, http.MethodPost, path("tasks", f.task1, "messages"), f.b.Key, map[string]any{"text": "go on"}); r.Status/100 != 2 {
++		t.Fatalf("b's message: %d %s", r.Status, r.Body)
++	}
++	eventually(t, "b's turn", func() bool { return len(f.agentExecs(f.task1)) > before })
++	f.waitTask(t, f.task1, "idle")
++	execs := f.agentExecs(f.task1)
++	last := execs[len(execs)-1]
++	if !slices.Contains(last.Cmd, "--resume") || last.Env["SECRET_B"] != "b-secret" || last.Env["SECRET_A"] != "" {
++		t.Fatalf("the turn after the accept ran %q with SECRET_B %q and SECRET_A %q", last.Cmd, last.Env["SECRET_B"], last.Env["SECRET_A"])
++	}
++	if got, _ := f.s.Tasks().Credential(context.Background(), f.task1, "ANTHROPIC_API_KEY"); got != servertest.AccountCredential("b-key") {
++		t.Fatalf("the turn after the accept answered the credential %q, want b's", got)
++	}
++	if names, emails := f.gitConfigs(f.task1, "user.name"), f.gitConfigs(f.task1, "user.email"); len(names) == 0 ||
++		names[len(names)-1] != "b" || emails[len(emails)-1] != "b@example.com" {
++		t.Fatalf("git config user.name %v user.email %v, want b's last", names, emails)
++	}
++
++	// An item's accept: its owner, and its split child offered.
++	io := f.offered(t, f.a, "items", f.item1, "b")
++	f.answer(t, f.b, f.requestOf(t, io.ID), "yes")
++	if got := f.ownerOf(t, "items", f.item1); got != "b" || offeredTo("item", splitItem) != 1 {
++		t.Fatalf("item %d is owned by %s, split child offered %d times; want b and once", f.item1, got, offeredTo("item", splitItem))
++	}
++}
++
++func TestOffer_AcceptNotApplied(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.exec(t, `CREATE TRIGGER no_accept BEFORE INSERT ON outpost_audit WHEN NEW.action = 'offer.accept'
++		BEGIN SELECT RAISE(ABORT, 'no accept'); END`)
++	o := f.offered(t, f.a, "tasks", f.task1, "b")
++	first := f.requestOf(t, o.ID)
++	f.answer(t, f.b, first, "yes")
++	if got := f.ownerOf(t, "tasks", f.task1); got != "a" || f.offerState(t, o.ID) != "open" {
++		t.Fatalf("after a failed accept task %d is owned by %s and the offer %s, want a and open", f.task1, got, f.offerState(t, o.ID))
++	}
++	again := f.requestOf(t, o.ID)
++	if again == first {
++		t.Fatal("no new request after the failed accept")
++	}
++	if text := f.text(t, `SELECT text FROM outpost_asks WHERE id = ? AND state = 'open' AND to_id = ? AND kind = 'confirm'`, again, f.b.ID); text != "the offer was not applied; answer again" {
++		t.Fatalf("the new request says %q", text)
++	}
++}
++
++func TestOffer_DeclineWithdraw(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	o := f.offered(t, f.a, "tasks", f.task1, "b")
++	f.answer(t, f.b, f.requestOf(t, o.ID), "no")
++	if f.offerState(t, o.ID) != "declined" || f.ownerOf(t, "tasks", f.task1) != "a" {
++		t.Fatalf("after b's no the offer is %s and the owner %s", f.offerState(t, o.ID), f.ownerOf(t, "tasks", f.task1))
++	}
++	if c := f.count(t, `SELECT COUNT(*) FROM outpost_notifications n JOIN outpost_notify_events e ON e.id = n.event_id
++		WHERE n.user_id = ? AND e.type = 'answer'`, f.a.ID); c != 1 {
++		t.Fatalf("a has %d answer notifications, want 1", c)
++	}
++	wantError(t, f.s.Do(t, http.MethodPost, path("offers", o.ID, "withdraw"), f.a.Key, nil), http.StatusConflict, "offer is declined")
++
++	// The owner withdraws an open offer; the receiver and a Driver may not.
++	if r := f.s.Do(t, http.MethodPut, path("tasks", f.task1, "grants", "c"), f.a.Key, map[string]any{"role": "driver"}); r.Status != http.StatusOK {
++		t.Fatalf("granting c driver: %d %s", r.Status, r.Body)
++	}
++	o = f.offered(t, f.a, "tasks", f.task1, "b")
++	wantError(t, f.s.Do(t, http.MethodPost, path("offers", o.ID, "withdraw"), f.b.Key, nil), http.StatusForbidden, "only the owner can change this")
++	wantError(t, f.s.Do(t, http.MethodPost, path("offers", o.ID, "withdraw"), f.c.Key, nil), http.StatusForbidden, "only the owner can change this")
++	r := f.s.Do(t, http.MethodPost, path("offers", o.ID, "withdraw"), f.a.Key, nil)
++	var v offerView
++	r.JSON(t, &v)
++	if r.Status != http.StatusOK || v.State != "withdrawn" {
++		t.Fatalf("withdrawing: %d %s", r.Status, r.Body)
++	}
++	if state := f.text(t, `SELECT state FROM outpost_asks WHERE id = ?`, f.requestOf(t, o.ID)); state != "cancelled" {
++		t.Fatalf("the withdrawn offer's request is %s, want cancelled", state)
++	}
++
++	// Archiving a task, or abandoning an item, withdraws its open offer.
++	o = f.offered(t, f.a, "tasks", f.task1, "b")
++	if r := f.s.Do(t, http.MethodPost, path("tasks", f.task1, "archive"), f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("archiving: %d %s", r.Status, r.Body)
++	}
++	io := f.offered(t, f.a, "items", f.item1, "b")
++	if r := f.s.Do(t, http.MethodPost, path("items", f.item1, "abandon"), f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("abandoning: %d %s", r.Status, r.Body)
++	}
++	for _, id := range []string{o.ID, io.ID} {
++		if f.offerState(t, id) != "withdrawn" || f.text(t, `SELECT state FROM outpost_asks WHERE id = ?`, f.requestOf(t, id)) != "cancelled" {
++			t.Fatalf("offer %s is %s after its work ended, want withdrawn with its request cancelled", id, f.offerState(t, id))
++		}
++	}
++	if got := f.auditActions(t, "offer.decline", "offer.withdraw"); !slices.Equal(got, []string{"offer.decline", "offer.withdraw", "offer.withdraw", "offer.withdraw"}) {
++		t.Fatalf("audit holds %v", got)
++	}
++}
