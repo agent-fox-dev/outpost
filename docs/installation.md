@@ -34,8 +34,8 @@ first start, and what to keep safe. Every flag and file named here is listed in
 ## Build and run
 
 ```sh
-go build -o outpost ./cmd/outpost
-outpost serve --admin-email you@example.com --team-name acme
+make build
+bin/outpost serve --admin-email you@example.com --team-name acme
 ```
 
 Without a configuration file the server listens on port 8080 on every

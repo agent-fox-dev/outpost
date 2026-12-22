@@ -1,0 +1,10 @@
+package api // import "github.com/agent-fox-dev/outpost/api"
+
+Package api holds the OpenAPI document of Outpost's HTTP API.
+
+VARIABLES
+
+var OpenAPI []byte
+    OpenAPI is the server's OpenAPI 3.1 document, served at GET
+    /api/v1/openapi.yaml.
+
