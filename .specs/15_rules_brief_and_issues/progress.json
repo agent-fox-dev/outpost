@@ -3,7 +3,7 @@
   "spec_id": "15",
   "spec_name": "rules_brief_and_issues",
   "schema_version": 3,
-  "updated_at": "2026-12-22T02:28:36Z",
+  "updated_at": "2026-12-22T02:35:01Z",
   "activation": {
     "profile": "full",
     "intent_hash": "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba",
@@ -446,7 +446,75 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/brief:TestStats",
+              "failed": {
+                "at": "2026-12-22T02:30:03Z",
+                "tree": "b9486cb3943bd1c871b8b0b7fdd2b97e7d45343f",
+                "commit": "06a6f4ada62c4feb2cb8a87e3e4673aca6a08177",
+                "patch": "c652a58c713e38adbe594751e57e20e432a0d3595cbb3774f93042299e68aac3"
+              },
+              "passed": {
+                "at": "2026-12-22T02:34:57Z",
+                "tree": "592b137a47255fd73dcfab11b902b68f9231d724"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/brief/stats_test.go",
+              "red": "897ed25c4c20222c15373c34ac2578c9ead25761ae4ee68d044e074bb5137926"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/brief:TestStats_Rejects",
+              "failed": {
+                "at": "2026-12-22T02:30:03Z",
+                "tree": "b9486cb3943bd1c871b8b0b7fdd2b97e7d45343f",
+                "commit": "06a6f4ada62c4feb2cb8a87e3e4673aca6a08177",
+                "patch": "c652a58c713e38adbe594751e57e20e432a0d3595cbb3774f93042299e68aac3"
+              },
+              "passed": {
+                "at": "2026-12-22T02:34:57Z",
+                "tree": "592b137a47255fd73dcfab11b902b68f9231d724"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/brief/stats_test.go",
+              "red": "897ed25c4c20222c15373c34ac2578c9ead25761ae4ee68d044e074bb5137926"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "d7c357251894bac50521ed4682d8184927031904a19034774296faa76d7a48e5"
+        },
+        {
+          "path": "internal/brief/stats.go",
+          "absent": true
+        },
+        {
+          "path": "internal/brief/stats_test.go",
+          "sha256": "897ed25c4c20222c15373c34ac2578c9ead25761ae4ee68d044e074bb5137926"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "687390241688e66ec753afd6b48f1cc80f289a4645b9f9f3b546edd9ec7a781f"
+        }
+      ]
     },
     {
       "id": 5,

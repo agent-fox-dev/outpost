@@ -60,15 +60,28 @@ func newFixture(t *testing.T) *fixture {
 	f.b.ID, f.b.Key = f.s.MakeMember(t, "b")
 	f.s.ConnectAccount(t, f.a.Key, "claude-code", "api_key", "a-key")
 	f.s.ConnectAccount(t, f.b.Key, "claude-code", "api_key", "b-key")
-	repo := gitrepo.New(t)
-	if r := f.s.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
-		"name": "q", "hub": "git", "repo": gitrepo.ServeHTTP(t, "127.0.0.1:0", repo).RepoURL(), "default_branch": "main",
-		"health_command": "test -f README.md", "image": "registry.test/outpost/q:1",
-	}); r.Status != http.StatusCreated {
-		t.Fatalf("registering q: %d %s", r.Status, r.Body)
-	}
+	f.workspace(t, "q")
 	f.exec(t, `UPDATE outpost_workspaces SET spec_root = 1, items_allowed = 1, items_reason = '' WHERE name = 'q'`)
 	return f
+}
+
+// workspace registers a Git workspace of the name on a repository of its
+// own and answers its id.
+func (f *fixture) workspace(t *testing.T, name string) string {
+	t.Helper()
+	repo := gitrepo.New(t)
+	r := f.s.Do(t, http.MethodPost, "/api/v1/workspaces", f.admin.Key, map[string]any{
+		"name": name, "hub": "git", "repo": gitrepo.ServeHTTP(t, "127.0.0.1:0", repo).RepoURL(), "default_branch": "main",
+		"health_command": "test -f README.md", "image": "registry.test/outpost/" + name + ":1",
+	})
+	if r.Status != http.StatusCreated {
+		t.Fatalf("registering %s: %d %s", name, r.Status, r.Body)
+	}
+	var v struct {
+		ID string `json:"id"`
+	}
+	r.JSON(t, &v)
+	return v.ID
 }
 
 // do sends the request as m and answers the response.

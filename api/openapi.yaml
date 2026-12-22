@@ -1755,6 +1755,36 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /stats:
+    get:
+      operationId: getStats
+      summary: The team's numbers over the last days
+      description: |
+        Members only. The window is [now - days x 24 h, now]. tasks.created
+        and items.created count rows created in it; tasks.finished counts
+        tasks archived in it; items done, abandoned and reverted count
+        moves into done, abandoned, and planning by a revert; landings
+        counts land attempts whose result is landed. tokens sums the turns'
+        usage and the item sessions'; by_member lists the members with
+        tokens above 0 (turns run on their accounts, sessions of their
+        items), most first, then by username. Turns on a team key count in
+        tokens only. Checked in this order: 400 "days must be 1 to 90",
+        then 404 "workspace not found".
+      parameters:
+        - { name: workspace, in: query, schema: { type: string }, description: A workspace's name }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 7 } }
+      responses:
+        "200":
+          description: The numbers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /me/inbox:
     get:
       operationId: getInbox
@@ -4595,6 +4625,46 @@ components:
       required: [form]
       properties:
         form: { type: string, enum: [adr, steering, decision] }
+    Stats:
+      type: object
+      required: [from, to, days, tasks, items, landings, tokens, by_member]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        days: { type: integer }
+        tasks:
+          type: object
+          properties:
+            created: { type: integer }
+            finished: { type: integer }
+        items:
+          type: object
+          properties:
+            created: { type: integer }
+            done: { type: integer }
+            abandoned: { type: integer }
+            reverted: { type: integer }
+        landings: { type: integer }
+        tokens:
+          type: object
+          properties:
+            input: { type: integer }
+            output: { type: integer }
+        by_member:
+          type: array
+          items:
+            type: object
+            properties:
+              user:
+                type: object
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+              tokens:
+                type: object
+                properties:
+                  input: { type: integer }
+                  output: { type: integer }
     BriefSettings:
       type: object
       required: [time, tz]

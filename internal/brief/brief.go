@@ -75,12 +75,14 @@ func (h *Handlers) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Register mounts the brief's routes on the personal group: PATCH
-// /me/brief, GET /me/brief/settings and GET /me/brief.
-func (h *Handlers) Register(me *echo.Group) {
+// Register mounts the brief's routes on the personal group, PATCH
+// /me/brief, GET /me/brief/settings and GET /me/brief, and GET /stats on
+// the API group, behind membership.
+func (h *Handlers) Register(me, api *echo.Group) {
 	me.PATCH("/brief", h.patch)
 	me.GET("/brief/settings", h.settings)
 	me.GET("/brief", h.get)
+	api.GET("/stats", h.stats, team.RequireMember(h.DB.SqlDB, h.TeamID))
 }
 
 // Start runs RunOnce now, then every Tick until Stop; a negative Tick

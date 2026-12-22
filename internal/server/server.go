@@ -338,7 +338,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	memberSecrets.Register(meGroup, teamGroup)
 	(&notify.Handlers{DB: db, Vault: v}).Register(meGroup)
 	briefs := &brief.Handlers{DB: db, TeamID: teamID, Options: brief.Options{Tick: opts.BriefTick, Now: opts.Now, Logger: opts.logger()}}
-	briefs.Register(meGroup)
+	briefs.Register(meGroup, api.APIGroup())
 	teamGroup.GET("/audit", team.AdminOnly(db.SqlDB, audit.ReadHandler(db.SqlDB)))
 
 	eng := opts.Engine
