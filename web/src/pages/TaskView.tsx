@@ -15,6 +15,7 @@ import { api, ApiError } from '../api';
 import { useConfirm } from '../confirm';
 import { Link } from '../router';
 import { onGone, subscribe } from '../stream';
+import { merge } from '../transcript';
 
 /** A task, as GET /tasks/{n} answers it. */
 interface Task {
@@ -192,7 +193,8 @@ export function TaskView({ n }: { n: number }) {
         setAccess(view.access);
         setRole(view.role);
         setNames(view.names);
-        setEntries(view.entries);
+        // Lines the stream brought while the read was on its way stay.
+        setEntries((live) => merge(view.entries, live));
         setServices(view.services);
         setFailure(undefined);
       },

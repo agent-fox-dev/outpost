@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -892,9 +892,14 @@ export function AuditLog() {
   const [entries, setEntries] = useState<AuditEntry[]>();
   const [next, setNext] = useState<number | null>(null);
   const [failure, setFailure] = useState<string>();
+  // The query the list shows, and whether More is asking: a page asked for
+  // under another query is dropped, and More asks once at a time.
+  const shown = useRef(query);
+  const asking = useRef(false);
 
   useEffect(() => {
     let live = true;
+    shown.current = query;
     api<{ entries: AuditEntry[]; next_before: number | null }>(
       'GET',
       '/team/audit',
@@ -924,18 +929,23 @@ export function AuditLog() {
     setQuery(q);
   };
   const more = async () => {
-    if (next === null) return;
+    if (next === null || asking.current) return;
+    asking.current = true;
+    const asked = query;
     try {
       const page = await api<{ entries: AuditEntry[]; next_before: number | null }>(
         'GET',
         '/team/audit',
         undefined,
-        { ...query, before: next },
+        { ...asked, before: next },
       );
+      if (shown.current !== asked) return;
       setEntries((old) => [...(old ?? []), ...page.entries]);
       setNext(page.next_before);
     } catch (err) {
-      setFailure(message(err));
+      if (shown.current === asked) setFailure(message(err));
+    } finally {
+      asking.current = false;
     }
   };
 
@@ -1000,7 +1010,7 @@ export function AuditLog() {
       {entries && entries.length > 0 && (
         <ol className="list-box">
           {entries.map((e) => (
-            <li key={e.id} className="list-row">
+            <li key={e.id} className="list-row" data-entry={e.id}>
               <span className="muted">{e.at}</span> {e.action}{' '}
               <span className="muted">
                 by {e.actor.kind === 'admin_token' ? 'the admin token' : nameOf(e.actor.id)}

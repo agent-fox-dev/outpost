@@ -27,6 +27,7 @@ func TestVitest(t *testing.T) {
 		"design-system": "src/design-system.test.ts",
 		"design-rules":  "src/design-rules.test.ts",
 		"api":           "src/api.test.ts",
+		"transcript":    "src/transcript.test.ts",
 		"ui-check":      "scripts/ui-check.test.ts",
 	} {
 		// One file at a time, as each starts Node.

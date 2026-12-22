@@ -1303,10 +1303,12 @@ from an issue keeps that issue told.
 The server serves a browser UI under `/ui/`, built on the team's
 [design system](https://github.com/agent-fox-dev/webui-design-system)
 (React, Tailwind, Radix): `/` redirects to `/ui/`, and an invite's
-`<external_url>/join/<token>` to `/ui/invite/<token>`. Every answer of the
-UI carries `Content-Security-Policy: default-src 'self'; connect-src
+`<external_url>/join/<token>` to `/ui/invite/<token>`. Every page and file
+of the UI carries `Content-Security-Policy: default-src 'self'; connect-src
 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src
-'self'; frame-ancestors 'none'`, `Cache-Control: no-cache` and an ETag.
+'self'; frame-ancestors 'none'`, `Cache-Control: no-cache` and an ETag, and
+a 304 when the browser holds it already; a file the build does not have is
+a 404 with the policy alone.
 
 - **Sign-in.** `/ui/signin` offers each provider of `GET /auth/providers`
   and returns to `/ui/callback`, which trades the code for an API key
@@ -1320,8 +1322,8 @@ UI carries `Content-Security-Policy: default-src 'self'; connect-src
   updates were missed. Drivers send messages and notes, stop the task
   (after a confirmation) and take it over; the owner shares it. The diff
   page shows files and hunks, and a line's number opens a review comment
-  on it. Previews opens each declared service in a new tab, and Terminal
-  a shell in the task's container.
+  on it. Previews opens each declared service with a port in a new tab,
+  and Terminal a shell in the task's container.
 - **Items.** `/ui/items` lists items with the API's filters (state,
   workspace, mine); an item's page shows its state, thread, versions with
   their gate and review, land attempts, and the viewer's open decisions.
@@ -1514,7 +1516,7 @@ cannot be reached or the command is wrong.
 
 ```sh
 make test        # go test ./... -count=1, then the UI's vitest checks
-make lint        # go vet, eslint and prettier, then make ui-check
+make lint        # go vet -tags gitlab_live, tsc, eslint and prettier --check, then make ui-check
 go test ./... -count=1
 go vet ./...
 go test -tags podman ./internal/engine/... ./internal/tasks/... ./test/compose/... -count=1   # needs Podman (CONTAINER_HOST naming its socket) and podman-compose

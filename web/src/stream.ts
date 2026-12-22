@@ -3,8 +3,10 @@
  * the bearer key, of every event the member may see. Views subscribe with a
  * filter and get the events that match; the stream opens with the first
  * subscriber and closes with the last. After a drop it reconnects at once,
- * and after a failed attempt waits 1, 2, 4 and then 5 s, each time with the
- * id of the last event it had. When the server no longer has that event
+ * and after a failed attempt (refused, or a stream that ended having sent
+ * nothing) waits 1, 2, 4 and then 5 s, each time with the id of the last
+ * event it had; an event it cannot read is skipped. Another key starts
+ * afresh. When the server no longer has that event
  * (410), every view reloads its data and the stream starts afresh.
  */
 import { toast } from 'sonner';
@@ -39,6 +41,8 @@ const subscribers = new Set<{ filter: Filter; handler: Handler }>();
 const reloads = new Set<() => void>();
 
 let lastId: number | undefined;
+/** The key lastId was read with: another key starts afresh. */
+let lastKey: string | undefined;
 let running: AbortController | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let failures = 0;
@@ -92,8 +96,24 @@ function retry() {
   schedule(wait * 1000);
 }
 
-/** Reads the server-sent events of the body until it ends. */
-async function read(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+/** The event of a block's data, or undefined when it cannot be read. */
+function parse(data: string): StreamEvent | undefined {
+  try {
+    return JSON.parse(data) as StreamEvent;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads the server-sent events of the body until it ends, setting
+ * seen.any once the server sent anything at all.
+ */
+async function read(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  seen: { any: boolean },
+): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -101,16 +121,23 @@ async function read(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
   while (!signal.aborted) {
     const { done, value } = await reader.read();
     if (done) return;
+    if (value.length > 0) seen.any = true;
     buffer += decoder.decode(value, { stream: true });
     let end: number;
     while ((end = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, end).replace(/\r$/, '');
       buffer = buffer.slice(end + 1);
       if (line === '') {
-        if (fields.data.length > 0) {
-          const event = JSON.parse(fields.data.join('\n')) as StreamEvent;
-          if (fields.id !== undefined) event.id = Number(fields.id);
+        const id = fields.id === undefined ? undefined : Number(fields.id);
+        const event = fields.data.length > 0 ? parse(fields.data.join('\n')) : undefined;
+        if (event) {
+          if (id !== undefined) event.id = id;
           deliver(event);
+        } else if (id !== undefined && (lastId === undefined || id > lastId)) {
+          // A block with an id and no event it can read (the id a fresh
+          // stream opens with, or an event it cannot parse): the stream
+          // resumes after it.
+          lastId = id;
         }
         fields = { data: [] };
       } else if (!line.startsWith(':')) {
@@ -130,6 +157,10 @@ async function connect() {
   if (subscribers.size === 0) return;
   const key = window.localStorage.getItem('outpost.key');
   if (!key) return;
+  if (key !== lastKey) {
+    lastId = undefined;
+    lastKey = key;
+  }
   const controller = new AbortController();
   running = controller;
   const headers = new Headers({ Authorization: `Bearer ${key}`, Accept: 'text/event-stream' });
@@ -165,13 +196,21 @@ async function connect() {
     retry();
     return;
   }
-  failures = 0;
+  const seen = { any: false };
   try {
-    await read(response.body, controller.signal);
+    await read(response.body, controller.signal, seen);
   } catch {
     // A drop: the read ends as a closed stream does.
   }
-  if (running === controller && !controller.signal.aborted) schedule(0);
+  if (running !== controller || controller.signal.aborted) return;
+  // A stream that said something was open: reconnect at once. One that
+  // ended having sent nothing failed, and waits as a refusal does.
+  if (seen.any) {
+    failures = 0;
+    schedule(0);
+  } else {
+    retry();
+  }
 }
 
 function stop() {

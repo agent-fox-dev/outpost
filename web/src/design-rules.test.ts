@@ -130,6 +130,41 @@ const COLOUR_FUNCTION = /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)
 const COLOUR_LITERAL =
   /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-zA-Z_-])|\b(?:rgba?|hsl|oklch)\(/;
 
+/** The words a colour property may hold besides the theme's tokens. */
+const NOT_COLOURS = new Set([
+  'currentcolor',
+  'transparent',
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
+  'none',
+  'solid',
+  'dashed',
+  'dotted',
+  'double',
+  'groove',
+  'ridge',
+  'inset',
+  'outset',
+  'hidden',
+  'auto',
+  'thin',
+  'medium',
+  'thick',
+  'calc',
+  'min',
+  'max',
+  'clamp',
+  '+',
+  '-',
+  '*',
+  '/',
+]);
+/** A number, or a length or percentage. */
+const LENGTH = /^-?(\d+|\d*\.\d+)(px|r?em|%|vh|vw|vmin|vmax|svh|dvh|ch|ex|lh|pt)?$/;
+
 const FORBIDDEN_TAGS = new Set(['button', 'input', 'select', 'textarea', 'dialog']);
 const CLICKABLE_ROLES = new Set(['button', 'checkbox', 'switch', 'tab', 'menuitem']);
 const FRAME_CLASSES = new Set(['shell', 'site-header', 'site-nav', 'dark']);
@@ -231,6 +266,15 @@ function scanScript(rel: string, text: string, opts: { app: boolean }): Problem[
     return tag === 'Link';
   };
 
+  /** Checks a module taken in by import, export … from, import() or require. */
+  const imported = (node: ts.Node, from: string, names: string[]) => {
+    const pkg = from.startsWith('@') ? from.split('/').slice(0, 2).join('/') : from.split('/')[0]!;
+    if (DESIGN_SYSTEM_ONLY.includes(pkg)) at(node, `import from ${pkg}`);
+    if (pkg === 'sonner' && names.some((n) => n !== 'toast')) at(node, 'sonner beyond toast');
+    const local = from.startsWith('.') || from.startsWith('@/');
+    if (!local && !DEPENDENCIES.includes(pkg)) at(node, `import of ${from}`);
+  };
+
   const visit = (node: ts.Node, ctx: Ctx = { onLink: false, inClass: false }) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const link = element(node);
@@ -260,21 +304,48 @@ function scanScript(rel: string, text: string, opts: { app: boolean }): Problem[
       literalClasses(node, text, ctx);
     }
     if (ts.isIdentifier(node) && node.text === 'colorScheme') at(node, 'colorScheme');
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-      const from = node.moduleSpecifier.text;
-      const pkg = from.startsWith('@')
-        ? from.split('/').slice(0, 2).join('/')
-        : from.split('/')[0]!;
-      if (DESIGN_SYSTEM_ONLY.includes(pkg)) at(node, `import from ${pkg}`);
-      if (pkg === 'sonner') {
-        const named = node.importClause?.namedBindings;
-        const names =
-          named && ts.isNamedImports(named) ? named.elements.map((e) => e.name.text) : ['*'];
-        if (node.importClause?.name || names.some((n) => n !== 'toast'))
-          at(node, 'sonner beyond toast');
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      // The theme is the system's: nothing sets it by attribute or property.
+      if (node.text === 'data-theme') at(node, 'data-theme');
+      if (node.text.toLowerCase() === 'color-scheme') at(node, 'color-scheme');
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ['add', 'toggle', 'replace'].includes(node.expression.name.text) &&
+      ts.isPropertyAccessExpression(node.expression.expression) &&
+      node.expression.expression.name.text === 'classList'
+    ) {
+      for (const arg of node.arguments) {
+        if (ts.isStringLiteral(arg) && arg.text === 'dark') at(arg, 'class dark');
       }
-      const local = from.startsWith('.') || from.startsWith('@/');
-      if (!local && !DEPENDENCIES.includes(pkg)) at(node, `import of ${from}`);
+    }
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const named = node.importClause?.namedBindings;
+      const names =
+        named && ts.isNamedImports(named) ? named.elements.map((e) => e.name.text) : ['*'];
+      imported(node, node.moduleSpecifier.text, node.importClause?.name ? ['default'] : names);
+    }
+    if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      const clause = node.exportClause;
+      const names =
+        clause && ts.isNamedExports(clause)
+          ? clause.elements.map((e) => (e.propertyName ?? e.name).text)
+          : ['*'];
+      imported(node, node.moduleSpecifier.text, names);
+    }
+    if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+    ) {
+      const [from] = node.arguments;
+      if (from && ts.isStringLiteral(from)) imported(node, from.text, ['*']);
+      else at(node, 'import of a computed module');
     }
     ts.forEachChild(node, (c) => visit(c, ctx));
   };
@@ -314,11 +385,13 @@ function scanStyle(rel: string, text: string): Problem[] {
     if (COLOUR_FUNCTION.test(decl.value)) at(`colour function in ${decl.prop}`);
     if (COLOUR_LITERAL.test(decl.value)) at(`colour literal in ${decl.prop}`);
     if (!COLOUR_PROPERTIES.has(decl.prop.toLowerCase())) return;
+    // Only the theme's tokens and what is not a colour: any other word,
+    // a named or a system colour alike, is refused.
     for (const part of decl.value.match(/var\([^)]*\)|[^\s,()]+/g) ?? []) {
       const v = /^var\((--[a-z0-9-]+)\)$/.exec(part);
       if (part.startsWith('var(')) {
         if (!v || !THEME.has(v[1] as string)) at(`${decl.prop} uses ${part}`);
-      } else if (isColour(part)) {
+      } else if (!NOT_COLOURS.has(part.toLowerCase()) && !LENGTH.test(part)) {
         at(`${decl.prop} is ${part}`);
       }
     }
@@ -368,6 +441,12 @@ describe('TestDesignRules', () => {
     ['white.ts', 'colour name white'],
     ['radix.tsx', 'import from radix-ui'],
     ['redefine.css', 'redefines --background'],
+    ['theme-attribute.ts', 'data-theme'],
+    ['dark-class.ts', 'class dark'],
+    ['color-scheme.ts', 'color-scheme'],
+    ['dynamic-import.ts', 'import of left-pad'],
+    ['export-from.ts', 'import from radix-ui'],
+    ['system-colour.css', 'color is canvas'],
   ])('%s fails naming its file and line', (name, rule) => {
     const problems = scan(FIXTURES, { app: false }).filter((p) => p.file === name);
     expect(problems).toContainEqual({ file: name, line: 2, rule });

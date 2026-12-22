@@ -42,6 +42,15 @@ where the specification said something else or nothing, with where it lives.
   with the first subscriber and closes with the last, reconnects at once
   after a drop and waits 1, 2, 4 and then 5 s after a failed attempt.
   Events are taken once by id.
+- A stream that ends having sent nothing is a failed attempt, so a proxy
+  that answers 200 and closes cannot make the page reconnect without a
+  pause. A block with an id and no event it can read (the id a fresh
+  stream opens with, or an event that does not parse) moves the resume
+  point past it. The last id belongs to the key it was read with; another
+  key starts afresh.
+- A view's read keeps the transcript lines the stream brought while the
+  read was on its way, as far as they follow on without a gap
+  (`web/src/transcript.ts`: `merge`).
 - A view re-reads on its events and after a 410, by a counter its read
   effect depends on, so that no effect sets state before its read
   answers. The item view re-reads on a notification whose `link` is
@@ -67,10 +76,14 @@ where the specification said something else or nothing, with where it lives.
   the theme writes oklch, and the design rules allow no colour function
   in application code. `#terminal` is 60vh high (`web/src/app.css`), so a
   narrower window changes its columns alone.
+- A path parameter that does not decode (`%C3%28`) matches no route, so
+  the page reads Not found. (`web/src/App.tsx`: `match`)
 - Settings: every field is saved by a request of its own, so a refusal
   belongs to one field; a member's role is a select that shows the
   choice at once and returns to the role on a refusal. The audit page's
-  since and until are `datetime-local` inputs, sent as RFC 3339 in UTC.
+  since and until are `datetime-local` inputs, sent as RFC 3339 in UTC;
+  More asks once at a time, and drops a page asked for under a filter
+  since changed.
 
 ## Tests
 

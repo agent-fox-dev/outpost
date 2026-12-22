@@ -71,8 +71,14 @@ function match(pattern: string, path: string): Record<string, string> | undefine
   const params: Record<string, string> = {};
   for (const [i, part] of want.entries()) {
     const value = got[i] as string;
-    if (part.startsWith(':')) params[part.slice(1)] = decodeURIComponent(value);
-    else if (part !== value) return undefined;
+    if (part.startsWith(':')) {
+      try {
+        params[part.slice(1)] = decodeURIComponent(value);
+      } catch {
+        // Not a parameter any page holds: the page is not found.
+        return undefined;
+      }
+    } else if (part !== value) return undefined;
   }
   return params;
 }

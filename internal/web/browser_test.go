@@ -158,6 +158,9 @@ func TestSignIn(t *testing.T) {
 	if storage(b, "sessionStorage", "outpost.state") != "" {
 		t.Error("the callback left the state in sessionStorage")
 	}
+	if len(sent(b, http.MethodPost, "/api/v1/auth/callback")) != 0 || storage(b, "localStorage", "outpost.key") != "" {
+		t.Error("a callback with another state was sent on or stored a key")
+	}
 
 	// The state is crypto.getRandomValues' 16 bytes, in hex.
 	fixed := webtest.Browser(t, f.srv.URL)
@@ -197,6 +200,9 @@ func TestSignIn(t *testing.T) {
 	}
 	signIn.Click(`button[aria-label="Account"]`)
 	signIn.WaitText("ada@example.com")
+	if menu := textOf(signIn, `[role="menu"]`); !strings.Contains(menu, "ada\n") {
+		t.Errorf("the account menu shows %q, want the username ada", menu)
+	}
 
 	// The callback's URL used again: its state is gone.
 	var callbackURL string
@@ -368,6 +374,16 @@ func TestShell(t *testing.T) {
 		}
 		if len(got.Current) != 1 || got.Current[0] != row.current {
 			t.Errorf("%s: the current tab is %v, want %s", row.path, got.Current, row.current)
+		}
+	}
+
+	// A path whose parameter does not decode is a page not found.
+	for _, p := range []string{"/ui/tasks/%E0", "/ui/settings/workspaces/%C3%28"} {
+		b.Open(p)
+		b.Until(`document.querySelector('#root').childElementCount > 0`)
+		b.WaitText("Not found")
+		if count(b, ".shell") != 1 {
+			t.Errorf("%s shows no frame", p)
 		}
 	}
 
@@ -965,6 +981,8 @@ func (s *shared) decision(t *testing.T, n int64, kind, title string, options ...
 // sees the change.
 func choose(t *testing.T, b *webtest.B, selector, value string) {
 	t.Helper()
+	// The options may come with a read still on its way.
+	b.Until(fmt.Sprintf(`[...(document.querySelector(%q)?.options ?? [])].some(o => o.value === %q)`, selector, value))
 	var ok bool
 	b.Eval(fmt.Sprintf(`(() => {
 		const s = document.querySelector(%q);
@@ -1380,23 +1398,33 @@ func TestConfirm(t *testing.T) {
 	s.WaitState(t, task, "working")
 	invite := s.CreateInvite(t, bobKey, "member")
 	item := s.item(t, s.A.ID, "tidy the docs", "reviewing")
+	var team struct {
+		Members []struct{ ID, Username string } `json:"members"`
+	}
+	s.Do(t, http.MethodGet, "/api/v1/team", bobKey, nil).JSON(t, &team)
+	var bName string
+	for _, m := range team.Members {
+		if m.ID == s.B.ID {
+			bName = m.Username
+		}
+	}
 
 	for _, c := range []struct {
-		name, key, page, button, action, method, path string
+		name, key, page, button, action, object, method, path string
 	}{
-		{"stop a task", s.A.Key, fmt.Sprintf("/ui/tasks/%d", task), "button", "Stop", http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/stop", task)},
-		{"remove an agent account", s.A.Key, "/ui/settings", fmt.Sprintf(`[data-account=%q] button`, s.A.Account.ID), "Remove", http.MethodDelete, "/api/v1/me/accounts/" + s.A.Account.ID},
-		{"revoke an invite", bobKey, "/ui/settings/team", fmt.Sprintf(`[data-invite=%q] button`, invite.ID), "Revoke", http.MethodDelete, "/api/v1/team/invites/" + invite.ID},
-		{"remove a member", bobKey, "/ui/settings/team", fmt.Sprintf(`[data-member=%q] button`, s.B.ID), "Remove", http.MethodDelete, "/api/v1/team/members/" + s.B.ID},
-		{"discard an item", s.A.Key, fmt.Sprintf("/ui/items/%d", item), "button", "Discard", http.MethodPost, fmt.Sprintf("/api/v1/items/%d/abandon", item)},
+		{"stop a task", s.A.Key, fmt.Sprintf("/ui/tasks/%d", task), "button", "Stop", fmt.Sprintf("task %d", task), http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/stop", task)},
+		{"remove an agent account", s.A.Key, "/ui/settings", fmt.Sprintf(`[data-account=%q] button`, s.A.Account.ID), "Remove", "account " + s.A.Account.Name, http.MethodDelete, "/api/v1/me/accounts/" + s.A.Account.ID},
+		{"revoke an invite", bobKey, "/ui/settings/team", fmt.Sprintf(`[data-invite=%q] button`, invite.ID), "Revoke", "invite", http.MethodDelete, "/api/v1/team/invites/" + invite.ID},
+		{"remove a member", bobKey, "/ui/settings/team", fmt.Sprintf(`[data-member=%q] button`, s.B.ID), "Remove", bName, http.MethodDelete, "/api/v1/team/members/" + s.B.ID},
+		{"discard an item", s.A.Key, fmt.Sprintf("/ui/items/%d", item), "button", "Discard", fmt.Sprintf("item %d", item), http.MethodPost, fmt.Sprintf("/api/v1/items/%d/abandon", item)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := s.browser(t, c.key)
 			b.Open(c.page)
 			b.ClickText(c.button, c.action)
 			b.Until(`document.querySelectorAll('[role=alertdialog]').length === 1`)
-			if dialog := textOf(b, "[role=alertdialog]"); !strings.Contains(dialog, c.action) {
-				t.Fatalf("the dialog does not name the action %s:\n%s", c.action, dialog)
+			if title := textOf(b, "[role=alertdialog] [data-slot=alert-dialog-title]"); !strings.Contains(title, c.action) || !strings.Contains(title, c.object) {
+				t.Fatalf("the dialog asks %q, which does not name %s %s", title, c.action, c.object)
 			}
 			b.ClickText("[role=alertdialog] button", "Cancel")
 			gone(b, "[role=alertdialog]")
@@ -1473,6 +1501,24 @@ func TestSettings(t *testing.T) {
 		t.Errorf("protecting sent %v", got)
 	}
 	bob.Until(`document.querySelector('[data-rule="docs/**"]') !== null`)
+	bob.Open("/ui/settings/workspaces/" + s.Workspace)
+	bob.WaitText("Allowed hosts")
+	for field, want := range map[string]string{
+		`[data-field="allowed_hosts"] input[name=allowed_hosts]`:       "pypi.org",
+		`[data-field="models.planner"] input[name=model]`:              "opus",
+		`[data-field="health_command"] input[name=health_command]`:     "test -d .",
+		`[data-field="health_timeout_s"] input[name=health_timeout_s]`: "120",
+		`[data-field="image"] input[name=image]`:                       "registry.test/outpost/app:2",
+	} {
+		var got string
+		bob.Eval(fmt.Sprintf(`document.querySelector(%q).value`, field), &got)
+		if got != want {
+			t.Errorf("after a reload %s reads %q, want %q", field, got, want)
+		}
+	}
+	if !strings.Contains(textOf(bob, `[data-field="paused"]`), "Resume") {
+		t.Error("after a reload the workspace no longer reads paused")
+	}
 
 	// The team.
 	bob.Open("/ui/settings/team")
@@ -1525,14 +1571,33 @@ func TestSettings(t *testing.T) {
 	choose(t, bob, `[data-field="audit"] select[name=actor]`, "")
 	saved(t, bob, "audit", "Filter", http.MethodGet, "/api/v1/team/audit")
 	var first struct {
-		NextBefore *int64 `json:"next_before"`
+		Entries    []json.RawMessage `json:"entries"`
+		NextBefore *int64            `json:"next_before"`
 	}
 	s.Do(t, http.MethodGet, "/api/v1/team/audit", bobKey, nil).JSON(t, &first)
 	if first.NextBefore == nil {
 		t.Fatal("the audit log fits one page")
 	}
-	bob.ClickText("button", "More")
-	waitSent(t, bob, http.MethodGet, fmt.Sprintf("/api/v1/team/audit?before=%d", *first.NextBefore))
+	// The list shows the first page before More asks for the next.
+	bob.Until(fmt.Sprintf(`document.querySelectorAll('[data-entry]').length === %d`, len(first.Entries)))
+	rows := len(first.Entries)
+	bob.Eval(`(() => { const more = [...document.querySelectorAll('button')].find(b => b.innerText.includes('More')); more.click(); more.click(); return true })()`, nil)
+	page := fmt.Sprintf("/api/v1/team/audit?before=%d", *first.NextBefore)
+	waitSent(t, bob, http.MethodGet, page)
+	bob.Until(fmt.Sprintf(`document.querySelectorAll('[data-entry]').length > %d`, rows))
+	time.Sleep(500 * time.Millisecond)
+	if n := len(sent(bob, http.MethodGet, page)); n != 1 {
+		t.Errorf("More clicked twice asked for the next page %d times", n)
+	}
+	var ids []string
+	bob.Eval(`[...document.querySelectorAll('[data-entry]')].map(e => e.dataset.entry)`, &ids)
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			t.Fatalf("the audit log shows entry %s twice", id)
+		}
+		seen[id] = true
+	}
 
 	// The account: an agent account, a secret, the brief.
 	a := s.browser(t, s.A.Key)

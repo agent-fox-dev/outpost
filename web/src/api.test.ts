@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -118,9 +118,19 @@ function scan(): { calls: Call[]; findings: Finding[] } {
       if (
         ts.isImportDeclaration(node) &&
         ts.isStringLiteral(node.moduleSpecifier) &&
-        /^[a-z]+:/i.test(node.moduleSpecifier.text)
+        /^([a-z]+:|\/\/)/i.test(node.moduleSpecifier.text)
       ) {
         found(node, `import from ${node.moduleSpecifier.text}`);
+      }
+      if (
+        rel === 'stream.ts' &&
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'fetch'
+      ) {
+        const [url] = node.arguments;
+        if (!url || !ts.isStringLiteral(url) || url.text !== '/api/v1/events')
+          found(node, 'stream fetch of another URL');
       }
       if (
         ts.isCallExpression(node) &&
@@ -266,9 +276,7 @@ describe('TestUICallsOnlyDocumentedOperations', () => {
   test('api.ts exports api, ApiError, getMe, signOut and Me alone, and fetches only in api', () => {
     expect(exportsOf('api.ts')).toEqual(['ApiError', 'Me', 'api', 'getMe', 'signOut']);
     expect(fetchOutsideApi()).toBe(0);
-    if (existsSync(join(SRC, 'stream.ts'))) {
-      expect(exportsOf('stream.ts')).toEqual(['onGone', 'subscribe']);
-    }
+    expect(exportsOf('stream.ts')).toEqual(['onGone', 'subscribe']);
   });
 
   describe('api.ts', () => {
@@ -339,6 +347,93 @@ describe('TestUICallsOnlyDocumentedOperations', () => {
       expect(browser.store.has('outpost.key')).toBe(false);
       expect(browser.requests).toHaveLength(1);
       expect(browser.pushed).toContain('/ui/signin');
+    });
+  });
+
+  describe('stream.ts', () => {
+    type Sent = { at: number; lastEventId: string | null; authorization: string | null };
+    let browser: ReturnType<typeof fakeBrowser>;
+    let sent: Sent[];
+    let bodies: string[];
+    beforeEach(() => {
+      vi.resetModules();
+      vi.useFakeTimers();
+      browser = fakeBrowser();
+      browser.store.set('outpost.key', 'k-1');
+      sent = [];
+      bodies = [];
+      // Each request is answered with the next body, which ends; once
+      // they run out, with a stream that stays open.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init: RequestInit = {}) => {
+          const headers = new Headers(init.headers);
+          sent.push({
+            at: Date.now(),
+            lastEventId: headers.get('Last-Event-ID'),
+            authorization: headers.get('Authorization'),
+          });
+          const body = bodies.shift();
+          if (body !== undefined) return new Response(body, { status: 200 });
+          return new Response(new ReadableStream({ start: () => undefined }), { status: 200 });
+        }),
+      );
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    const event = (id: number) =>
+      `id: ${id}\ndata: ${JSON.stringify({ id, at: '', type: 'task.state', data: {} })}\n\n`;
+
+    test('resumes from the id a fresh stream opens with', async () => {
+      const { subscribe } = await import('./stream');
+      bodies.push('id: 7\n\n');
+      const stop = subscribe({}, () => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent.map((r) => r.lastEventId)).toEqual([null, '7']);
+      stop();
+    });
+
+    test('waits before opening again a stream that ends having sent nothing', async () => {
+      const { subscribe } = await import('./stream');
+      bodies.push('', '');
+      const stop = subscribe({}, () => undefined);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(sent).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(3);
+      stop();
+    });
+
+    test('skips an event it cannot read and goes on from it', async () => {
+      const { subscribe } = await import('./stream');
+      bodies.push(`id: 1\ndata: {not json\n\n${event(2)}`);
+      const got: number[] = [];
+      const stop = subscribe({}, (e) => got.push(e.id));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(got).toEqual([2]);
+      expect(sent.map((r) => r.lastEventId)).toEqual([null, '2']);
+      stop();
+    });
+
+    test('forgets the last event of the key signed out', async () => {
+      const { subscribe } = await import('./stream');
+      bodies.push(event(5));
+      let stop = subscribe({}, () => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent.map((r) => r.lastEventId)).toEqual([null, '5']);
+      stop();
+      browser.store.set('outpost.key', 'k-2');
+      stop = subscribe({}, () => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent[2]).toMatchObject({ lastEventId: null, authorization: 'Bearer k-2' });
+      stop();
     });
   });
 });
