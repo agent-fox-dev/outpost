@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // KindGitLab is a GitLab hub.
@@ -38,6 +39,9 @@ type GitLab struct {
 
 	mu       sync.Mutex
 	cloneURL string // the project's http_url_to_repo, once Reachable read it
+	// landEvery and landMax are the landing's wait for a pipeline; zero
+	// means GitLabLandPoll and GitLabLandWait.
+	landEvery, landMax time.Duration
 }
 
 // NewGitLab returns the GitLab hub of spec, DefaultGitLabURL when it names
@@ -371,3 +375,212 @@ func (g *GitLab) CIStatus(ctx context.Context, ref CIRef) (CIResult, error) {
 	}
 	return res, nil
 }
+
+// The landing's wait for a running pipeline: how often the merge request
+// is read again, and for how long.
+const (
+	GitLabLandPoll = 5 * time.Second
+	GitLabLandWait = 60 * time.Second
+)
+
+// SetLandWait sets how often a merge GitLab refuses while the pipeline
+// runs is tried again, and for how long, for tests.
+func (g *GitLab) SetLandWait(every, max time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.landEvery, g.landMax = every, max
+}
+
+func (g *GitLab) landWait() (every, max time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.landEvery == 0 {
+		return GitLabLandPoll, GitLabLandWait
+	}
+	return g.landEvery, g.landMax
+}
+
+func (g *GitLab) mrURL(iid int, rest string) string {
+	return g.url("/merge_requests/" + strconv.Itoa(iid) + rest)
+}
+
+// gitLabMR is what Outpost reads of a merge request.
+type gitLabMR struct {
+	IID                 int     `json:"iid"`
+	Title               string  `json:"title"`
+	State               string  `json:"state"`
+	WebURL              string  `json:"web_url"`
+	MergeCommitSHA      *string `json:"merge_commit_sha"`
+	DetailedMergeStatus string  `json:"detailed_merge_status"`
+}
+
+func (g *GitLab) readMR(ctx context.Context, iid int) (gitLabMR, error) {
+	var mr gitLabMR
+	_, err := g.call.json(ctx, http.MethodGet, g.mrURL(iid, ""), nil, nil, &mr)
+	return mr, err
+}
+
+// draftPrefix begins the title of a draft merge request.
+const draftPrefix = "Draft: "
+
+// OpenDraftChange opens a merge request from c.Branch to c.Base, a draft
+// by its title "Draft: <title>". Its iid is the change's number; it has no
+// node id.
+func (g *GitLab) OpenDraftChange(ctx context.Context, c DraftChange) (Change, error) {
+	var mr gitLabMR
+	_, err := g.call.json(ctx, http.MethodPost, g.url("/merge_requests"), map[string]string{
+		"source_branch": c.Branch, "target_branch": c.Base, "title": draftPrefix + c.Title, "description": c.Body,
+	}, nil, &mr)
+	if err != nil {
+		return Change{}, err
+	}
+	return Change{Number: mr.IID, URL: mr.WebURL}, nil
+}
+
+// MarkReady reads the merge request and sets its title without the
+// leading "Draft: ", which makes it ready.
+func (g *GitLab) MarkReady(ctx context.Context, c Change) error {
+	mr, err := g.readMR(ctx, c.Number)
+	if err != nil {
+		return err
+	}
+	title := strings.TrimPrefix(mr.Title, draftPrefix)
+	if title == mr.Title {
+		title = strings.TrimSpace(strings.TrimPrefix(mr.Title, "Draft:"))
+	}
+	_, err = g.call.do(ctx, http.MethodPut, g.mrURL(c.Number, ""), map[string]string{"title": title}, nil)
+	return err
+}
+
+// AbandonChange closes the merge request.
+func (g *GitLab) AbandonChange(ctx context.Context, change int) error {
+	_, err := g.call.do(ctx, http.MethodPut, g.mrURL(change, ""), map[string]string{"state_event": "close"}, nil)
+	return err
+}
+
+// gitLabStates are the commit status states of a check's states.
+var gitLabStates = map[string]string{CheckPending: "pending", CheckPassed: "success", CheckFailed: "failed"}
+
+// ReportCheck creates a commit status of c.SHA named after the check,
+// whose description is the summary's last MaxStatusDescription
+// characters, as on GitHub.
+func (g *GitLab) ReportCheck(ctx context.Context, c Check) error {
+	state, ok := gitLabStates[c.Status]
+	if !ok {
+		return fmt.Errorf("no commit status state for the check state %q", c.Status)
+	}
+	_, err := g.call.do(ctx, http.MethodPost, g.url("/statuses/"+url.PathEscape(c.SHA)), map[string]string{
+		"state": state, "name": c.Name, "description": lastRunes(c.Summary, MaxStatusDescription),
+	}, nil)
+	return err
+}
+
+// blockedError is a merge GitLab refused for its policy: its text is the
+// hub's answer, and it wraps ErrPolicyBlocked.
+type blockedError struct{ *StatusError }
+
+func (e blockedError) Is(target error) bool { return target == ErrPolicyBlocked }
+func (e blockedError) Unwrap() error        { return e.StatusError }
+
+// errPipelineRunning is Land's error once the pipeline ran past the wait.
+var errPipelineRunning = errors.New("pipeline still running")
+
+// Land merges the merge request l.Change at exactly l.SHA, keeping its
+// source branch, and answers the merge commit. GitLab's refusals: 422, 406
+// and 409, and 405 for a merge request whose detailed_merge_status is
+// conflict or need_rebase, are conflicts; 405 while its pipeline runs is
+// tried again every GitLabLandPoll for up to GitLabLandWait; 401, 403 and
+// any other 405 are the policy blocking it.
+func (g *GitLab) Land(ctx context.Context, l Land) (Landed, error) {
+	every, max := g.landWait()
+	deadline := time.Now().Add(max)
+	for {
+		var res struct {
+			MergeCommitSHA *string `json:"merge_commit_sha"`
+		}
+		_, err := g.call.json(ctx, http.MethodPut, g.mrURL(l.Change, "/merge"),
+			map[string]any{"sha": l.SHA, "should_remove_source_branch": false}, nil, &res)
+		if err == nil {
+			if res.MergeCommitSHA == nil || *res.MergeCommitSHA == "" {
+				return Landed{}, errors.New("GitLab did not merge with a merge commit")
+			}
+			return Landed{SHA: *res.MergeCommitSHA}, nil
+		}
+		var se *StatusError
+		if !errors.As(err, &se) {
+			return Landed{}, err
+		}
+		switch se.Status {
+		case http.StatusUnprocessableEntity, http.StatusNotAcceptable, http.StatusConflict:
+			return Landed{}, fmt.Errorf("%w: %s", ErrConflict, se.Message)
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return Landed{}, blockedError{se}
+		case http.StatusMethodNotAllowed:
+		default:
+			return Landed{}, err
+		}
+		mr, rerr := g.readMR(ctx, l.Change)
+		if rerr != nil {
+			return Landed{}, rerr
+		}
+		switch mr.DetailedMergeStatus {
+		case "conflict", "need_rebase":
+			return Landed{}, fmt.Errorf("%w: %s", ErrConflict, mr.DetailedMergeStatus)
+		case "ci_still_running", "ci_must_pass":
+		default:
+			return Landed{}, blockedError{se}
+		}
+		// The pipeline runs: wait for the merge request to become
+		// mergeable, then merge again.
+		for mr.DetailedMergeStatus == "ci_still_running" || mr.DetailedMergeStatus == "ci_must_pass" {
+			if !time.Now().Before(deadline) {
+				return Landed{}, errPipelineRunning
+			}
+			select {
+			case <-ctx.Done():
+				return Landed{}, ctx.Err()
+			case <-time.After(every):
+			}
+			if mr, rerr = g.readMR(ctx, l.Change); rerr != nil {
+				return Landed{}, rerr
+			}
+		}
+	}
+}
+
+// ChangeLanded reads the merge request: its merge commit once merged, ""
+// before.
+func (g *GitLab) ChangeLanded(ctx context.Context, change int) (string, error) {
+	mr, err := g.readMR(ctx, change)
+	if err != nil || mr.State != "merged" || mr.MergeCommitSHA == nil {
+		return "", err
+	}
+	return *mr.MergeCommitSHA, nil
+}
+
+// ChangeVersion answers nil: a merge request has no versions Outpost
+// tracks.
+func (g *GitLab) ChangeVersion(context.Context, int, string) (*int, error) { return nil, nil }
+
+// CreateFork fails with ErrNoForks: a task works on a branch of the
+// project.
+func (g *GitLab) CreateFork(context.Context, string) (string, error) { return "", ErrNoForks }
+
+// Revert answers ErrRevertHere: Outpost makes the revert commit itself.
+func (g *GitLab) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }
+
+// Sync reads the branch's head: GitLab follows no origin.
+func (g *GitLab) Sync(ctx context.Context, branch string) (SyncResult, error) {
+	var b struct {
+		Commit struct {
+			ID string `json:"id"`
+		} `json:"commit"`
+	}
+	if _, err := g.call.json(ctx, http.MethodGet, g.url("/repository/branches/"+url.PathEscape(branch)), nil, nil, &b); err != nil {
+		return SyncResult{}, err
+	}
+	return SyncResult{Default: SyncUpToDate, Tip: b.Commit.ID}, nil
+}
+
+// PushDefault answers PushNotNeeded: the project is origin.
+func (*GitLab) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }

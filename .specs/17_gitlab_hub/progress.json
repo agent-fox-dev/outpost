@@ -3,7 +3,7 @@
   "spec_id": "17",
   "spec_name": "gitlab_hub",
   "schema_version": 3,
-  "updated_at": "2026-12-22T03:44:48Z",
+  "updated_at": "2026-12-22T03:50:24Z",
   "activation": {
     "profile": "full",
     "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
@@ -63,7 +63,95 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_MergeRequests",
+              "failed": {
+                "at": "2026-12-22T03:45:48Z",
+                "tree": "949f1dccacf786913f7ab79e5c250af9f63d2cb1",
+                "commit": "8d5182dca76b97168507650f782e113e6b7ac648",
+                "patch": "9a464ddf14f08ecaeb12b3988a1e52244c2593015c252fb3237d38f7e2e959ce"
+              },
+              "passed": {
+                "at": "2026-12-22T03:50:16Z",
+                "tree": "b634e29051a3f3054d401cafb466cbd6af41c256"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "32a13e1f1597c697ac39a5fe16630d27a42842ecbb25865cf164a99a0548b8a6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_ReportCheck",
+              "failed": {
+                "at": "2026-12-22T03:45:48Z",
+                "tree": "949f1dccacf786913f7ab79e5c250af9f63d2cb1",
+                "commit": "8d5182dca76b97168507650f782e113e6b7ac648",
+                "patch": "9a464ddf14f08ecaeb12b3988a1e52244c2593015c252fb3237d38f7e2e959ce"
+              },
+              "passed": {
+                "at": "2026-12-22T03:50:16Z",
+                "tree": "b634e29051a3f3054d401cafb466cbd6af41c256"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "32a13e1f1597c697ac39a5fe16630d27a42842ecbb25865cf164a99a0548b8a6"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_Land",
+              "failed": {
+                "at": "2026-12-22T03:45:48Z",
+                "tree": "949f1dccacf786913f7ab79e5c250af9f63d2cb1",
+                "commit": "8d5182dca76b97168507650f782e113e6b7ac648",
+                "patch": "9a464ddf14f08ecaeb12b3988a1e52244c2593015c252fb3237d38f7e2e959ce"
+              },
+              "passed": {
+                "at": "2026-12-22T03:50:16Z",
+                "tree": "b634e29051a3f3054d401cafb466cbd6af41c256"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "32a13e1f1597c697ac39a5fe16630d27a42842ecbb25865cf164a99a0548b8a6"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/hub/gitlab.go",
+          "sha256": "a1d900ff28e92259e08717f7efc90847b2f5c6296e4e565fa28e6626e11c4f5b"
+        },
+        {
+          "path": "internal/hub/gitlab_test.go",
+          "sha256": "32a13e1f1597c697ac39a5fe16630d27a42842ecbb25865cf164a99a0548b8a6"
+        },
+        {
+          "path": "internal/testutil/fakegitlab/fakegitlab.go",
+          "sha256": "8a24505722f7a449218078f6dd033ad09db4713035485ef18a2b1eb9e25f80d9"
+        }
+      ]
     },
     {
       "id": 3,
