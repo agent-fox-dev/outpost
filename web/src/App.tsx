@@ -5,6 +5,7 @@ import { ConfirmProvider } from './confirm';
 import { Callback } from './pages/Callback';
 import { Invite } from './pages/Invite';
 import { SignIn } from './pages/SignIn';
+import { TaskView } from './pages/TaskView';
 import { navigate, useLocation } from './router';
 
 /**
@@ -37,7 +38,7 @@ function Blank({ title }: { title: string }) {
  */
 const ROUTES: [string, Page][] = [
   ['/ui/tasks', () => <Blank title="Tasks" />],
-  ['/ui/tasks/:n', () => <Blank title="Task" />],
+  ['/ui/tasks/:n', (p) => <TaskView key={p.n} n={Number(p.n)} />],
   ['/ui/tasks/:n/diff', () => <Blank title="Diff" />],
   ['/ui/tasks/:n/terminal', () => <Blank title="Terminal" />],
   ['/ui/items', () => <Blank title="Items" />],

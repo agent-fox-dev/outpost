@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/brief"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
@@ -249,7 +251,7 @@ userinfo_url = %q
 		t.Fatal(err)
 	}
 
-	var pre []echo.MiddlewareFunc
+	pre := []echo.MiddlewareFunc{refuseStreams}
 	if cfg.recorder {
 		s.Recorder = &Recorder{}
 		pre = append(pre, s.Recorder.middleware())
@@ -799,4 +801,39 @@ func freePort(t testing.TB) int {
 	}
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// DropStreams ends every open event stream of every server in the process,
+// as package events' CloseStreams does; a client reconnects with its last
+// event's id.
+func DropStreams() { events.CloseStreams() }
+
+// refusedStreams is how many more requests of the event stream are
+// answered 503.
+var refusedStreams atomic.Int64
+
+// RefuseStreams makes the servers of the process answer the next n
+// requests of the event stream 503 "refused by the test"; 0 ends a
+// refusal.
+func RefuseStreams(n int) { refusedStreams.Store(int64(n)) }
+
+// refuseStreams answers a request of the event stream 503 while
+// RefuseStreams has refusals left.
+func refuseStreams(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if c.Request().URL.Path == server.MountPoint+"/events" {
+			for {
+				left := refusedStreams.Load()
+				if left <= 0 {
+					break
+				}
+				if refusedStreams.CompareAndSwap(left, left-1) {
+					return c.JSON(http.StatusServiceUnavailable, map[string]any{
+						"error": map[string]any{"code": http.StatusServiceUnavailable, "message": "refused by the test"},
+					})
+				}
+			}
+		}
+		return next(c)
+	}
 }

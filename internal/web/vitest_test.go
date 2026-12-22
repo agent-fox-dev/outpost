@@ -29,8 +29,8 @@ func TestVitest(t *testing.T) {
 		"api":           "src/api.test.ts",
 		"ui-check":      "scripts/ui-check.test.ts",
 	} {
+		// One file at a time, as each starts Node.
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			cmd := exec.Command(node, vitest, "run", file)
 			cmd.Dir = webDir
 			cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")

@@ -199,14 +199,25 @@ func (b *B) Until(js string) {
 }
 
 // ClickText clicks, with the mouse, the first visible element the CSS
-// selector matches whose text holds text.
+// selector matches whose text holds text, scrolled into view first, once
+// it is what the mouse would hit there (no overlay, such as a closing
+// dialog's, covers it).
 func (b *B) ClickText(selector, text string) {
 	b.t.Helper()
 	find := fmt.Sprintf(`[...document.querySelectorAll(%s)].find(e => e.innerText.includes(%s) && e.getClientRects().length > 0)`, quote(selector), quote(text))
-	b.Until(find)
-	var at struct{ X, Y float64 }
-	b.Eval(fmt.Sprintf(`(() => { const r = %s.getBoundingClientRect(); return {X: r.x + r.width / 2, Y: r.y + r.height / 2}; })()`, find), &at)
-	b.do(fmt.Sprintf("clicking %s %q", selector, text), chromedp.MouseClickXY(at.X, at.Y))
+	at := fmt.Sprintf(`(() => {
+		const e = %s;
+		if (!e) return null;
+		e.scrollIntoView({block: 'center', inline: 'center'});
+		const r = e.getBoundingClientRect();
+		const x = r.x + r.width / 2, y = r.y + r.height / 2;
+		const hit = document.elementFromPoint(x, y);
+		return hit && (hit === e || e.contains(hit)) ? {X: x, Y: y} : null;
+	})()`, find)
+	b.Until(at)
+	var p struct{ X, Y float64 }
+	b.Eval(at, &p)
+	b.do(fmt.Sprintf("clicking %s %q", selector, text), chromedp.MouseClickXY(p.X, p.Y))
 }
 
 // Eval evaluates the expression in the page, awaiting a promise, and decodes

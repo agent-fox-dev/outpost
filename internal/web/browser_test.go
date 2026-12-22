@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,10 +16,14 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
 	"github.com/agent-fox-dev/outpost/internal/web/webtest"
 )
+
+// The browser tests run one at a time: each starts Chrome, and several at
+// once load the machine enough to slow the other packages' tests.
 
 // fixture is a server whose external_url is its own address, with member A
 // and B, an Admin.
@@ -98,7 +103,6 @@ func path(b *webtest.B) string {
 }
 
 func TestSignIn(t *testing.T) {
-	t.Parallel()
 	gh2 := testutil.NewFakeOAuth(t)
 	f := newFixture(t, servertest.WithOAuthProvider("gh2", gh2))
 	callbackURI := f.srv.URL + "/ui/callback"
@@ -328,7 +332,6 @@ func TestInvite(t *testing.T) {
 var tabs = []string{"Tasks", "Items", "Needs you", "Settings"}
 
 func TestShell(t *testing.T) {
-	t.Parallel()
 	f := newFixture(t)
 	b := f.signedIn(t, f.aKey)
 	for _, row := range []struct{ path, current string }{
@@ -385,7 +388,6 @@ func TestShell(t *testing.T) {
 }
 
 func TestColorScheme(t *testing.T) {
-	t.Parallel()
 	theme, err := os.ReadFile("../../web/src/theme.css")
 	if err != nil {
 		t.Fatal(err)
@@ -437,5 +439,281 @@ func TestColorScheme(t *testing.T) {
 	b.Eval(`document.querySelector('[role="menu"]').innerText`, &label)
 	if strings.Count(strings.TrimSpace(label), "\n") != 3 {
 		t.Errorf("the account menu holds %q, want the username, the email, Settings and Sign out", label)
+	}
+}
+
+// shared is a server whose tasks run the fake agent on the local engine,
+// with members A (login a), B, C and D and a Git workspace, its
+// external_url its own address.
+type shared struct {
+	*servertest.Sessions
+	clock *servertest.Clock
+}
+
+func newShared(t *testing.T) *shared {
+	t.Helper()
+	clock := servertest.NewClock()
+	s := servertest.NewShared(t, servertest.WithClock(clock), servertest.WithSelfExternalURL())
+	return &shared{Sessions: s, clock: clock}
+}
+
+// browser is a browser on the server signed in with the key.
+func (s *shared) browser(t *testing.T, key string) *webtest.B {
+	t.Helper()
+	b := webtest.Browser(t, s.URL)
+	b.SignIn(key)
+	return b
+}
+
+// lastEventID is the id of the newest event.
+func (s *shared) lastEventID(t *testing.T) int64 {
+	t.Helper()
+	var id int64
+	if err := s.DB().SqlDB.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM outpost_events`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// sent are the requests of the browser with the method whose URL, without
+// the origin, starts with the path.
+func sent(b *webtest.B, method, path string) []webtest.Request {
+	var out []webtest.Request
+	for _, r := range b.Requests() {
+		if r.Method == method && strings.HasPrefix(strings.TrimPrefix(r.URL, b.Origin()), path) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// waitSent waits until the browser sent such a request, and returns the
+// newest.
+func waitSent(t *testing.T, b *webtest.B, method, path string) webtest.Request {
+	t.Helper()
+	deadline := time.Now().Add(webtest.Wait)
+	for {
+		if rs := sent(b, method, path); len(rs) > 0 {
+			return rs[len(rs)-1]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the browser never sent %s %s", method, path)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func header(r webtest.Request, name string) string {
+	for k, v := range r.Headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func TestTaskView(t *testing.T) {
+	s := newShared(t)
+	n := s.CreateTask(t, s.A.Key, "start")
+	s.WaitState(t, n, "idle")
+	a := s.browser(t, s.A.Key)
+	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	a.WaitText("echo: start")
+
+	// A message goes to the task, and its answer comes in live.
+	a.Type(`textarea[name="message"]`, "hello")
+	a.ClickText("button", "Send")
+	if r := waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/messages"); !strings.Contains(r.Body, `"hello"`) {
+		t.Fatalf("the message sent %q", r.Body)
+	}
+	a.WaitText("echo: hello")
+
+	// Stop, confirmed, ends the running turn.
+	a.Type(`textarea[name="message"]`, "sleep 30")
+	a.ClickText("button", "Send")
+	s.WaitState(t, n, "working")
+	a.ClickText("button", "Stop")
+	a.Until(`document.querySelectorAll('[role="alertdialog"]').length === 1`)
+	if len(sent(a, http.MethodPost, "/api/v1/tasks/1/stop")) != 0 {
+		t.Fatal("Stop was sent before it was confirmed")
+	}
+	a.ClickText(`[role="alertdialog"] button`, "Stop")
+	waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/stop")
+	a.WaitText("stopped by a")
+
+	// A note waits for the next session.
+	a.Type(`textarea[name="note"]`, "use the staging database")
+	a.ClickText("button", "Add note")
+	waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/notes")
+	a.WaitText("waits for the next session")
+
+	// The owner shares the task with the team to watch.
+	a.ClickText("button", "Share")
+	a.ClickText(`[role="menuitem"]`, "Team can watch")
+	if r := waitSent(t, a, http.MethodPut, "/api/v1/tasks/1/access"); !strings.Contains(r.Body, `"general":"team_watch"`) {
+		t.Fatalf("Share sent %q", r.Body)
+	}
+
+	// B watches: no Send box and no Share, and the transcript follows A's
+	// next turn.
+	b := s.browser(t, s.B.Key)
+	b.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	b.WaitText("echo: hello")
+	var controls struct{ Send, Share int }
+	b.Eval(`({Send: document.querySelectorAll('textarea[name="message"]').length, Share: [...document.querySelectorAll('button')].filter(e => e.innerText.trim() === 'Share').length})`, &controls)
+	if controls.Send != 0 || controls.Share != 0 {
+		t.Fatalf("a watcher sees %+v", controls)
+	}
+	s.SendMessage(t, s.A.Key, n, "again", "queue")
+	b.WaitText("echo: again")
+
+	// C drives: Send, and still no Share.
+	if r := s.Do(t, http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d/grants/c", n), s.A.Key, map[string]any{"role": "driver"}); r.Status != http.StatusOK {
+		t.Fatalf("granting C: %d %s", r.Status, r.Body)
+	}
+	c := s.browser(t, s.C.Key)
+	c.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	c.WaitText("echo: again")
+	c.Eval(`({Send: document.querySelectorAll('textarea[name="message"]').length, Share: [...document.querySelectorAll('button')].filter(e => e.innerText.trim() === 'Share').length})`, &controls)
+	if controls.Send != 1 || controls.Share != 0 {
+		t.Fatalf("a driver sees %+v", controls)
+	}
+
+	// A takes over and is shown the push.
+	s.WaitState(t, n, "idle")
+	a.ClickText("button", "Take over")
+	waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/takeover")
+	var repo string
+	if err := s.DB().SqlDB.QueryRow(`SELECT repo FROM outpost_workspaces WHERE name = ?`, s.Workspace).Scan(&repo); err != nil {
+		t.Fatal(err)
+	}
+	a.WaitText("git push " + repo + " HEAD:outpost/1")
+}
+
+func TestStream_Resumes(t *testing.T) {
+	// Not parallel: DropStreams and RefuseStreams reach every server of
+	// the process.
+	s := newShared(t)
+	n := s.CreateTask(t, s.A.Key, "start")
+	s.WaitState(t, n, "idle")
+	a := s.browser(t, s.A.Key)
+	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	a.WaitText("echo: start")
+	waitSent(t, a, http.MethodGet, "/api/v1/events")
+
+	// The answer to a message shows within 2 s of the turn's end.
+	s.SendMessage(t, s.A.Key, n, "hi", "queue")
+	s.WaitState(t, n, "idle")
+	ended := time.Now()
+	a.WaitText("echo: hi")
+	if d := time.Since(ended); d > 2*time.Second {
+		t.Errorf("the answer showed %s after the turn ended", d)
+	}
+
+	// Dropped, the stream resumes after the last event it had, and the
+	// events of a turn run meanwhile show once, in order.
+	time.Sleep(300 * time.Millisecond)
+	last := s.lastEventID(t)
+	streams := len(sent(a, http.MethodGet, "/api/v1/events"))
+	servertest.DropStreams()
+	s.SendMessage(t, s.A.Key, n, "missed", "queue")
+	a.WaitText("echo: missed")
+	reconnects := sent(a, http.MethodGet, "/api/v1/events")[streams:]
+	if len(reconnects) == 0 {
+		t.Fatal("the stream did not reconnect")
+	}
+	if got := header(reconnects[0], "Last-Event-ID"); got != fmt.Sprint(last) {
+		t.Errorf("the reconnect's Last-Event-ID is %q, want %d", got, last)
+	}
+	if got := header(reconnects[0], "Authorization"); got != "Bearer "+s.A.Key {
+		t.Error("the reconnect carried no bearer key")
+	}
+	var text string
+	a.Eval(`document.querySelector('.page').innerText`, &text)
+	if strings.Count(text, "echo: missed") != 1 || strings.Index(text, "missed") > strings.Index(text, "echo: missed") {
+		t.Errorf("the missed turn shows out of order or twice:\n%s", text)
+	}
+
+	// Refused, the reconnects wait 1, 2, 4 and then at most 5 s.
+	streams = len(sent(a, http.MethodGet, "/api/v1/events"))
+	servertest.RefuseStreams(4)
+	defer servertest.RefuseStreams(0)
+	servertest.DropStreams()
+	deadline := time.Now().Add(20 * time.Second)
+	for len(sent(a, http.MethodGet, "/api/v1/events")) < streams+5 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	tries := sent(a, http.MethodGet, "/api/v1/events")[streams:]
+	if len(tries) < 5 {
+		t.Fatalf("%d reconnects, want 5 (4 refused)", len(tries))
+	}
+	for i, want := range []float64{1, 2, 4, 5} {
+		gap := tries[i+1].At.Sub(tries[i].At).Seconds()
+		if gap < want-0.5 || gap > want+0.5 {
+			t.Errorf("reconnect %d came %.1f s after the one before, want %.0f", i+1, gap, want)
+		}
+	}
+
+	// One stream for the page, of every event the member sees.
+	for _, r := range sent(a, http.MethodGet, "/api/v1/events") {
+		if strings.Contains(r.URL, "task=") {
+			t.Errorf("the page streams %s", r.URL)
+		}
+	}
+}
+
+func TestStream_Gone(t *testing.T) {
+	// Not parallel: DropStreams and RefuseStreams reach every server of
+	// the process.
+	s := newShared(t)
+	n := s.CreateTask(t, s.A.Key, "start")
+	s.WaitState(t, n, "idle")
+	a := s.browser(t, s.A.Key)
+	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
+	a.WaitText("echo: start")
+	waitSent(t, a, http.MethodGet, "/api/v1/events")
+
+	// The stream carries a turn, so the page has an event N to resume after.
+	s.SendMessage(t, s.A.Key, n, "ready", "queue")
+	a.WaitText("echo: ready")
+	time.Sleep(300 * time.Millisecond)
+
+	// The stream is held off while events come and go.
+	servertest.RefuseStreams(1000)
+	defer servertest.RefuseStreams(0)
+	servertest.DropStreams()
+	s.SendMessage(t, s.A.Key, n, "meanwhile", "queue")
+	s.WaitState(t, n, "idle")
+	if err := events.Prune(context.Background(), s.DB(), s.clock.Advance(8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	reads := len(sent(a, http.MethodGet, "/api/v1/tasks/1/transcript"))
+	streams := len(sent(a, http.MethodGet, "/api/v1/events"))
+
+	// Let through, the reconnect is told it is too old: the page says so,
+	// reads the task again and streams afresh.
+	servertest.RefuseStreams(0)
+	a.WaitText("Some updates were missed; the page was reloaded")
+	a.WaitText("echo: meanwhile")
+	if len(sent(a, http.MethodGet, "/api/v1/tasks/1/transcript")) <= reads {
+		t.Error("the view did not read the transcript again")
+	}
+	deadline := time.Now().Add(webtest.Wait)
+	var fresh []webtest.Request
+	for time.Now().Before(deadline) {
+		tries := sent(a, http.MethodGet, "/api/v1/events")[streams:]
+		fresh = nil
+		for _, r := range tries {
+			if header(r, "Last-Event-ID") == "" {
+				fresh = append(fresh, r)
+			}
+		}
+		if len(fresh) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(fresh) == 0 {
+		t.Fatal("no stream was opened without Last-Event-ID after the 410")
 	}
 }
