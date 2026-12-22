@@ -1,0 +1,1055 @@
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index d66656f..a226fc7 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -22,6 +22,7 @@ import (
+ 	"runtime"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"testing"
+ 	"time"
+ 
+@@ -32,6 +33,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/brief"
+ 	"github.com/agent-fox-dev/outpost/internal/engine"
+ 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
++	"github.com/agent-fox-dev/outpost/internal/events"
+ 	"github.com/agent-fox-dev/outpost/internal/hub"
+ 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+ 	"github.com/agent-fox-dev/outpost/internal/items"
+@@ -249,7 +251,7 @@ userinfo_url = %q
+ 		t.Fatal(err)
+ 	}
+ 
+-	var pre []echo.MiddlewareFunc
++	pre := []echo.MiddlewareFunc{refuseStreams}
+ 	if cfg.recorder {
+ 		s.Recorder = &Recorder{}
+ 		pre = append(pre, s.Recorder.middleware())
+@@ -800,3 +802,38 @@ func freePort(t testing.TB) int {
+ 	defer ln.Close()
+ 	return ln.Addr().(*net.TCPAddr).Port
+ }
++
++// DropStreams ends every open event stream of every server in the process,
++// as package events' CloseStreams does; a client reconnects with its last
++// event's id.
++func DropStreams() { events.CloseStreams() }
++
++// refusedStreams is how many more requests of the event stream are
++// answered 503.
++var refusedStreams atomic.Int64
++
++// RefuseStreams makes the servers of the process answer the next n
++// requests of the event stream 503 "refused by the test"; 0 ends a
++// refusal.
++func RefuseStreams(n int) { refusedStreams.Store(int64(n)) }
++
++// refuseStreams answers a request of the event stream 503 while
++// RefuseStreams has refusals left.
++func refuseStreams(next echo.HandlerFunc) echo.HandlerFunc {
++	return func(c echo.Context) error {
++		if c.Request().URL.Path == server.MountPoint+"/events" {
++			for {
++				left := refusedStreams.Load()
++				if left <= 0 {
++					break
++				}
++				if refusedStreams.CompareAndSwap(left, left-1) {
++					return c.JSON(http.StatusServiceUnavailable, map[string]any{
++						"error": map[string]any{"code": http.StatusServiceUnavailable, "message": "refused by the test"},
++					})
++				}
++			}
++		}
++		return next(c)
++	}
++}
+diff --git a/internal/web/browser_test.go b/internal/web/browser_test.go
+index c955023..87a06e9 100644
+--- a/internal/web/browser_test.go
++++ b/internal/web/browser_test.go
+@@ -2,6 +2,7 @@ package web_test
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"net/http"
+@@ -15,11 +16,15 @@ import (
+ 
+ 	"github.com/sirupsen/logrus"
+ 
++	"github.com/agent-fox-dev/outpost/internal/events"
+ 	"github.com/agent-fox-dev/outpost/internal/servertest"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil"
+ 	"github.com/agent-fox-dev/outpost/internal/web/webtest"
+ )
+ 
++// The browser tests run one at a time: each starts Chrome, and several at
++// once load the machine enough to slow the other packages' tests.
++
+ // fixture is a server whose external_url is its own address, with member A
+ // and B, an Admin.
+ type fixture struct {
+@@ -98,7 +103,6 @@ func path(b *webtest.B) string {
+ }
+ 
+ func TestSignIn(t *testing.T) {
+-	t.Parallel()
+ 	gh2 := testutil.NewFakeOAuth(t)
+ 	f := newFixture(t, servertest.WithOAuthProvider("gh2", gh2))
+ 	callbackURI := f.srv.URL + "/ui/callback"
+@@ -328,7 +332,6 @@ func TestInvite(t *testing.T) {
+ var tabs = []string{"Tasks", "Items", "Needs you", "Settings"}
+ 
+ func TestShell(t *testing.T) {
+-	t.Parallel()
+ 	f := newFixture(t)
+ 	b := f.signedIn(t, f.aKey)
+ 	for _, row := range []struct{ path, current string }{
+@@ -385,7 +388,6 @@ func TestShell(t *testing.T) {
+ }
+ 
+ func TestColorScheme(t *testing.T) {
+-	t.Parallel()
+ 	theme, err := os.ReadFile("../../web/src/theme.css")
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -439,3 +441,279 @@ func TestColorScheme(t *testing.T) {
+ 		t.Errorf("the account menu holds %q, want the username, the email, Settings and Sign out", label)
+ 	}
+ }
++
++// shared is a server whose tasks run the fake agent on the local engine,
++// with members A (login a), B, C and D and a Git workspace, its
++// external_url its own address.
++type shared struct {
++	*servertest.Sessions
++	clock *servertest.Clock
++}
++
++func newShared(t *testing.T) *shared {
++	t.Helper()
++	clock := servertest.NewClock()
++	s := servertest.NewShared(t, servertest.WithClock(clock), servertest.WithSelfExternalURL())
++	return &shared{Sessions: s, clock: clock}
++}
++
++// browser is a browser on the server signed in with the key.
++func (s *shared) browser(t *testing.T, key string) *webtest.B {
++	t.Helper()
++	b := webtest.Browser(t, s.URL)
++	b.SignIn(key)
++	return b
++}
++
++// lastEventID is the id of the newest event.
++func (s *shared) lastEventID(t *testing.T) int64 {
++	t.Helper()
++	var id int64
++	if err := s.DB().SqlDB.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM outpost_events`).Scan(&id); err != nil {
++		t.Fatal(err)
++	}
++	return id
++}
++
++// sent are the requests of the browser with the method whose URL, without
++// the origin, starts with the path.
++func sent(b *webtest.B, method, path string) []webtest.Request {
++	var out []webtest.Request
++	for _, r := range b.Requests() {
++		if r.Method == method && strings.HasPrefix(strings.TrimPrefix(r.URL, b.Origin()), path) {
++			out = append(out, r)
++		}
++	}
++	return out
++}
++
++// waitSent waits until the browser sent such a request, and returns the
++// newest.
++func waitSent(t *testing.T, b *webtest.B, method, path string) webtest.Request {
++	t.Helper()
++	deadline := time.Now().Add(webtest.Wait)
++	for {
++		if rs := sent(b, method, path); len(rs) > 0 {
++			return rs[len(rs)-1]
++		}
++		if time.Now().After(deadline) {
++			t.Fatalf("the browser never sent %s %s", method, path)
++		}
++		time.Sleep(50 * time.Millisecond)
++	}
++}
++
++func header(r webtest.Request, name string) string {
++	for k, v := range r.Headers {
++		if strings.EqualFold(k, name) {
++			return v
++		}
++	}
++	return ""
++}
++
++func TestTaskView(t *testing.T) {
++	s := newShared(t)
++	n := s.CreateTask(t, s.A.Key, "start")
++	s.WaitState(t, n, "idle")
++	a := s.browser(t, s.A.Key)
++	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
++	a.WaitText("echo: start")
++
++	// A message goes to the task, and its answer comes in live.
++	a.Type(`textarea[name="message"]`, "hello")
++	a.ClickText("button", "Send")
++	if r := waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/messages"); !strings.Contains(r.Body, `"hello"`) {
++		t.Fatalf("the message sent %q", r.Body)
++	}
++	a.WaitText("echo: hello")
++
++	// Stop, confirmed, ends the running turn.
++	a.Type(`textarea[name="message"]`, "sleep 30")
++	a.ClickText("button", "Send")
++	s.WaitState(t, n, "working")
++	a.ClickText("button", "Stop")
++	a.Until(`document.querySelectorAll('[role="alertdialog"]').length === 1`)
++	if len(sent(a, http.MethodPost, "/api/v1/tasks/1/stop")) != 0 {
++		t.Fatal("Stop was sent before it was confirmed")
++	}
++	a.ClickText(`[role="alertdialog"] button`, "Stop")
++	waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/stop")
++	a.WaitText("stopped by a")
++
++	// A note waits for the next session.
++	a.Type(`textarea[name="note"]`, "use the staging database")
++	a.ClickText("button", "Add note")
++	waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/notes")
++	a.WaitText("waits for the next session")
++
++	// The owner shares the task with the team to watch.
++	a.ClickText("button", "Share")
++	a.ClickText(`[role="menuitem"]`, "Team can watch")
++	if r := waitSent(t, a, http.MethodPut, "/api/v1/tasks/1/access"); !strings.Contains(r.Body, `"general":"team_watch"`) {
++		t.Fatalf("Share sent %q", r.Body)
++	}
++
++	// B watches: no Send box and no Share, and the transcript follows A's
++	// next turn.
++	b := s.browser(t, s.B.Key)
++	b.Open(fmt.Sprintf("/ui/tasks/%d", n))
++	b.WaitText("echo: hello")
++	var controls struct{ Send, Share int }
++	b.Eval(`({Send: document.querySelectorAll('textarea[name="message"]').length, Share: [...document.querySelectorAll('button')].filter(e => e.innerText.trim() === 'Share').length})`, &controls)
++	if controls.Send != 0 || controls.Share != 0 {
++		t.Fatalf("a watcher sees %+v", controls)
++	}
++	s.SendMessage(t, s.A.Key, n, "again", "queue")
++	b.WaitText("echo: again")
++
++	// C drives: Send, and still no Share.
++	if r := s.Do(t, http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d/grants/c", n), s.A.Key, map[string]any{"role": "driver"}); r.Status != http.StatusOK {
++		t.Fatalf("granting C: %d %s", r.Status, r.Body)
++	}
++	c := s.browser(t, s.C.Key)
++	c.Open(fmt.Sprintf("/ui/tasks/%d", n))
++	c.WaitText("echo: again")
++	c.Eval(`({Send: document.querySelectorAll('textarea[name="message"]').length, Share: [...document.querySelectorAll('button')].filter(e => e.innerText.trim() === 'Share').length})`, &controls)
++	if controls.Send != 1 || controls.Share != 0 {
++		t.Fatalf("a driver sees %+v", controls)
++	}
++
++	// A takes over and is shown the push.
++	s.WaitState(t, n, "idle")
++	a.ClickText("button", "Take over")
++	waitSent(t, a, http.MethodPost, "/api/v1/tasks/1/takeover")
++	var repo string
++	if err := s.DB().SqlDB.QueryRow(`SELECT repo FROM outpost_workspaces WHERE name = ?`, s.Workspace).Scan(&repo); err != nil {
++		t.Fatal(err)
++	}
++	a.WaitText("git push " + repo + " HEAD:outpost/1")
++}
++
++func TestStream_Resumes(t *testing.T) {
++	// Not parallel: DropStreams and RefuseStreams reach every server of
++	// the process.
++	s := newShared(t)
++	n := s.CreateTask(t, s.A.Key, "start")
++	s.WaitState(t, n, "idle")
++	a := s.browser(t, s.A.Key)
++	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
++	a.WaitText("echo: start")
++	waitSent(t, a, http.MethodGet, "/api/v1/events")
++
++	// The answer to a message shows within 2 s of the turn's end.
++	s.SendMessage(t, s.A.Key, n, "hi", "queue")
++	s.WaitState(t, n, "idle")
++	ended := time.Now()
++	a.WaitText("echo: hi")
++	if d := time.Since(ended); d > 2*time.Second {
++		t.Errorf("the answer showed %s after the turn ended", d)
++	}
++
++	// Dropped, the stream resumes after the last event it had, and the
++	// events of a turn run meanwhile show once, in order.
++	time.Sleep(300 * time.Millisecond)
++	last := s.lastEventID(t)
++	streams := len(sent(a, http.MethodGet, "/api/v1/events"))
++	servertest.DropStreams()
++	s.SendMessage(t, s.A.Key, n, "missed", "queue")
++	a.WaitText("echo: missed")
++	reconnects := sent(a, http.MethodGet, "/api/v1/events")[streams:]
++	if len(reconnects) == 0 {
++		t.Fatal("the stream did not reconnect")
++	}
++	if got := header(reconnects[0], "Last-Event-ID"); got != fmt.Sprint(last) {
++		t.Errorf("the reconnect's Last-Event-ID is %q, want %d", got, last)
++	}
++	if got := header(reconnects[0], "Authorization"); got != "Bearer "+s.A.Key {
++		t.Error("the reconnect carried no bearer key")
++	}
++	var text string
++	a.Eval(`document.querySelector('.page').innerText`, &text)
++	if strings.Count(text, "echo: missed") != 1 || strings.Index(text, "missed") > strings.Index(text, "echo: missed") {
++		t.Errorf("the missed turn shows out of order or twice:\n%s", text)
++	}
++
++	// Refused, the reconnects wait 1, 2, 4 and then at most 5 s.
++	streams = len(sent(a, http.MethodGet, "/api/v1/events"))
++	servertest.RefuseStreams(4)
++	defer servertest.RefuseStreams(0)
++	servertest.DropStreams()
++	deadline := time.Now().Add(20 * time.Second)
++	for len(sent(a, http.MethodGet, "/api/v1/events")) < streams+5 && time.Now().Before(deadline) {
++		time.Sleep(100 * time.Millisecond)
++	}
++	tries := sent(a, http.MethodGet, "/api/v1/events")[streams:]
++	if len(tries) < 5 {
++		t.Fatalf("%d reconnects, want 5 (4 refused)", len(tries))
++	}
++	for i, want := range []float64{1, 2, 4, 5} {
++		gap := tries[i+1].At.Sub(tries[i].At).Seconds()
++		if gap < want-0.5 || gap > want+0.5 {
++			t.Errorf("reconnect %d came %.1f s after the one before, want %.0f", i+1, gap, want)
++		}
++	}
++
++	// One stream for the page, of every event the member sees.
++	for _, r := range sent(a, http.MethodGet, "/api/v1/events") {
++		if strings.Contains(r.URL, "task=") {
++			t.Errorf("the page streams %s", r.URL)
++		}
++	}
++}
++
++func TestStream_Gone(t *testing.T) {
++	// Not parallel: DropStreams and RefuseStreams reach every server of
++	// the process.
++	s := newShared(t)
++	n := s.CreateTask(t, s.A.Key, "start")
++	s.WaitState(t, n, "idle")
++	a := s.browser(t, s.A.Key)
++	a.Open(fmt.Sprintf("/ui/tasks/%d", n))
++	a.WaitText("echo: start")
++	waitSent(t, a, http.MethodGet, "/api/v1/events")
++
++	// The stream carries a turn, so the page has an event N to resume after.
++	s.SendMessage(t, s.A.Key, n, "ready", "queue")
++	a.WaitText("echo: ready")
++	time.Sleep(300 * time.Millisecond)
++
++	// The stream is held off while events come and go.
++	servertest.RefuseStreams(1000)
++	defer servertest.RefuseStreams(0)
++	servertest.DropStreams()
++	s.SendMessage(t, s.A.Key, n, "meanwhile", "queue")
++	s.WaitState(t, n, "idle")
++	if err := events.Prune(context.Background(), s.DB(), s.clock.Advance(8*24*time.Hour)); err != nil {
++		t.Fatal(err)
++	}
++	reads := len(sent(a, http.MethodGet, "/api/v1/tasks/1/transcript"))
++	streams := len(sent(a, http.MethodGet, "/api/v1/events"))
++
++	// Let through, the reconnect is told it is too old: the page says so,
++	// reads the task again and streams afresh.
++	servertest.RefuseStreams(0)
++	a.WaitText("Some updates were missed; the page was reloaded")
++	a.WaitText("echo: meanwhile")
++	if len(sent(a, http.MethodGet, "/api/v1/tasks/1/transcript")) <= reads {
++		t.Error("the view did not read the transcript again")
++	}
++	deadline := time.Now().Add(webtest.Wait)
++	var fresh []webtest.Request
++	for time.Now().Before(deadline) {
++		tries := sent(a, http.MethodGet, "/api/v1/events")[streams:]
++		fresh = nil
++		for _, r := range tries {
++			if header(r, "Last-Event-ID") == "" {
++				fresh = append(fresh, r)
++			}
++		}
++		if len(fresh) > 0 {
++			break
++		}
++		time.Sleep(100 * time.Millisecond)
++	}
++	if len(fresh) == 0 {
++		t.Fatal("no stream was opened without Last-Event-ID after the 410")
++	}
++}
+diff --git a/internal/web/vitest_test.go b/internal/web/vitest_test.go
+index ebb59e4..cdc3450 100644
+--- a/internal/web/vitest_test.go
++++ b/internal/web/vitest_test.go
+@@ -29,8 +29,8 @@ func TestVitest(t *testing.T) {
+ 		"api":           "src/api.test.ts",
+ 		"ui-check":      "scripts/ui-check.test.ts",
+ 	} {
++		// One file at a time, as each starts Node.
+ 		t.Run(name, func(t *testing.T) {
+-			t.Parallel()
+ 			cmd := exec.Command(node, vitest, "run", file)
+ 			cmd.Dir = webDir
+ 			cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")
+diff --git a/internal/web/webtest/webtest.go b/internal/web/webtest/webtest.go
+index 0c87f1e..1a057e8 100644
+--- a/internal/web/webtest/webtest.go
++++ b/internal/web/webtest/webtest.go
+@@ -199,14 +199,25 @@ func (b *B) Until(js string) {
+ }
+ 
+ // ClickText clicks, with the mouse, the first visible element the CSS
+-// selector matches whose text holds text.
++// selector matches whose text holds text, scrolled into view first, once
++// it is what the mouse would hit there (no overlay, such as a closing
++// dialog's, covers it).
+ func (b *B) ClickText(selector, text string) {
+ 	b.t.Helper()
+ 	find := fmt.Sprintf(`[...document.querySelectorAll(%s)].find(e => e.innerText.includes(%s) && e.getClientRects().length > 0)`, quote(selector), quote(text))
+-	b.Until(find)
+-	var at struct{ X, Y float64 }
+-	b.Eval(fmt.Sprintf(`(() => { const r = %s.getBoundingClientRect(); return {X: r.x + r.width / 2, Y: r.y + r.height / 2}; })()`, find), &at)
+-	b.do(fmt.Sprintf("clicking %s %q", selector, text), chromedp.MouseClickXY(at.X, at.Y))
++	at := fmt.Sprintf(`(() => {
++		const e = %s;
++		if (!e) return null;
++		e.scrollIntoView({block: 'center', inline: 'center'});
++		const r = e.getBoundingClientRect();
++		const x = r.x + r.width / 2, y = r.y + r.height / 2;
++		const hit = document.elementFromPoint(x, y);
++		return hit && (hit === e || e.contains(hit)) ? {X: x, Y: y} : null;
++	})()`, find)
++	b.Until(at)
++	var p struct{ X, Y float64 }
++	b.Eval(at, &p)
++	b.do(fmt.Sprintf("clicking %s %q", selector, text), chromedp.MouseClickXY(p.X, p.Y))
+ }
+ 
+ // Eval evaluates the expression in the page, awaiting a promise, and decodes
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index a9362ae..7e48ce7 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -5,6 +5,7 @@ import { ConfirmProvider } from './confirm';
+ import { Callback } from './pages/Callback';
+ import { Invite } from './pages/Invite';
+ import { SignIn } from './pages/SignIn';
++import { TaskView } from './pages/TaskView';
+ import { navigate, useLocation } from './router';
+ 
+ /**
+@@ -37,7 +38,7 @@ function Blank({ title }: { title: string }) {
+  */
+ const ROUTES: [string, Page][] = [
+   ['/ui/tasks', () => <Blank title="Tasks" />],
+-  ['/ui/tasks/:n', () => <Blank title="Task" />],
++  ['/ui/tasks/:n', (p) => <TaskView key={p.n} n={Number(p.n)} />],
+   ['/ui/tasks/:n/diff', () => <Blank title="Diff" />],
+   ['/ui/tasks/:n/terminal', () => <Blank title="Terminal" />],
+   ['/ui/items', () => <Blank title="Items" />],
+diff --git a/web/src/pages/TaskView.tsx b/web/src/pages/TaskView.tsx
+new file mode 100644
+index 0000000..0d6e906
+--- /dev/null
++++ b/web/src/pages/TaskView.tsx
+@@ -0,0 +1,366 @@
++import { useEffect, useState } from 'react';
++import { toast } from 'sonner';
++import { Badge } from '@/components/ui/badge';
++import { Button } from '@/components/ui/button';
++import {
++  DropdownMenu,
++  DropdownMenuContent,
++  DropdownMenuItem,
++  DropdownMenuTrigger,
++} from '@/components/ui/dropdown-menu';
++import { Label } from '@/components/ui/label';
++import { Spinner } from '@/components/ui/spinner';
++import { Textarea } from '@/components/ui/textarea';
++import { api, ApiError } from '../api';
++import { useConfirm } from '../confirm';
++import { Link } from '../router';
++import { onGone, subscribe } from '../stream';
++
++/** A task, as GET /tasks/{n} answers it. */
++interface Task {
++  number: number;
++  title: string;
++  state: string;
++  owner: string;
++  branch: string;
++  workspace: { id: string; name: string };
++  agent: string;
++  model: string;
++}
++
++/** One event of a task's transcript. */
++interface Entry {
++  seq: number;
++  kind: string;
++  author: string | null;
++  data: Record<string, unknown>;
++}
++
++interface Access {
++  general: 'private' | 'team_watch' | 'team_drive';
++  grants: { user: { id: string; username: string }; role: 'watcher' | 'driver' }[];
++}
++
++type Role = 'owner' | 'driver' | 'watcher';
++
++/** What a take-over answered: where the branch was pushed. */
++interface TakenOver {
++  branch: string;
++  remote: string;
++  head: string;
++}
++
++/** Every event of the transcript after seq, read page by page. */
++async function readTranscript(n: number, after: number): Promise<Entry[]> {
++  const out: Entry[] = [];
++  let next: number | null = after;
++  while (next !== null) {
++    const page: { events: Entry[]; next_after: number | null } = await api(
++      'GET',
++      `/tasks/${n}/transcript`,
++      undefined,
++      { after: next, limit: 500 },
++    );
++    out.push(...page.events);
++    next = page.next_after;
++  }
++  return out;
++}
++
++/** Everything the view shows, read afresh. */
++async function readView(n: number) {
++  const [me, task, access, team] = await Promise.all([
++    api<{ id: string }>('GET', '/user'),
++    api<Task>('GET', `/tasks/${n}`),
++    api<Access>('GET', `/tasks/${n}/access`),
++    api<{ members: { id: string; username: string }[] }>('GET', '/team'),
++  ]);
++  return {
++    task,
++    access,
++    role: roleOf(task, access, me.id),
++    names: new Map(team.members.map((m) => [m.id, m.username])),
++    entries: await readTranscript(n, 0),
++  };
++}
++
++/** The member's role on the task. */
++function roleOf(task: Task, access: Access, me: string): Role {
++  if (task.owner === me) return 'owner';
++  const grant = access.grants.find((g) => g.user.id === me)?.role;
++  if (grant === 'driver' || access.general === 'team_drive') return 'driver';
++  return 'watcher';
++}
++
++const text = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
++
++/** One line of the transcript. */
++function Line({ entry, names }: { entry: Entry; names: Map<string, string> }) {
++  const { kind, data } = entry;
++  switch (kind) {
++    case 'user':
++      return (
++        <li className="list-row">
++          <strong>{names.get(entry.author ?? '') ?? 'someone'}</strong> {text(data.text)}
++        </li>
++      );
++    case 'agent':
++      return <li className="list-row">{text(data.text)}</li>;
++    case 'tool':
++      return (
++        <li className="list-row muted">
++          {data.name !== undefined
++            ? `${text(data.name)} ${text(data.input)}`
++            : `output: ${text(data.output).slice(0, 2000)}`}
++        </li>
++      );
++    case 'result':
++      return (
++        <li className="list-row muted">
++          {data.is_error ? `The turn failed (${text(data.subtype)})` : 'The turn ended'}
++        </li>
++      );
++    case 'script':
++      return (
++        <li className="list-row muted">
++          {text(data.name)} exited {text(data.exit_code)}
++        </li>
++      );
++    case 'notice':
++      return <li className="list-row notice">{text(data.text)}</li>;
++    case 'guard':
++      return (
++        <li className="list-row muted">
++          The guard {text(data.state)} {data.summary ? text(data.summary) : ''}
++        </li>
++      );
++    default:
++      return null;
++  }
++}
++
++/** A task's view: its transcript, live, and what the member may do to it. */
++export function TaskView({ n }: { n: number }) {
++  const confirm = useConfirm();
++  const [task, setTask] = useState<Task>();
++  const [role, setRole] = useState<Role>('watcher');
++  const [access, setAccess] = useState<Access>();
++  const [entries, setEntries] = useState<Entry[]>([]);
++  const [names, setNames] = useState(new Map<string, string>());
++  const [failure, setFailure] = useState<string>();
++  const [message, setMessage] = useState('');
++  const [note, setNote] = useState('');
++  const [noted, setNoted] = useState(false);
++  const [takenOver, setTakenOver] = useState<TakenOver>();
++
++  // A count of the reloads asked for: the stream's 410 asks for one.
++  const [reloads, setReloads] = useState(0);
++
++  useEffect(() => {
++    let live = true;
++    readView(n).then(
++      (view) => {
++        if (!live) return;
++        setTask(view.task);
++        setAccess(view.access);
++        setRole(view.role);
++        setNames(view.names);
++        setEntries(view.entries);
++        setFailure(undefined);
++      },
++      (e: unknown) => live && setFailure(e instanceof Error ? e.message : String(e)),
++    );
++    return () => {
++      live = false;
++    };
++  }, [n, reloads]);
++
++  useEffect(() => onGone(() => setReloads((r) => r + 1)), []);
++
++  useEffect(
++    () =>
++      subscribe({ types: ['task.transcript', 'task.state'], task: n }, (event) => {
++        if (event.type === 'task.state') {
++          const to = event.data.to;
++          if (typeof to === 'string') setTask((t) => (t ? { ...t, state: to } : t));
++          return;
++        }
++        const entry = event.data as unknown as Entry;
++        setEntries((before) => {
++          const last = before.at(-1)?.seq ?? 0;
++          if (entry.seq <= last) return before;
++          if (entry.seq > last + 1) {
++            // Something came between: read what was missed.
++            void readTranscript(n, last).then((missed) =>
++              setEntries((now) => {
++                const seen = now.at(-1)?.seq ?? 0;
++                return [...now, ...missed.filter((m) => m.seq > seen)];
++              }),
++            );
++            return before;
++          }
++          return [...before, entry];
++        });
++      }),
++    [n],
++  );
++
++  const act = async (what: string, call: () => Promise<unknown>) => {
++    try {
++      await call();
++      return true;
++    } catch (e) {
++      toast.error(
++        `${what} failed: ${e instanceof ApiError || e instanceof Error ? e.message : String(e)}`,
++      );
++      return false;
++    }
++  };
++
++  const send = async () => {
++    if (message.trim() === '') return;
++    if (await act('Sending', () => api('POST', `/tasks/${n}/messages`, { text: message }))) {
++      setMessage('');
++    }
++  };
++
++  const stop = async () => {
++    const yes = await confirm({
++      title: `Stop task ${n}?`,
++      description: 'The running turn ends now. Queued messages wait for the next one.',
++      action: 'Stop',
++    });
++    if (yes && (await act('Stopping', () => api('POST', `/tasks/${n}/stop`)))) {
++      toast(`Task ${n} stopped`);
++    }
++  };
++
++  const addNote = async () => {
++    if (note.trim() === '') return;
++    if (await act('Adding the note', () => api('POST', `/tasks/${n}/notes`, { text: note }))) {
++      setNote('');
++      setNoted(true);
++    }
++  };
++
++  const share = async (general: Access['general']) => {
++    if (await act('Sharing', () => api('PUT', `/tasks/${n}/access`, { general }))) {
++      setAccess((a) => (a ? { ...a, general } : a));
++      toast('Access changed');
++    }
++  };
++
++  const takeOver = async () => {
++    try {
++      setTakenOver(await api<TakenOver>('POST', `/tasks/${n}/takeover`));
++    } catch (e) {
++      toast.error(`Taking over failed: ${e instanceof Error ? e.message : String(e)}`);
++    }
++  };
++
++  if (failure && !task) {
++    return (
++      <div className="blankslate">
++        <h1>Task {n}</h1>
++        <p className="muted">{failure}</p>
++      </div>
++    );
++  }
++  if (!task) return <Spinner className="mx-auto" />;
++  const drives = role !== 'watcher';
++  return (
++    <div className="sections">
++      <h1>
++        <Link to="/ui/tasks">Tasks</Link> / {task.number} {task.title}
++      </h1>
++      <p className="meta-line">
++        <span>
++          <Badge variant={task.state === 'working' ? 'default' : 'secondary'}>{task.state}</Badge>
++        </span>
++        <span>{task.workspace.name}</span>
++        <span>{task.branch}</span>
++        <span>{role}</span>
++        {access && <span>{access.general.replace('_', ' ')}</span>}
++      </p>
++      <div className="actions">
++        <Link to={`/ui/tasks/${n}/diff`}>Diff</Link>
++        {drives && <Link to={`/ui/tasks/${n}/terminal`}>Terminal</Link>}
++        {drives && task.state === 'working' && (
++          <Button variant="destructive" size="sm" onClick={() => void stop()}>
++            Stop
++          </Button>
++        )}
++        {drives && (
++          <Button variant="outline" size="sm" onClick={() => void takeOver()}>
++            Take over
++          </Button>
++        )}
++        {role === 'owner' && (
++          <DropdownMenu>
++            <DropdownMenuTrigger asChild>
++              <Button variant="outline" size="sm">
++                Share
++              </Button>
++            </DropdownMenuTrigger>
++            <DropdownMenuContent>
++              <DropdownMenuItem onSelect={() => void share('private')}>Private</DropdownMenuItem>
++              <DropdownMenuItem onSelect={() => void share('team_watch')}>
++                Team can watch
++              </DropdownMenuItem>
++              <DropdownMenuItem onSelect={() => void share('team_drive')}>
++                Team can drive
++              </DropdownMenuItem>
++            </DropdownMenuContent>
++          </DropdownMenu>
++        )}
++      </div>
++      {takenOver && (
++        <div className="notice-box">
++          <p>The work is pushed and the task is yours. To go on with it:</p>
++          <pre>
++            {`git fetch ${takenOver.remote} ${takenOver.branch}\ngit checkout -B ${takenOver.branch} FETCH_HEAD\n# work, commit, then\ngit push ${takenOver.remote} HEAD:${takenOver.branch}`}
++          </pre>
++        </div>
++      )}
++      <h2>Transcript</h2>
++      {entries.length === 0 ? (
++        <p className="empty">Nothing yet.</p>
++      ) : (
++        <ol className="list-box">
++          {entries.map((e) => (
++            <Line key={e.seq} entry={e} names={names} />
++          ))}
++        </ol>
++      )}
++      {drives && (
++        <>
++          <h2>Message</h2>
++          <div className="stacked-form">
++            <Label htmlFor="message">Send the agent a message</Label>
++            <Textarea
++              id="message"
++              name="message"
++              value={message}
++              onChange={(e) => setMessage(e.target.value)}
++            />
++            <Button onClick={() => void send()}>Send</Button>
++          </div>
++          <h2>Note</h2>
++          <div className="stacked-form">
++            <Label htmlFor="note">A note for the task's next session</Label>
++            <Textarea
++              id="note"
++              name="note"
++              value={note}
++              onChange={(e) => setNote(e.target.value)}
++            />
++            <Button variant="outline" onClick={() => void addNote()}>
++              Add note
++            </Button>
++            {noted && <p className="muted">The note waits for the next session.</p>}
++          </div>
++        </>
++      )}
++    </div>
++  );
++}
+diff --git a/web/src/stream.ts b/web/src/stream.ts
+new file mode 100644
+index 0000000..4f77c12
+--- /dev/null
++++ b/web/src/stream.ts
+@@ -0,0 +1,207 @@
++/**
++ * The page's one stream of events: GET /api/v1/events read with fetch and
++ * the bearer key, of every event the member may see. Views subscribe with a
++ * filter and get the events that match; the stream opens with the first
++ * subscriber and closes with the last. After a drop it reconnects at once,
++ * and after a failed attempt waits 1, 2, 4 and then 5 s, each time with the
++ * id of the last event it had. When the server no longer has that event
++ * (410), every view reloads its data and the stream starts afresh.
++ */
++import { toast } from 'sonner';
++import { navigate } from './router';
++
++/** One event, as the API sends it. */
++interface StreamEvent {
++  id: number;
++  at: string;
++  type: string;
++  task_number?: number;
++  workspace_id?: string;
++  data: Record<string, unknown>;
++}
++
++/**
++ * Which events a view wants: the types (a type ending in '*' is a prefix),
++ * a task's, an item's; every one given must match.
++ */
++interface Filter {
++  types?: string[];
++  task?: number;
++  item?: number;
++}
++
++type Handler = (event: StreamEvent) => void;
++
++/** The waits, in seconds, after the first failed attempts; then the last. */
++const BACKOFF = [1, 2, 4, 5];
++
++const subscribers = new Set<{ filter: Filter; handler: Handler }>();
++const reloads = new Set<() => void>();
++
++let lastId: number | undefined;
++let running: AbortController | undefined;
++let timer: ReturnType<typeof setTimeout> | undefined;
++let failures = 0;
++
++/** The number of the item an event names, if any. */
++function itemOf(event: StreamEvent): number | undefined {
++  const { data } = event;
++  if (event.type.startsWith('item.') && typeof data.number === 'number') return data.number;
++  const item = data.item;
++  if (typeof item === 'number') return item;
++  if (item && typeof item === 'object') {
++    const number = (item as { number?: unknown }).number;
++    if (typeof number === 'number') return number;
++  }
++  if (typeof data.item_number === 'number') return data.item_number;
++  return undefined;
++}
++
++function matches(filter: Filter, event: StreamEvent): boolean {
++  if (
++    filter.types &&
++    !filter.types.some((t) =>
++      t.endsWith('*') ? event.type.startsWith(t.slice(0, -1)) : event.type === t,
++    )
++  ) {
++    return false;
++  }
++  if (filter.task !== undefined && event.task_number !== filter.task) return false;
++  if (filter.item !== undefined && itemOf(event) !== filter.item) return false;
++  return true;
++}
++
++function deliver(event: StreamEvent) {
++  if (lastId !== undefined && event.id <= lastId) return;
++  lastId = event.id;
++  for (const { filter, handler } of [...subscribers]) {
++    if (matches(filter, event)) handler(event);
++  }
++}
++
++/** Opens the stream again after ms. */
++function schedule(ms: number) {
++  clearTimeout(timer);
++  timer = setTimeout(() => void connect(), ms);
++}
++
++/** Waits before the next attempt, longer after each failure. */
++function retry() {
++  const wait = BACKOFF[Math.min(failures, BACKOFF.length - 1)] as number;
++  failures++;
++  schedule(wait * 1000);
++}
++
++/** Reads the server-sent events of the body until it ends. */
++async function read(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
++  const reader = body.getReader();
++  const decoder = new TextDecoder();
++  let buffer = '';
++  let fields: { id?: string; event?: string; data: string[] } = { data: [] };
++  while (!signal.aborted) {
++    const { done, value } = await reader.read();
++    if (done) return;
++    buffer += decoder.decode(value, { stream: true });
++    let end: number;
++    while ((end = buffer.indexOf('\n')) >= 0) {
++      const line = buffer.slice(0, end).replace(/\r$/, '');
++      buffer = buffer.slice(end + 1);
++      if (line === '') {
++        if (fields.data.length > 0) {
++          const event = JSON.parse(fields.data.join('\n')) as StreamEvent;
++          if (fields.id !== undefined) event.id = Number(fields.id);
++          deliver(event);
++        }
++        fields = { data: [] };
++      } else if (!line.startsWith(':')) {
++        const at = line.indexOf(':');
++        const name = at < 0 ? line : line.slice(0, at);
++        const value = at < 0 ? '' : line.slice(at + 1).replace(/^ /, '');
++        if (name === 'id') fields.id = value;
++        else if (name === 'event') fields.event = value;
++        else if (name === 'data') fields.data.push(value);
++      }
++    }
++  }
++}
++
++async function connect() {
++  clearTimeout(timer);
++  if (subscribers.size === 0) return;
++  const key = window.localStorage.getItem('outpost.key');
++  if (!key) return;
++  const controller = new AbortController();
++  running = controller;
++  const headers = new Headers({ Authorization: `Bearer ${key}`, Accept: 'text/event-stream' });
++  if (lastId !== undefined) headers.set('Last-Event-ID', String(lastId));
++  let response: Response;
++  try {
++    response = await fetch('/api/v1/events', { headers, signal: controller.signal });
++  } catch {
++    if (running === controller) retry();
++    return;
++  }
++  if (running !== controller) return;
++  if (response.status === 401) {
++    window.localStorage.removeItem('outpost.key');
++    window.sessionStorage.setItem(
++      'outpost.returnTo',
++      window.location.pathname + window.location.search,
++    );
++    navigate('/ui/signin');
++    return;
++  }
++  if (response.status === 410) {
++    // The events since the last one seen are gone: every view reads its
++    // data again, and the stream starts from now.
++    lastId = undefined;
++    failures = 0;
++    toast('Some updates were missed; the page was reloaded');
++    for (const reload of [...reloads]) reload();
++    schedule(0);
++    return;
++  }
++  if (!response.ok || !response.body) {
++    retry();
++    return;
++  }
++  failures = 0;
++  try {
++    await read(response.body, controller.signal);
++  } catch {
++    // A drop: the read ends as a closed stream does.
++  }
++  if (running === controller && !controller.signal.aborted) schedule(0);
++}
++
++function stop() {
++  clearTimeout(timer);
++  running?.abort();
++  running = undefined;
++}
++
++/**
++ * Calls handler with each event that matches filter, from now on, and
++ * returns the function that stops it. Call it from a useEffect and the
++ * returned function on unmount.
++ */
++export function subscribe(filter: Filter, handler: Handler): () => void {
++  const entry = { filter, handler };
++  subscribers.add(entry);
++  if (!running) void connect();
++  return () => {
++    subscribers.delete(entry);
++    if (subscribers.size === 0) stop();
++  };
++}
++
++/**
++ * Calls reload when events were missed (the stream answered 410), for the
++ * view to read its data again; returns the function that stops it.
++ */
++export function onGone(reload: () => void): () => void {
++  reloads.add(reload);
++  return () => {
++    reloads.delete(reload);
++  };
++}

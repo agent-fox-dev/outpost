@@ -1298,6 +1298,53 @@ from an issue keeps that issue told.
   `state_event: close`, and a failing close is retried without the
   comment. No item waits for its issue.
 
+## The web UI
+
+The server serves a browser UI under `/ui/`, built on the team's
+[design system](https://github.com/agent-fox-dev/webui-design-system)
+(React, Tailwind, Radix): `/` redirects to `/ui/`, and an invite's
+`<external_url>/join/<token>` to `/ui/invite/<token>`. Every page and file
+of the UI carries `Content-Security-Policy: default-src 'self'; connect-src
+'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src
+'self'; frame-ancestors 'none'`, `Cache-Control: no-cache` and an ETag, and
+a 304 when the browser holds it already; a file the build does not have is
+a 404 with the policy alone.
+
+- **Sign-in.** `/ui/signin` offers each provider of `GET /auth/providers`
+  and returns to `/ui/callback`, which trades the code for an API key
+  (`POST /auth/callback`, 30 days) kept in the browser's `localStorage`.
+  A 401 signs the person out and brings them back where they were after
+  signing in again. `/ui/invite/<token>` accepts an invite.
+- **Tasks.** `/ui/tasks` lists the member's tasks and, under Shared,
+  those they have a role on. A task's page follows its transcript live
+  over one `GET /api/v1/events` stream per page, which resumes with
+  `Last-Event-ID` after a drop; a 410 reloads every view and says some
+  updates were missed. Drivers send messages and notes, stop the task
+  (after a confirmation) and take it over; the owner shares it. The diff
+  page shows files and hunks, and a line's number opens a review comment
+  on it. Previews opens each declared service with a port in a new tab,
+  and Terminal a shell in the task's container.
+- **Items.** `/ui/items` lists items with the API's filters (state,
+  workspace, mine); an item's page shows its state, thread, versions with
+  their gate and review, land attempts, and the viewer's open decisions.
+- **Needs you.** `/ui/inbox` answers requests and decisions in place,
+  with a comment and a record form where the API takes them, dismisses
+  mentions and finished items, and lists what the member's tasks wait on.
+- **Settings.** `/ui/settings` holds the member's agent accounts,
+  secrets and brief time; Admins change a workspace's settings a field at
+  a time, the team's roles and invites, and read the audit log.
+
+A preview runs under `/p/<ticket>/` with `Content-Security-Policy: sandbox
+allow-scripts allow-forms allow-popups`, whatever the service sends, so
+that its page has an opaque origin and cannot read the UI's key.
+
+The UI's source is `web/`; its build, `internal/web/dist`, is committed,
+so building and testing the Go code needs no Node. `make ui` rebuilds it,
+and `make ui-check` fails when the committed build is not the build of
+`web/` as it stands. `web/design-system.lock.json` names the design
+system's commit the copied files come from and the patches Outpost
+applies to them.
+
 ## The command line
 
 The CLI is apikit's, with Outpost's commands added. Give it the server and a
@@ -1468,6 +1515,8 @@ cannot be reached or the command is wrong.
 ## Tests
 
 ```sh
+make test        # go test ./... -count=1, then the UI's vitest checks
+make lint        # go vet -tags gitlab_live, tsc, eslint and prettier --check, then make ui-check
 go test ./... -count=1
 go vet ./...
 go test -tags podman ./internal/engine/... ./internal/tasks/... ./test/compose/... -count=1   # needs Podman (CONTAINER_HOST naming its socket) and podman-compose
@@ -1480,3 +1529,9 @@ container `userns auto`. A rootful Podman (such as a Podman machine) needs a
 subordinate id range for the user `containers` in `/etc/subuid` and
 `/etc/subgid`, for example `containers:2147483647:2147483648`, and that
 user to exist.
+
+The browser tests (`internal/web`, and `TestE2E_WebTask` and
+`TestE2E_WebDecision` in `cmd/outpost`) drive headless Chrome or Chromium
+through `internal/web/webtest` and skip without one; `CHROME_PATH` names
+it where it is not found. `make test` and `make lint` install the UI's
+packages with `npm ci` when `web/node_modules` is missing.

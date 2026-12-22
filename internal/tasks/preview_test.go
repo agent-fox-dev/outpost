@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,16 @@ func TestPreview_Open(t *testing.T) {
 	f.wantState(t, n, "asleep", "after a removed member's preview")
 }
 
+// sandboxed fails the test unless the answer carries the one
+// Content-Security-Policy that runs a preview in an opaque origin, away
+// from the web UI's storage.
+func sandboxed(t *testing.T, p proxied) {
+	t.Helper()
+	if got := p.header.Values("Content-Security-Policy"); !slices.Equal(got, []string{"sandbox allow-scripts allow-forms allow-popups"}) {
+		t.Fatalf("the preview's answer %d carries Content-Security-Policy %q", p.status, got)
+	}
+}
+
 func TestPreview_Proxy(t *testing.T) {
 	t.Parallel()
 	f, clock := newClockFixture(t)
@@ -199,6 +210,7 @@ func TestPreview_Proxy(t *testing.T) {
 		if got.status != http.StatusBadGateway || !strings.HasPrefix(got.errorOf(), "preview unreachable: ") {
 			t.Fatalf("a port nothing listens on: status %d %q, want 502 preview unreachable", got.status, got.errorOf())
 		}
+		sandboxed(t, got)
 		if took < wait || took > wait+15*time.Second {
 			t.Fatalf("the 502 came after %v, want about %v", took, wait)
 		}
@@ -212,6 +224,7 @@ func TestPreview_Proxy(t *testing.T) {
 		if got.status != http.StatusOK || got.header.Get("X-Fake-Web") != fmt.Sprint(port) || got.body != "GET /hello?x=1\n" {
 			t.Fatalf("GET through the preview: %d %v %q", got.status, got.header, got.body)
 		}
+		sandboxed(t, got)
 		if got := f.through(t, http.MethodGet, p.URL, "/status/418", ""); got.status != http.StatusTeapot {
 			t.Fatalf("the service's status was not passed through: %d", got.status)
 		}

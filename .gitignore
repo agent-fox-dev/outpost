@@ -32,3 +32,4 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+web/node_modules

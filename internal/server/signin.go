@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/txsvc/apikit"
@@ -71,5 +72,22 @@ func redactInviteToken(acceptRoute string) echo.MiddlewareFunc {
 			}
 			return err
 		}
+	}
+}
+
+// redactUIToken keeps an invite's token out of the request log when it
+// comes as a link (/join/<token>) or the UI's invite page
+// (/ui/invite/<token>): the path names the route instead, after the answer
+// and before apikit's logging middleware writes it.
+func redactUIToken(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		err := next(c)
+		u := c.Request().URL
+		for _, prefix := range []string{"/join/", "/ui/invite/"} {
+			if strings.HasPrefix(u.Path, prefix) {
+				u.Path, u.RawPath = prefix+"{token}", ""
+			}
+		}
+		return err
 	}
 }

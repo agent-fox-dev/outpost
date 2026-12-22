@@ -87,6 +87,11 @@ func (h *Handlers) openPreview(c echo.Context) error {
 	return c.JSON(http.StatusCreated, map[string]any{"url": "/p/" + tk + "/", "port": port, "expires_at": format(expires)})
 }
 
+// PreviewCSP is the Content-Security-Policy of every answer under /p/: a
+// sandbox without allow-same-origin, so that a preview, served from
+// Outpost's own origin, cannot reach the web UI's key in localStorage.
+const PreviewCSP = "sandbox allow-scripts allow-forms allow-popups"
+
 // RegisterPreviews mounts /p/<ticket>/..., outside the API and without a
 // credential: the ticket is the credential.
 func (h *Handlers) RegisterPreviews(e *echo.Echo) {
@@ -102,6 +107,9 @@ func (h *Handlers) RegisterPreviews(e *echo.Echo) {
 // task; a port that does not answer within PreviewWait answers 502
 // "preview unreachable: <reason>".
 func (h *Handlers) servePreview(c echo.Context) error {
+	// Every answer under /p/ runs in an opaque origin, whatever the
+	// service says: a preview reads none of the web UI's storage.
+	c.Response().Header().Set("Content-Security-Policy", PreviewCSP)
 	ctx := c.Request().Context()
 	raw := c.Param("ticket")
 	tk, err := h.Runner.findTicket(ctx, raw, TicketPreview)
@@ -166,6 +174,10 @@ func (h *Handlers) servePreview(c echo.Context) error {
 			// Outpost's own credentials stay with Outpost.
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Cookie")
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Content-Security-Policy")
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			_ = apikit.WriteAPIError(c, http.StatusBadGateway, "preview unreachable: "+err.Error())

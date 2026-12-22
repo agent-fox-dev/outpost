@@ -1,0 +1,7 @@
+/* Outpost's own styles, after the design system's theme.css and styles.css. */
+
+/* The terminal's height follows the window's, so that a narrower window changes its columns alone. */
+#terminal {
+  height: 60vh;
+  min-height: 12rem;
+}

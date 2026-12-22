@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/brief"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
@@ -90,6 +92,7 @@ type config struct {
 	engineSet       bool
 	engine          engine.Engine
 	options         []func(*server.Options)
+	selfURL         bool
 }
 
 // Option configures New.
@@ -223,8 +226,13 @@ func New(t testing.TB, opts ...Option) *Server {
 		configDir, dataDir = t.TempDir(), t.TempDir()
 	}
 	bootstrapped := isBootstrapped(t, dataDir)
+	port, externalURL := 0, ExternalURL
+	if cfg.selfURL {
+		port = freePort(t)
+		externalURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
 	toml := fmt.Sprintf(`[server]
-port = 0
+port = %d
 bind = "127.0.0.1"
 external_url = %q
 
@@ -238,12 +246,12 @@ client_secret = "outpost-test-secret"
 authorize_url = %q
 token_url = %q
 userinfo_url = %q
-`, ExternalURL, cfg.logLevel, s.OAuth.AuthorizeURL(), s.OAuth.TokenURL(), s.OAuth.UserinfoURL()) + cfg.extraTOML
+`, port, externalURL, cfg.logLevel, s.OAuth.AuthorizeURL(), s.OAuth.TokenURL(), s.OAuth.UserinfoURL()) + cfg.extraTOML
 	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	var pre []echo.MiddlewareFunc
+	pre := []echo.MiddlewareFunc{refuseStreams}
 	if cfg.recorder {
 		s.Recorder = &Recorder{}
 		pre = append(pre, s.Recorder.middleware())
@@ -764,4 +772,68 @@ func OutpostBinary(t testing.TB) string {
 func moduleRoot() string {
 	_, file, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(file), "..", "..")
+}
+
+// WithOAuthProvider configures a further sign-in provider named name served
+// by fake. apikit takes a provider of the github type under the name github
+// alone, so this one is of the oidc type with the fake's endpoints written
+// out, which the fake answers too.
+func WithOAuthProvider(name string, fake *testutil.FakeOAuth) Option {
+	return func(c *config) {
+		c.extraTOML += fmt.Sprintf("\n[[oauth.providers]]\nname = %q\ntype = \"oidc\"\nclient_id = \"outpost-test\"\nclient_secret = \"outpost-test-secret\"\nauthorize_url = %q\ntoken_url = %q\nuserinfo_url = %q\n",
+			name, fake.AuthorizeURL(), fake.TokenURL(), fake.UserinfoURL())
+	}
+}
+
+// WithSelfExternalURL makes the server listen on a port reserved for it and
+// gives http://127.0.0.1:<port>, its own address, as its external_url, so
+// that a browser on the server's address signs in and is sent back there.
+func WithSelfExternalURL() Option {
+	return func(c *config) { c.selfURL = true }
+}
+
+// freePort reserves a free loopback port and returns it, closed again.
+func freePort(t testing.TB) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// DropStreams ends every open event stream of every server in the process,
+// as package events' CloseStreams does; a client reconnects with its last
+// event's id.
+func DropStreams() { events.CloseStreams() }
+
+// refusedStreams is how many more requests of the event stream are
+// answered 503.
+var refusedStreams atomic.Int64
+
+// RefuseStreams makes the servers of the process answer the next n
+// requests of the event stream 503 "refused by the test"; 0 ends a
+// refusal.
+func RefuseStreams(n int) { refusedStreams.Store(int64(n)) }
+
+// refuseStreams answers a request of the event stream 503 while
+// RefuseStreams has refusals left.
+func refuseStreams(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if c.Request().URL.Path == server.MountPoint+"/events" {
+			for {
+				left := refusedStreams.Load()
+				if left <= 0 {
+					break
+				}
+				if refusedStreams.CompareAndSwap(left, left-1) {
+					return c.JSON(http.StatusServiceUnavailable, map[string]any{
+						"error": map[string]any{"code": http.StatusServiceUnavailable, "message": "refused by the test"},
+					})
+				}
+			}
+		}
+		return next(c)
+	}
 }

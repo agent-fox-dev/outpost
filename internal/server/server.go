@@ -44,6 +44,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
 	"github.com/agent-fox-dev/outpost/internal/vault"
+	"github.com/agent-fox-dev/outpost/internal/web"
 	"github.com/agent-fox-dev/outpost/internal/workspaces"
 )
 
@@ -316,6 +317,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	// included.
 	e.Use(sessions.Limit(db))
 	e.Use(redactInviteToken(MountPoint + "/invites/:token/accept"))
+	e.Use(redactUIToken)
 
 	// Routes added to the API group before MountHandlers need no credential.
 	api.APIGroup().GET("/openapi.yaml", serveOpenAPI)
@@ -558,6 +560,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	taskHandlers.Register(api.APIGroup())
 	taskHandlers.RegisterPreviews(api.Echo())
 	taskHandlers.RegisterTerminals(api.Echo())
+	web.Register(api.Echo())
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&mentions.Handlers{DB: db, TeamID: teamID}).Register(api.APIGroup())
