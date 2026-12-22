@@ -267,18 +267,24 @@ func (h *Handlers) clientAction(next echo.HandlerFunc) echo.HandlerFunc {
 
 // patch serves PATCH /tasks/:n: its owner sets the task's idle timeout,
 // idle_timeout_m, to 5, 10, 15 or 30 minutes, and its mode, which applies
-// from the next turn. A session cannot change its own task's settings.
+// from the next turn; with owner, an Admin reassigns the task through
+// Reassign. A session cannot change its own task's settings, nor its
+// owner.
 func (h *Handlers) patch(c echo.Context) error {
+	fields, err := team.ReadObject(c)
+	if err != nil {
+		return err
+	}
+	if _, owner := fields["owner"]; owner {
+		// An Admin's reassign, which needs no role on the task.
+		return h.reassign(c, fields)
+	}
 	t, err := h.at(c, RoleOwner)
 	if err != nil {
 		return err
 	}
 	if _, ok := sessions.TaskOf(c); ok {
 		return echo.NewHTTPError(http.StatusForbidden, MsgSessionPatch)
-	}
-	fields, err := team.ReadObject(c)
-	if err != nil {
-		return err
 	}
 	m, mode := t.idleTimeoutM, t.mode
 	raw, idle := fields["idle_timeout_m"]
@@ -299,6 +305,43 @@ func (h *Handlers) patch(c echo.Context) error {
 		return err
 	}
 	if t, err = loadTask(ctx, h.DB.SqlDB, t.number); err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, h.viewFor(c, t))
+}
+
+// Reassign gives task n, whose owner left the team, to the member named by
+// to, for the request's caller; internal/delegation sets it. Its error is
+// the answer.
+var Reassign func(c echo.Context, n int64, to string) error
+
+// reassign serves PATCH /tasks/:n {owner}: a session is refused, anyone
+// else goes to Reassign, and the task is answered as it is then.
+func (h *Handlers) reassign(c echo.Context, fields map[string]json.RawMessage) error {
+	if _, ok := sessions.TaskOf(c); ok {
+		return echo.NewHTTPError(http.StatusForbidden, MsgNoSession)
+	}
+	n, err := strconv.ParseInt(c.Param("n"), 10, 64)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusNotFound, MsgTaskNotFound)
+	}
+	to, _, ok := text(fields, "owner")
+	if !ok || to == "" {
+		return bad(MsgBadOwner)
+	}
+	if Reassign == nil {
+		return errors.New("no reassign: internal/delegation is not linked")
+	}
+	// Under the task's lock, so that no turn starts on the old owner's
+	// account between the reassign's checks and its commit.
+	unlock := h.Runner.lock(n)
+	err = Reassign(c, n, to)
+	unlock()
+	if err != nil {
+		return err
+	}
+	t, err := loadTask(c.Request().Context(), h.DB.SqlDB, n)
+	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, h.viewFor(c, t))

@@ -313,6 +313,17 @@ func (h *Handlers) checkout(ctx context.Context, s *session) error {
 			return err
 		}
 	}
+	// A child a task spawned starts at its starting commit, fetched with
+	// the parent's branch from the parent's remote (on Parley its fork).
+	var base, parentRemote, parentBranch string
+	if err := h.DB.SqlDB.QueryRowContext(ctx, `SELECT CASE WHEN i.parent_kind = 'task' THEN i.base_sha ELSE '' END, COALESCE(t.fork_url, ''), COALESCE(t.branch, '')
+		FROM outpost_items i LEFT JOIN outpost_tasks t ON i.parent_kind = 'task' AND t.number = i.parent
+		WHERE i.number = ?`, s.item.Number).Scan(&base, &parentRemote, &parentBranch); err != nil {
+		return err
+	}
+	if parentRemote == "" {
+		parentRemote = "origin"
+	}
 	return h.must(ctx, s, "checkout", engine.ExecSpec{
 		// What an earlier session left in the working copy is dropped
 		// first: af-spec refuses a working tree with changes.
@@ -320,8 +331,14 @@ func (h *Handlers) checkout(ctx context.Context, s *session) error {
 if git ls-remote --exit-code --heads origin "$0" >/dev/null; then
   git fetch --quiet origin "+refs/heads/$0:refs/remotes/origin/$0" && git checkout --quiet -B "$0" "origin/$0"
 else
-  rc=$?; [ "$rc" -eq 2 ] || exit "$rc"; git checkout --quiet -B "$0" && git push --quiet origin "$0"
-fi`, s.item.Branch},
+  rc=$?; [ "$rc" -eq 2 ] || exit "$rc"
+  if [ -n "$1" ]; then
+    git fetch --quiet -- "$2" "+refs/heads/$3:refs/outpost/parent" && git checkout --quiet -B "$0" "$1" || exit
+  else
+    git checkout --quiet -B "$0" || exit
+  fi
+  git push --quiet origin "$0"
+fi`, s.item.Branch, base, parentRemote, parentBranch},
 		Env: baseEnv(s.hub.CloneEnv()), Workdir: agent.Workdir, User: agent.User,
 	})
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
+	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 )
 
@@ -23,6 +24,26 @@ var hooks struct {
 	onArchive []func(ctx context.Context, tx *sql.Tx, n int64) error
 	status    func(ctx context.Context, q Querier, n int64, state, viewerID string) string
 	onText    []TextFunc
+	onResult  []func(ctx context.Context, n int64, text string)
+}
+
+// OnResult registers fn to run after each turn of a task ends with a
+// result: text is the turn's last agent message. ctx carries the runner.
+func OnResult(fn func(ctx context.Context, n int64, text string)) {
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	hooks.onResult = append(hooks.onResult, fn)
+}
+
+// resulted runs the result hooks of task n's turn.
+func (r *Runner) resulted(ctx context.Context, n int64, text string) {
+	hooks.mu.Lock()
+	fns := append([]func(context.Context, int64, string){}, hooks.onResult...)
+	hooks.mu.Unlock()
+	ctx = WithRunner(clock.With(ctx, r.opts.Now), r)
+	for _, fn := range fns {
+		fn(ctx, n, text)
+	}
 }
 
 // The kinds of text a person writes to a task, as OnText's hooks get them.

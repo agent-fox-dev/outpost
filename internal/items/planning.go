@@ -17,6 +17,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/asks"
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -83,6 +84,11 @@ func (h *Handlers) plan(c echo.Context) error {
 			problem = msgSpecUnusable
 		}
 		return conflict(problem)
+	}
+	if waits, err := offered(ctx, h.DB.SqlDB, it.Number); err != nil {
+		return err
+	} else if waits {
+		return conflict(MsgOffered)
 	}
 	if _, _, err := Next(it.State, it.Hold, EventPlan); err != nil {
 		return answer(err)
@@ -496,9 +502,16 @@ func (h *Handlers) handOver(ctx context.Context, n int64, by string) (string, st
 		if err := Move(ctx, tx, n, EventTakeOver); err != nil {
 			return err
 		}
+		var byID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, by).Scan(&byID); err != nil {
+			return err
+		}
+		if err := recordOn(ctx, tx, n, audit.Actor{Kind: audit.ActorMember, ID: byID}, ActionTakeover); err != nil {
+			return err
+		}
 		// What the item asked is answered again, if at all, from what the
-		// person gives back.
-		if err := asks.CancelForItem(ctx, tx, Ref(n)); err != nil {
+		// person gives back; an open offer of the item stays open.
+		if err := asks.CancelForHold(ctx, tx, Ref(n)); err != nil {
 			return err
 		}
 		return addNotice(ctx, tx, n, fmt.Sprintf("taken over by %s: push to %s on %s", by, it.Branch, remote))
@@ -563,7 +576,7 @@ func (h *Handlers) split(ctx context.Context, it Item, res afSpecResult) error {
 			return err
 		}
 		var done bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_items WHERE parent = ?)`, it.Number).Scan(&done); err != nil || done {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_items WHERE parent = ? AND parent_kind = 'item')`, it.Number).Scan(&done); err != nil || done {
 			return err
 		}
 		var made []string

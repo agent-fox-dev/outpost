@@ -57,6 +57,14 @@ const (
 	MsgSessionRunning    = "a session is running"
 	MsgFullModeOnly      = "items run in full mode"
 	MsgBadOwner          = "owner must be a member"
+	MsgOffered           = "item is offered"
+	// ActionReassign is the audited action of an Admin's reassign.
+	ActionReassign = "item.reassign"
+	// ActionTakeover and ActionGiveBack are the audit actions of an item
+	// taken over and given back.
+	ActionTakeover = "item.takeover"
+	ActionGiveBack = "item.give_back"
+	MsgBadFor      = "for must be a member's id or username"
 )
 
 // msgBadFlag refuses a flag that is not a boolean.
@@ -152,7 +160,8 @@ type Querier interface {
 // itemColumns are an item's columns, read by scanItem, the last whether a
 // session of it runs.
 const itemColumns = `number, workspace_id, kind, title, text, state, hold, owner_id, package, package_number, branch,
-	fork_url, plan_approval, issue, COALESCE(source_task, 0), COALESCE(parent, 0), mode, failed_step, step_due,
+	fork_url, plan_approval, issue, COALESCE(source_task, 0), CASE WHEN parent_kind = 'item' THEN COALESCE(parent, 0) ELSE 0 END,
+	mode, failed_step, step_due,
 	waits_noticed, review_round, findings_count, change, base_sha, deps_checked_at_sha, deps_waiting, created_at, updated_at,
 	COALESCE(landing_at, ''), landed_sha, COALESCE(repair_of, 0), COALESCE(reverted_at, ''), land_failures, conflicts,
 	EXISTS(SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`
@@ -429,6 +438,86 @@ type newItem struct {
 	// made of; 0 and "" for an item of text.
 	issueNumber int64
 	packageRef  string
+	// forRef is the member the item is created for, "" for none.
+	forRef string
+}
+
+// OfferFor offers item n, created by ownerID in tx, to the member named
+// by to (an id or a username) and answers the offer's id;
+// internal/delegation sets it. Its error fails the create.
+var OfferFor func(ctx context.Context, tx *sql.Tx, n int64, title, ownerID, to string) (string, error)
+
+// OfferDecided ends in tx the offer that item n was created with, when it
+// has one: accepted, the item plans when its create asked it to; else it
+// stays new with its creator.
+func OfferDecided(ctx context.Context, tx *sql.Tx, n int64, accepted bool) error {
+	var offer string
+	var plan bool
+	if err := tx.QueryRowContext(ctx, `SELECT offer_id, offer_plan FROM outpost_items WHERE number = ?`, n).Scan(&offer, &plan); err != nil {
+		return err
+	}
+	if offer == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET offer_id = '', offer_plan = 0 WHERE number = ?`, n); err != nil {
+		return err
+	}
+	if accepted && plan {
+		return startPlanning(ctx, tx, n)
+	}
+	return nil
+}
+
+// recordOn records the actor's action on item n, with no details, in tx.
+func recordOn(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor, action string) error {
+	return audit.Record(ctx, tx, audit.Entry{
+		At: clock.From(ctx)(), Actor: actor, Action: action, SubjectKind: "item", SubjectID: Ref(n),
+		Details: map[string]any{},
+	})
+}
+
+// OnReassign, when set, runs in the transaction of an Admin's reassign of
+// item n: internal/delegation withdraws the item's open offer.
+var OnReassign func(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor) error
+
+// CreateSpec is an item Create makes: a change of Title and Text in
+// Workspace (its id), owned by Owner, planning at once, a child of the
+// task Parent starting at BaseSHA.
+type CreateSpec struct {
+	Workspace, Title, Text, Owner string
+	Parent                        int64
+	BaseSHA                       string
+}
+
+// Create stores the item of the spec in tx, planning, with the notice
+// "spawned by task <parent>", and answers its number; WakeFrom has the
+// loop take it up once tx commits.
+func Create(ctx context.Context, tx *sql.Tx, spec CreateSpec) (int64, error) {
+	ni := newItem{state: StateNew, workspace: spec.Workspace, kind: KindChange, title: spec.Title, text: spec.Text,
+		plan: true, planApproval: true}
+	n, err := insert(ctx, tx, ni, spec.Owner, fmt.Sprintf("spawned by task %d", spec.Parent))
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE outpost_items SET parent_kind = 'task', parent = ?, base_sha = ? WHERE number = ?`,
+		spec.Parent, spec.BaseSHA, n)
+	return n, err
+}
+
+// WakeFrom has the loop of the item handlers ctx carries look for due
+// steps now; without them it does nothing.
+func WakeFrom(ctx context.Context) {
+	if h := handlersOf(ctx); h != nil {
+		h.Wake()
+	}
+}
+
+// offered reports whether item n waits for the member it was created
+// for.
+func offered(ctx context.Context, q Querier, n int64) (bool, error) {
+	var offer string
+	err := q.QueryRowContext(ctx, `SELECT offer_id FROM outpost_items WHERE number = ?`, n).Scan(&offer)
+	return offer != "", err
 }
 
 // validKind reports whether kind is an item's kind.
@@ -489,9 +578,24 @@ func (h *Handlers) create(c echo.Context) error {
 		return err
 	}
 	var n int64
+	// An item for another member plans, when asked, once they accept it.
+	plan := ni.plan
+	if ni.forRef != "" {
+		ni.plan = false
+	}
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		var err error
-		n, err = insert(ctx, tx, ni, me.ID, "created by "+me.Username)
+		if n, err = insert(ctx, tx, ni, me.ID, "created by "+me.Username); err != nil || ni.forRef == "" {
+			return err
+		}
+		if OfferFor == nil {
+			return errors.New("no offers: internal/delegation is not linked")
+		}
+		offer, err := OfferFor(ctx, tx, n, ni.title, me.ID, ni.forRef)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE outpost_items SET offer_id = ?, offer_plan = ? WHERE number = ?`, offer, plan, n)
 		return err
 	})
 	if err != nil {
@@ -524,6 +628,10 @@ func (h *Handlers) readNewItem(f map[string]json.RawMessage) (newItem, error) {
 	}
 	if ni.planApproval, err = flag(f, "plan_approval", true); err != nil {
 		return ni, err
+	}
+	var present bool
+	if ni.forRef, present, ok = text(f, "for"); !ok || (present && ni.forRef == "") {
+		return ni, bad(MsgBadFor)
 	}
 	return ni, nil
 }
@@ -733,6 +841,9 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 				if err := h.givenBack(ctx, tx, it); err != nil {
 					return err
 				}
+				if err := recordOn(ctx, tx, it.Number, audit.ActorFrom(c), ActionGiveBack); err != nil {
+					return err
+				}
 			}
 			return addNotice(ctx, tx, it.Number, did+" by "+me.Username)
 		})
@@ -801,6 +912,10 @@ func (h *Handlers) patch(c echo.Context) error {
 		if err != nil {
 			return err
 		}
+		var from string
+		if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM outpost_items WHERE number = ?`, n).Scan(&from); err != nil {
+			return err
+		}
 		var running bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_item_sessions WHERE item_number = ? AND state = 'running')`, n).
 			Scan(&running); err != nil {
@@ -813,9 +928,20 @@ func (h *Handlers) patch(c echo.Context) error {
 			id, format(clock.From(ctx)()), n); err != nil {
 			return err
 		}
+		if OnReassign != nil {
+			if err := OnReassign(ctx, tx, n, audit.ActorFrom(c)); err != nil {
+				return err
+			}
+		}
 		if _, err := events.Publish(ctx, tx, events.Event{Type: EventTypeReassigned, Data: marshal(map[string]any{
 			"number": n, "owner": Person{ID: id, Username: username},
 		})}); err != nil {
+			return err
+		}
+		if err := audit.Record(ctx, tx, audit.Entry{
+			At: clock.From(ctx)(), Actor: audit.ActorFrom(c), Action: ActionReassign, SubjectKind: "item", SubjectID: Ref(n),
+			Details: map[string]any{"from": from, "to": id},
+		}); err != nil {
 			return err
 		}
 		return addNotice(ctx, tx, n, "reassigned to "+username+" by "+me.Username)

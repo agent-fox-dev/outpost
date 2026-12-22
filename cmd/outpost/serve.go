@@ -25,7 +25,7 @@ const enginePingTimeout = 5 * time.Second
 func newServeCmd() *cobra.Command {
 	var adminEmail, teamName, engineSocket, sessionURL, taskNetwork, notifyCommand, egressAddr string
 	var taskCPUs float64
-	var taskMemoryMB, maxAwake int
+	var taskMemoryMB, maxAwake, spawnsPerDay int
 	cmd := &cobra.Command{
 		Use:         "serve",
 		Short:       "Start the Outpost server",
@@ -56,6 +56,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().Float64Var(&taskCPUs, "task-cpus", 0, "CPUs of each task's container (env OUTPOST_TASK_CPUS, default 2)")
 	cmd.Flags().IntVar(&taskMemoryMB, "task-memory-mb", 0, "memory of each task's container in MiB (env OUTPOST_TASK_MEMORY_MB, default 4096)")
 	cmd.Flags().IntVar(&maxAwake, "max-awake", 0, "how many tasks may have a running container at once (env OUTPOST_MAX_AWAKE, default 40)")
+	cmd.Flags().IntVar(&spawnsPerDay, "spawns-per-day", 0, "how many children the team's tasks may spawn in a UTC day (env OUTPOST_SPAWNS_PER_DAY, default 50)")
 	cmd.Flags().StringVar(&notifyCommand, "notify-command", "", "a command run with sh -c for each workspace turning red or held and each decision, the event as JSON on its standard input (env OUTPOST_NOTIFY_COMMAND)")
 	cmd.Flags().StringVar(&taskNetwork, "task-network", "", "the container network task containers join, on which the server reaches their services (env OUTPOST_TASK_NETWORK, default outpost)")
 	cmd.Flags().StringVar(&egressAddr, "egress-addr", "", "the address of the egress proxy the auto sessions' programs reach the network through (env OUTPOST_EGRESS_ADDR, default "+server.DefaultEgressAddr+")")
@@ -87,6 +88,7 @@ func serveOptions(cmd *cobra.Command, getenv func(string) string) (server.Option
 		TaskCPUs:         limits.cpus,
 		TaskMemoryMB:     limits.memoryMB,
 		MaxAwake:         limits.maxAwake,
+		SpawnsPerDay:     limits.spawnsPerDay,
 		SessionURL:       str("session-url"),
 		TaskNetwork:      firstSet(str("task-network"), getenv("OUTPOST_TASK_NETWORK"), "outpost"),
 		NotifyCommand:    firstSet(str("notify-command"), getenv("OUTPOST_NOTIFY_COMMAND")),
@@ -143,6 +145,8 @@ type limits struct {
 	cpus     float64
 	memoryMB int
 	maxAwake int
+	// spawnsPerDay is the team's day limit of spawned children.
+	spawnsPerDay int
 }
 
 // taskLimits reads the task settings: each flag when given, else its
@@ -150,6 +154,7 @@ type limits struct {
 // is an error.
 func taskLimits(cmd *cobra.Command, cpus float64, memoryMB, maxAwake int, getenv func(string) string) (limits, error) {
 	l := limits{cpus: cpus, memoryMB: memoryMB, maxAwake: maxAwake}
+	l.spawnsPerDay, _ = cmd.Flags().GetInt("spawns-per-day")
 	if v := getenv("OUTPOST_TASK_CPUS"); v != "" && !cmd.Flags().Changed("task-cpus") {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
@@ -163,6 +168,7 @@ func taskLimits(cmd *cobra.Command, cpus float64, memoryMB, maxAwake int, getenv
 	}{
 		{"task-memory-mb", "OUTPOST_TASK_MEMORY_MB", &l.memoryMB},
 		{"max-awake", "OUTPOST_MAX_AWAKE", &l.maxAwake},
+		{"spawns-per-day", "OUTPOST_SPAWNS_PER_DAY", &l.spawnsPerDay},
 	} {
 		if v := getenv(s.env); v != "" && !cmd.Flags().Changed(s.flag) {
 			n, err := strconv.Atoi(v)
@@ -171,6 +177,9 @@ func taskLimits(cmd *cobra.Command, cpus float64, memoryMB, maxAwake int, getenv
 			}
 			*s.dst = n
 		}
+	}
+	if l.spawnsPerDay < 0 {
+		return l, fmt.Errorf("spawns-per-day must be 0 (the default, 50) or more, not %d", l.spawnsPerDay)
 	}
 	return l, nil
 }

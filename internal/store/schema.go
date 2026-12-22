@@ -649,6 +649,30 @@ var schema = []string{
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (item_number, version, approver_id)
 )`,
+	// outpost_offers is a proposal to hand a task or item (kind, ref its
+	// number) from its owner to a member: open until the member answers
+	// its request (accepted or declined) or the owner withdraws it. One is
+	// open per task or item.
+	`CREATE TABLE IF NOT EXISTS outpost_offers (
+	id TEXT NOT NULL PRIMARY KEY,
+	kind TEXT NOT NULL CHECK (kind IN ('task', 'item')),
+	ref INTEGER NOT NULL,
+	from_id TEXT NOT NULL,
+	to_id TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('open', 'accepted', 'declined', 'withdrawn')),
+	request_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	decided_at TEXT
+)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS outpost_offers_open ON outpost_offers (kind, ref) WHERE state = 'open'`,
+	// outpost_spawn_counts counts the children the team's tasks spawned
+	// on each UTC day (YYYY-MM-DD).
+	`CREATE TABLE IF NOT EXISTS outpost_spawn_counts (
+	team TEXT NOT NULL,
+	day TEXT NOT NULL,
+	count INTEGER NOT NULL,
+	PRIMARY KEY (team, day)
+)`,
 }
 
 // columns are the columns added to tables that released databases already
@@ -758,6 +782,26 @@ var columns = []struct{ table, column, decl string }{
 	// of the session's agent results, cache tokens left out.
 	{"outpost_item_sessions", "input_tokens", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_item_sessions", "output_tokens", `INTEGER NOT NULL DEFAULT 0`},
+	// outpost_tasks.parent_kind and parent name the task or item whose
+	// agent made the task; outpost_items.parent_kind the kind of an
+	// item's parent, an item (a split) unless a task's agent spawned it.
+	{"outpost_tasks", "parent_kind", `TEXT`},
+	{"outpost_tasks", "parent", `INTEGER`},
+	{"outpost_items", "parent_kind", `TEXT NOT NULL DEFAULT 'item'`},
+	// outpost_tasks.restart_due is 1 once the task changed hands: its
+	// agent is restarted on the new owner's account and secrets before
+	// its next turn.
+	{"outpost_tasks", "restart_due", `INTEGER NOT NULL DEFAULT 0`},
+	// outpost_items.offer_id is the offer an item created for another
+	// member waits on, and offer_plan whether it plans once accepted.
+	{"outpost_items", "offer_id", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "offer_plan", `INTEGER NOT NULL DEFAULT 0`},
+	// base_sha is the commit a spawned child starts from, and result_sent
+	// whether its first result went to its parent.
+	{"outpost_tasks", "base_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_tasks", "result_sent", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "base_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "result_sent", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

@@ -846,6 +846,10 @@ func TestServe_TaskLimitsFromFlagsOrEnvironment(t *testing.T) {
 	if _, err := taskLimits(newServeCmd(), 0, 0, 0, bad); err == nil {
 		t.Fatal("a value that is not a number was taken")
 	}
+	spawns := func(k string) string { return map[string]string{"OUTPOST_SPAWNS_PER_DAY": "-1"}[k] }
+	if _, err := taskLimits(newServeCmd(), 0, 0, 0, spawns); err == nil || !strings.Contains(err.Error(), "spawns-per-day") {
+		t.Fatalf("a negative spawn limit gave %v, want it refused", err)
+	}
 }
 
 // mcpRecorder is a listener that records the MCP requests sessions send,

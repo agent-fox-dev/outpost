@@ -550,6 +550,11 @@ func (r *Runner) start(ctx context.Context, n int64) {
 // container started removes the container and keeps the volume.
 func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	r.stopAgent(t.number)
+	if t.restartDue {
+		if err := r.takeOwnersAccount(ctx, t); err != nil {
+			return err
+		}
+	}
 	r.mu.Lock()
 	s := r.session(t.number)
 	interrupted := s.interrupted
@@ -600,6 +605,9 @@ func (r *Runner) startSession(ctx context.Context, t *task) (err error) {
 	t.containerID = id
 
 	if err := r.prepare(ctx, t, ws, id); err != nil {
+		return err
+	}
+	if err := r.commitAs(ctx, t, id); err != nil {
 		return err
 	}
 	given, err := r.enterSession(ctx, t, ws, id)
@@ -760,10 +768,7 @@ func (r *Runner) clone(ctx context.Context, t *task, ws workspaces.Session, id s
 			Cmd: []string{"sh", "-c", `rm -rf "$2" && git clone --quiet --branch "$0" -- "$1" "$2"`, t.baseBranch, url, cloneDir},
 			Env: baseEnv(hb.CloneEnv()), Workdir: VolumeMount, User: agent.User,
 		}},
-		{"checkout", engine.ExecSpec{
-			Cmd: []string{"git", "checkout", "--quiet", "-b", t.branch},
-			Env: baseEnv(nil), Workdir: cloneDir, User: agent.User,
-		}},
+		checkoutStep(ctx, r, t, url, hb),
 		{"move", engine.ExecSpec{
 			Cmd: []string{"mv", cloneDir, agent.Workdir},
 			Env: baseEnv(nil), Workdir: VolumeMount, User: agent.User,
@@ -779,6 +784,109 @@ func (r *Runner) clone(ctx context.Context, t *task, ws workspaces.Session, id s
 		}
 	}
 	return nil
+}
+
+// cloneStep is one step of a clone.
+type cloneStep = struct {
+	what string
+	spec engine.ExecSpec
+}
+
+// childScript starts a spawned child's branch $2 at its starting commit
+// $3, fetched with the parent's branch $1 from the parent's remote $0, and
+// pushes it.
+const childScript = `git fetch --quiet -- "$0" "+refs/heads/$1:refs/outpost/parent" && git checkout --quiet -b "$2" "$3" && git push --quiet origin "$2"`
+
+// checkoutStep is the clone's checkout of the task's branch: a new
+// branch where the base branch stands, or, for a spawned child, at its
+// starting commit, pushed.
+func checkoutStep(ctx context.Context, r *Runner, t *task, url string, hb hub.Hub) cloneStep {
+	if t.baseSHA == "" || t.parentKind != KindParentTask {
+		return cloneStep{"checkout", engine.ExecSpec{
+			Cmd: []string{"git", "checkout", "--quiet", "-b", t.branch},
+			Env: baseEnv(nil), Workdir: cloneDir, User: agent.User,
+		}}
+	}
+	remote := url
+	var fork string
+	if err := r.db.QueryRowContext(ctx, `SELECT fork_url FROM outpost_tasks WHERE number = ?`, t.parent).Scan(&fork); err == nil && fork != "" {
+		remote = fork
+	}
+	return cloneStep{"checkout of the starting commit", engine.ExecSpec{
+		Cmd: []string{"sh", "-c", childScript, remote, Branch(t.parent), t.branch, t.baseSHA},
+		Env: baseEnv(hb.CloneEnv()), Workdir: cloneDir, User: agent.User,
+	}}
+}
+
+// KindParentTask is the parent_kind of a task's child.
+const KindParentTask = "task"
+
+// ErrNoStartingCommit is PushedHead's error for a branch with no pushed
+// commit of its own.
+var ErrNoStartingCommit = errors.New("push a starting commit first")
+
+// headScript answers the head of branch $1 pushed to the remote $0, after
+// fetching it and the base branch $3 of origin $2, or nothing when the
+// branch was not pushed or the base branch holds its head.
+const headScript = `out=$(git ls-remote -- "$0" "refs/heads/$1") || exit
+head=$(printf '%s\n' "$out" | cut -f1)
+[ -n "$head" ] || exit 0
+git fetch --quiet -- "$0" "+refs/heads/$1:refs/outpost/spawn-head" || exit
+git fetch --quiet -- "$2" "+refs/heads/$3:refs/outpost/spawn-base" || exit
+git merge-base --is-ancestor "$head" refs/outpost/spawn-base && exit 0
+echo "$head"`
+
+// PushedHead answers the head of task n's branch as pushed to its remote,
+// read in its running container through the runner ctx carries:
+// ErrNoStartingCommit when nothing was pushed or origin's base branch,
+// fetched first, already holds it.
+func PushedHead(ctx context.Context, n int64) (string, error) {
+	r := runnerOf(ctx)
+	if r == nil {
+		return "", errNoRunner
+	}
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		return "", err
+	}
+	if t.containerID == "" {
+		return "", ErrNoStartingCommit
+	}
+	ws, err := workspaces.ForSession(ctx, r.db, r.vault, t.workspaceID)
+	if err != nil {
+		return "", err
+	}
+	hb, err := r.openHub(ws.Spec)
+	if err != nil {
+		return "", err
+	}
+	remote, err := remoteOf(ctx, t, ws, hb)
+	if err != nil {
+		return "", err
+	}
+	origin := hb.CloneURL()
+	if origin == "" {
+		if err := hb.Reachable(ctx); err != nil {
+			return "", err
+		}
+		origin = hb.CloneURL()
+	}
+	code, out, err := r.runExec(ctx, t.containerID, engine.ExecSpec{
+		Cmd: []string{"sh", "-c", headScript, remote, t.branch, origin, t.baseBranch},
+		Env: baseEnv(hb.CloneEnv()), Workdir: agent.Workdir, User: agent.User,
+	}, gitTimeout)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("%s", withOutput(fmt.Sprintf("reading the pushed head: exit code %d", code), out))
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	head := strings.TrimSpace(lines[len(lines)-1])
+	if len(head) < 40 {
+		return "", ErrNoStartingCommit
+	}
+	return head, nil
 }
 
 // reservedName reports whether a secret is named like a variable Outpost
@@ -1014,6 +1122,7 @@ func sessionColumn(t *task) (column, id string) {
 func (r *Runner) follow(t *task, ar *agentRun) {
 	ctx := context.Background()
 	afterResult := false
+	last := ""
 	for ev := range ar.run.Events() {
 		if ar.expected.Load() {
 			continue
@@ -1023,9 +1132,14 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 			r.agentTurnStarted(ctx, t)
 		}
 		r.appendEvent(ctx, t, ev.Kind, "", eventData(ev))
+		if text, ok := ev.Data["text"].(string); ok && ev.Kind == agent.KindAgent {
+			last = text
+		}
 		if ev.Kind == agent.KindResult {
 			r.resultOf(ctx, t, r.setTurn(t.number, Message{}), ev)
 			r.turnEnded(ctx, t)
+			r.resulted(ctx, t.number, last)
+			last = ""
 			afterResult = true
 		}
 	}
@@ -1152,6 +1266,11 @@ func (r *Runner) advance(ctx context.Context, n int64, from string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if t.restartDue {
+		if err := r.restartForOwner(ctx, t); err != nil {
+			return err
+		}
 	}
 	account, by, err := r.turnAccount(ctx, t, m)
 	if err != nil {
@@ -1285,6 +1404,94 @@ func (r *Runner) agentFor(ctx context.Context, t *task, account storedAccount) (
 	sctx, cancel := context.WithTimeout(r.base, stopTimeout)
 	defer cancel()
 	return r.runAgent(sctx, t, t.containerID, given, true, account)
+}
+
+// HandOver makes the member to the owner of task n in tx, as an accepted
+// offer or a reassign does. Its agent is restarted before the next turn
+// on to's account, resolved then (none leaves the turn to ask for one),
+// with to's personal secrets and committing as to; its services start
+// again with those secrets. A turn that runs finishes as it began.
+func HandOver(ctx context.Context, tx *sql.Tx, n int64, to string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET owner_id = ?, restart_due = 1 WHERE number = ?`, to, n)
+	return err
+}
+
+// takeOwnersAccount gives task t the account of its owner for its agent,
+// "" when they have none, once it changed hands.
+func (r *Runner) takeOwnersAccount(ctx context.Context, t *task) error {
+	id := ""
+	a, err := accounts.Resolve(ctx, r.db, t.ownerID, t.agent)
+	switch {
+	case err == nil:
+		id = a.ID
+	case !errors.Is(err, accounts.ErrNoAccount):
+		return err
+	}
+	if err := r.exec(ctx, `UPDATE outpost_tasks SET account_id = ?, restart_due = 0 WHERE id = ?`, id, t.id); err != nil {
+		return err
+	}
+	t.accountID, t.restartDue = id, false
+	return nil
+}
+
+// restartForOwner ends the agent and the services of task t, which
+// changed hands, so that its next turn starts the agent again, resuming
+// its session, on the new owner's account, secrets and session token,
+// and starts its services with those secrets, the repository committing
+// as the owner; task t's lock is held.
+func (r *Runner) restartForOwner(ctx context.Context, t *task) error {
+	r.stopAgent(t.number)
+	r.mu.Lock()
+	if s, ok := r.sessions[t.number]; ok {
+		s.given = nil
+	}
+	r.mu.Unlock()
+	if err := r.takeOwnersAccount(ctx, t); err != nil {
+		return err
+	}
+	if t.containerID == "" {
+		return nil
+	}
+	// The agent's token is the new owner's: the previous owner's may be
+	// revoked with them.
+	r.revoke(ctx, t.number)
+	token, err := sessions.Issue(context.WithoutCancel(ctx), r.db, t.ownerID, t.number, time.Now())
+	if err != nil {
+		return err
+	}
+	if err := sessions.Install(ctx, r.engine(), t.containerID, token); err != nil {
+		return failed("%s", err.Error())
+	}
+	if err := r.commitAs(ctx, t, t.containerID); err != nil {
+		return err
+	}
+	env, err := r.sessionEnv(ctx, t)
+	if err != nil {
+		return err
+	}
+	r.stopServices(t.number)
+	return r.startServices(ctx, t, t.containerID, env)
+}
+
+// commitAs sets the repository of task t in the container id to commit
+// as its owner: git config user.name and user.email.
+func (r *Runner) commitAs(ctx context.Context, t *task, id string) error {
+	var username, email string
+	if err := r.db.QueryRowContext(ctx, `SELECT username, email FROM users WHERE id = ?`, t.ownerID).Scan(&username, &email); err != nil {
+		return err
+	}
+	for _, kv := range [][2]string{{"user.name", username}, {"user.email", email}} {
+		code, out, err := r.runExec(ctx, id, engine.ExecSpec{
+			Cmd: []string{"git", "config", kv[0], kv[1]}, Env: baseEnv(nil), Workdir: agent.Workdir, User: agent.User,
+		}, gitTimeout)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return failed("git config %s: %s", kv[0], strings.TrimSpace(out))
+		}
+	}
+	return nil
 }
 
 // MsgRestarted is the notice that ends a turn a stopped server

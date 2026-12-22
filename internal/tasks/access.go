@@ -9,6 +9,8 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/sessions"
 	"github.com/agent-fox-dev/outpost/internal/team"
@@ -137,6 +139,45 @@ func AnswersFor(ctx context.Context, q Querier, n int64, addresseeID, userID str
 	return role >= RoleDriver, err
 }
 
+// The audit actions of a task's access and of who holds it.
+const (
+	ActionAccess   = "task.access"
+	ActionGrant    = "task.grant"
+	ActionUngrant  = "task.ungrant"
+	ActionTakeover = "task.takeover"
+	ActionResume   = "task.resume"
+)
+
+// recordOn records the actor's action on task n with the details in tx.
+func recordOn(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor, action string, details map[string]any) error {
+	if details == nil {
+		details = map[string]any{}
+	}
+	return audit.Record(ctx, tx, audit.Entry{
+		At: clock.From(ctx)(), Actor: actor, Action: action, SubjectKind: "task", SubjectID: strconv.FormatInt(n, 10),
+		Details: details,
+	})
+}
+
+// Grant gives the member the role (watcher or driver) on task n in tx,
+// replacing a grant they hold, and records task.grant by the actor.
+func Grant(ctx context.Context, tx *sql.Tx, n int64, userID, role string, actor audit.Actor) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_grants (task_number, user_id, role) VALUES (?, ?, ?)
+		ON CONFLICT (task_number, user_id) DO UPDATE SET role = excluded.role`, n, userID, role); err != nil {
+		return err
+	}
+	return recordOn(ctx, tx, n, actor, ActionGrant, map[string]any{"user": userID, "role": role})
+}
+
+// Ungrant takes the member's grant on task n away in tx, and records
+// task.ungrant by the actor.
+func Ungrant(ctx context.Context, tx *sql.Tx, n int64, userID string, actor audit.Actor) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outpost_task_grants WHERE task_number = ? AND user_id = ?`, n, userID); err != nil {
+		return err
+	}
+	return recordOn(ctx, tx, n, actor, ActionUngrant, map[string]any{"user": userID})
+}
+
 // noSession refuses a session token: the agent does not change who may
 // reach its task, nor drive it as a person.
 func noSession(next echo.HandlerFunc) echo.HandlerFunc {
@@ -218,9 +259,11 @@ func (h *Handlers) putAccess(c echo.Context) error {
 		return bad(MsgBadGeneral)
 	}
 	return h.changeAccess(c, t, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_access (task_number, general) VALUES (?, ?)
-			ON CONFLICT (task_number) DO UPDATE SET general = excluded.general`, t.number, general)
-		return err
+		if _, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_access (task_number, general) VALUES (?, ?)
+			ON CONFLICT (task_number) DO UPDATE SET general = excluded.general`, t.number, general); err != nil {
+			return err
+		}
+		return recordOn(ctx, tx, t.number, audit.ActorFrom(c), ActionAccess, map[string]any{"general": general})
 	}, http.StatusOK)
 }
 
@@ -244,9 +287,7 @@ func (h *Handlers) putGrant(c echo.Context) error {
 		return err
 	}
 	return h.changeAccess(c, t, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_grants (task_number, user_id, role) VALUES (?, ?, ?)
-			ON CONFLICT (task_number, user_id) DO UPDATE SET role = excluded.role`, t.number, user.ID, role)
-		return err
+		return Grant(ctx, tx, t.number, user.ID, role, audit.ActorFrom(c))
 	}, http.StatusOK)
 }
 
@@ -261,8 +302,7 @@ func (h *Handlers) deleteGrant(c echo.Context) error {
 		return err
 	}
 	return h.changeAccess(c, t, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM outpost_task_grants WHERE task_number = ? AND user_id = ?`, t.number, user.ID)
-		return err
+		return Ungrant(ctx, tx, t.number, user.ID, audit.ActorFrom(c))
 	}, http.StatusNoContent)
 }
 
@@ -295,12 +335,15 @@ func (h *Handlers) changeAccess(c echo.Context, t *task, change func(context.Con
 	return c.JSON(status, v)
 }
 
-// GrantWatch grants the member watcher on task n in tx, unless they
-// already hold a grant there.
-func GrantWatch(ctx context.Context, tx *sql.Tx, n int64, userID string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO outpost_task_grants (task_number, user_id, role) VALUES (?, ?, ?)
-		ON CONFLICT (task_number, user_id) DO NOTHING`, n, userID, RoleWatcher.String())
-	return err
+// GrantWatch grants the member watcher on task n in tx through Grant,
+// unless they already hold a grant there.
+func GrantWatch(ctx context.Context, tx *sql.Tx, n int64, userID string, actor audit.Actor) error {
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_task_grants WHERE task_number = ? AND user_id = ?)`,
+		n, userID).Scan(&held); err != nil || held {
+		return err
+	}
+	return Grant(ctx, tx, n, userID, RoleWatcher.String(), actor)
 }
 
 // member resolves ref, a member's id or username, to the member; anyone

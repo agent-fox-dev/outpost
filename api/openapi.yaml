@@ -1647,6 +1647,176 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/offer:
+    parameters:
+      - name: n
+        in: path
+        required: true
+        schema: { type: integer }
+    post:
+      operationId: offerTask
+      summary: Offer a task to another member
+      description: |
+        The task's owner; a personal access token needs `tasks:drive`.
+        The member gets a confirm request "Accept task <n> '<title>' from
+        <username>?" that only they answer. Yes makes them the owner: the
+        previous owner keeps a driver grant, the agent restarts on the new
+        owner's account, personal secrets and Git identity before the
+        next turn, the task's open requests addressed to the previous
+        owner go to the new one, and every open child of the task the
+        previous owner holds is offered to the same member. No declines
+        the offer. Archiving the task withdraws an open offer. Refusals:
+        400 "cannot offer to yourself", 400 "member not found", 403 "only
+        the owner can change this", 403 "a session cannot do this", 409
+        "an offer is already open", 409 "task is archived".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                to: { type: string, description: "The member's id or username." }
+      responses:
+        "201":
+          description: The open offer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Offer" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tasks/{n}/spawn:
+    parameters:
+      - name: n
+        in: path
+        required: true
+        schema: { type: integer }
+    post:
+      operationId: spawnChild
+      summary: Spawn a child of a task from its pushed head
+      description: |
+        Only task n's own session token (MCP spawn_task); a person's
+        credential answers 403 "only a session may spawn", a spawned task
+        403 "a spawned task cannot spawn". The child starts at the head
+        task n's branch pushed, which must be a commit of its own: 409
+        "push a starting commit first" when nothing was pushed or
+        origin's base branch already holds it. On a workspace with a spec
+        root (task n's, or another of the same repository) the child is
+        an item planning the brief, titled with its first non-blank line;
+        else a task on a new branch at that commit, with task n's base
+        branch, agent and model unless given. The child is owned by task
+        n's owner. Under an auto parent a child task runs auto, and a
+        codex task or any item is refused with 409. The child's first
+        result comes to task n as a message "Result of <task|item> <m>:
+        <text>". The team may spawn `--spawns-per-day` children a UTC day
+        (default 50): past it, 429 "spawn limit reached; resets at
+        <time>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [brief]
+              properties:
+                brief: { type: string, description: "1 to 100000 bytes." }
+                workspace: { type: string, description: "A workspace of the same repository, by id or name." }
+                agent: { type: string, enum: [claude-code, codex] }
+                model: { type: string }
+                mode: { type: string, enum: [auto, full] }
+      responses:
+        "201":
+          description: The child
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind, number, parent, owner, base_sha]
+                properties:
+                  kind: { type: string, enum: [task, item] }
+                  number: { type: integer }
+                  parent:
+                    type: object
+                    required: [kind, number]
+                    properties:
+                      kind: { type: string, enum: [task] }
+                      number: { type: integer }
+                  owner: { $ref: "#/components/schemas/Person" }
+                  base_sha: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /items/{n}/offer:
+    parameters:
+      - name: n
+        in: path
+        required: true
+        schema: { type: integer }
+    post:
+      operationId: offerItem
+      summary: Offer an item to another member
+      description: |
+        The item's owner; a personal access token needs `items:write`. As
+        for a task, without the driver grant: the item's next session
+        runs on the new owner's account and secrets, and its open split
+        children are offered too. Abandoning the item withdraws an open
+        offer. A done or abandoned item answers 409 "item is <state>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                to: { type: string, description: "The member's id or username." }
+      responses:
+        "201":
+          description: The open offer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Offer" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /offers/{id}/withdraw:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: withdrawOffer
+      summary: Withdraw an open offer
+      description: |
+        The owner who made the offer; a personal access token needs
+        `tasks:drive` for a task's offer, `items:write` for an item's. The
+        offer's request is cancelled. Anyone else answers 403 "only the
+        owner can change this"; an offer no longer open answers 409
+        "offer is <state>".
+      responses:
+        "200":
+          description: The withdrawn offer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Offer" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /me/done/{id}:
     parameters:
       - name: id
@@ -4016,6 +4186,16 @@ components:
         held_by:
           type: [string, "null"]
           description: The user id of the member who took the held task over; null unless held.
+        parent:
+          type: object
+          description: The task that spawned this one; absent for a task a person created.
+          required: [kind, number]
+          properties:
+            kind: { type: string, enum: [task] }
+            number: { type: integer }
+        base_sha:
+          type: string
+          description: The commit a spawned task started from; absent with parent.
 
     Mention:
       type: object
@@ -4304,6 +4484,19 @@ components:
       properties:
         id: { type: string }
         username: { type: string }
+
+    Offer:
+      type: object
+      required: [id, kind, ref, from, to, state, created_at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [task, item] }
+        ref: { type: integer, description: "The task's or item's number." }
+        from: { $ref: "#/components/schemas/Person" }
+        to: { $ref: "#/components/schemas/Person" }
+        state: { type: string, enum: [open, accepted, declined, withdrawn] }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
 
     CIWait:
       type: object

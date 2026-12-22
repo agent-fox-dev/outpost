@@ -1829,3 +1829,105 @@ func TestE2E_RepairAndRevert(t *testing.T) {
 		t.Fatalf("the open decision %+v, want item 1's plan decision holding the health output", d)
 	}
 }
+
+func TestE2E_HandOver(t *testing.T) {
+	root := t.TempDir()
+	j, _ := taskServing(t, "OUTPOST_LOCAL_VOLUME_ROOT="+root)
+	bID, bKey := joinAnother(t, j, "b")
+	cliJSON(t, j, bKey, "credential-b\n", nil, "accounts", "add", "--agent", "claude-code", "--kind", "api_key", "--name", "b's")
+	cliJSON(t, j, j.memberKey, "secret-of-a\n", nil, "secrets", "set", "SECRET_A")
+	cliJSON(t, j, bKey, "secret-of-b\n", nil, "secrets", "set", "SECRET_B")
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet", "--prompt", "hello")
+	waitTask(t, j, j.memberKey, 1, "idle")
+
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "tasks", "offer", "1", "b"); code != 0 || !strings.Contains(stdout, " sent to b") {
+		t.Fatalf("outpost tasks offer: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	var inbox struct {
+		NeedsYou []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"needs_you"`
+	}
+	cliJSON(t, j, bKey, "", &inbox, "inbox")
+	if len(inbox.NeedsYou) != 1 || inbox.NeedsYou[0].Type != "request" {
+		t.Fatalf("b's inbox: %+v", inbox)
+	}
+	if code, stdout, stderr := runCLI(t, j, bKey, "answer", inbox.NeedsYou[0].ID, "yes"); code != 0 {
+		t.Fatalf("outpost answer: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	var task struct {
+		Owner string `json:"owner"`
+	}
+	cliJSON(t, j, j.memberKey, "", &task, "tasks", "show", "1")
+	if task.Owner != bID {
+		t.Fatalf("task 1 is owned by %s after b's yes, want b %s", task.Owner, bID)
+	}
+	if role := storedQuery(t, j, `SELECT role FROM outpost_task_grants WHERE task_number = 1 AND user_id = ?`, j.memberID); role != "driver" {
+		t.Fatalf("the previous owner's grant is %q, want driver", role)
+	}
+
+	// The previous owner drives; the turn runs with the owner's secrets.
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "tasks", "send", "1", "more"); code != 0 {
+		t.Fatalf("outpost tasks send as the previous owner: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	awaitStored(t, "the turn after the hand-over", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE kind = 'agent' AND data LIKE '%echo: more%' LIMIT 1`) != ""
+	})
+	rec, err := agenttest.ReadRecord(filepath.Join(root, "outpost-task-1", "home"))
+	if err != nil || len(rec.Runs) == 0 {
+		t.Fatalf("reading the agent's record: %v", err)
+	}
+	last := rec.Runs[len(rec.Runs)-1]
+	if last.Env["SECRET_B"] != "secret-of-b" || last.Env["SECRET_A"] != "" {
+		t.Fatalf("the turn after the hand-over ran with SECRET_B %q and SECRET_A %q, want b's alone", last.Env["SECRET_B"], last.Env["SECRET_A"])
+	}
+}
+
+func TestE2E_Spawn(t *testing.T) {
+	port := freePort(t)
+	root := t.TempDir()
+	j, _ := taskServingOn(t, port, []string{"--session-url", fmt.Sprintf("http://127.0.0.1:%d", port)}, "OUTPOST_LOCAL_VOLUME_ROOT="+root)
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "web", "--agent", "claude-code", "--model", "sonnet",
+		"--prompt", "tool echo x > x.go && git add x.go && git commit -q -m x && git push -q origin HEAD:outpost/1")
+	waitTask(t, j, j.memberKey, 1, "idle")
+	out, err := exec.Command("git", "-C", filepath.Join(root, "outpost-task-1", "repo"), "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed := strings.TrimSpace(string(out))
+
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "send", "1", `mcp spawn_task {"number":1,"brief":"say hi"}`)
+	results := func() int {
+		n := 0
+		for _, e := range taskTranscript(t, j, j.memberKey, 1) {
+			if e.Kind == "user" && strings.HasPrefix(fmt.Sprint(e.Data["text"]), "Result of task 2: ") {
+				n++
+			}
+		}
+		return n
+	}
+	awaitStored(t, "task 2's result in task 1", func() bool { return storedState(t, j, 2) == "idle" && results() == 1 })
+
+	var child struct {
+		Parent *struct {
+			Kind   string `json:"kind"`
+			Number int    `json:"number"`
+		} `json:"parent"`
+		BaseSHA string `json:"base_sha"`
+	}
+	cliJSON(t, j, j.memberKey, "", &child, "tasks", "show", "2")
+	if child.Parent == nil || child.Parent.Kind != "task" || child.Parent.Number != 1 || child.BaseSHA != pushed {
+		t.Fatalf("task 2 shows parent %+v and base_sha %q, want task 1 and %s", child.Parent, child.BaseSHA, pushed)
+	}
+
+	// A later turn of the child sends nothing more.
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "send", "2", "say again")
+	awaitStored(t, "task 2's second turn", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript e JOIN outpost_tasks x ON x.id = e.task_id
+			WHERE x.number = 2 AND e.kind = 'agent' AND e.data LIKE '%again%' LIMIT 1`) != "" && storedState(t, j, 2) == "idle"
+	})
+	if n := results(); n != 1 {
+		t.Fatalf("task 1 holds %d results of task 2, want 1", n)
+	}
+}

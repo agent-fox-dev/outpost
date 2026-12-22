@@ -29,6 +29,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--task-cpus` | `OUTPOST_TASK_CPUS` | The CPUs of each task's container (default 2). |
 | `--task-memory-mb` | `OUTPOST_TASK_MEMORY_MB` | The memory of each task's container in MiB (default 4096). |
 | `--max-awake` | `OUTPOST_MAX_AWAKE` | How many tasks may have a running container at once (default 40); more wait `queued`. |
+| `--spawns-per-day` | `OUTPOST_SPAWNS_PER_DAY` | How many children the team's tasks may spawn in a UTC day (default 50; 0 means the default, a negative value is refused). |
 | `--session-url` | `OUTPOST_SESSION_URL` | The URL task sessions reach the server at, for MCP (default `http://host.containers.internal:<port>`). |
 | `--task-network` | `OUTPOST_TASK_NETWORK` | The container network every task's container joins, created when missing; the server reaches the tasks' services on it (default `outpost`). |
 | `--notify-command` | `OUTPOST_NOTIFY_COMMAND` | A command run with `sh -c` for each workspace turning red or held and each decision, the event as one JSON line on its standard input (default none). |
@@ -182,7 +183,9 @@ secret key and no endpoint returns it again.
   entry in the same transaction, so a refused change records nothing:
   `invite.create`, `invite.revoke`, `invite.accept`, `member.role` (with
   `{from, to}`), `member.remove`, `team_key.add`, `team_key.remove`,
-  `secret.set`, `secret.delete` and `workspace.accept_weak_policy`. An entry is `{id, at, actor: {kind, id},
+  `secret.set`, `secret.delete` and `workspace.accept_weak_policy`, and
+  each change of who holds work or may reach it (see [Handing over and
+  spawning](#handing-over-and-spawning)). An entry is `{id, at, actor: {kind, id},
   action, subject: {kind, id}, details}`; the actor is a member
   (`{member, <user id>}`) or the admin token (`{admin_token, ""}`), and no
   entry holds a value. Admins read it with `GET /api/v1/team/audit`, newest
@@ -539,6 +542,92 @@ every member a watcher, `team_drive` a driver), else none.
   <username> watch access to task <n>?`, which only the owner answers:
   yes grants watcher and delivers the mention, no drops it. `DELETE /api/v1/me/mentions/{id}` removes an
   inbox entry; the thread keeps the mention.
+
+## Handing over and spawning
+
+A task or an item changes hands by offer, by an Admin's reassign, or by
+being made for someone; a running task can start a child of its own.
+
+- **Offer.** `POST /api/v1/tasks/{n}/offer` or `/items/{n}/offer` `{to}`
+  (a member's id or username), by the owner, answers 201 with the offer
+  `{id, kind, ref, from: {id, username}, to: {id, username}, state:
+  "open", created_at}`; a decided offer also has `decided_at`. The receiver gets a confirm request,
+  `Accept task <n> '<title>' from <username>?`, in their inbox. Refusals
+  store nothing: 400 `cannot offer to yourself`, 400 `member not found`,
+  400 `to must be a member's id or username`, 403 for a session token or a
+  member who is not the owner, 409 `an offer is already open`, 409 for an
+  archived task or an item that is `done` or `abandoned`.
+- **Accept.** A yes makes the receiver the owner in one transaction. The
+  previous owner keeps a `driver` grant on a task; the open requests and
+  decisions addressed to them are addressed to the receiver; each open
+  child task or item the previous owner holds (a spawned task, an item's
+  split child), without an open offer of its own, is offered to the
+  receiver too. A turn already running finishes on the previous owner's
+  account. The next turn runs on the new owner's account, personal secrets
+  and session token: the agent is restarted with `--resume`, the task's
+  services are restarted, and the repository's `user.name` and `user.email` become the
+  new owner's, so their commits carry their name. An item's next session
+  uses the new owner's account. If the change cannot be applied, the
+  receiver is asked again: `the offer was not applied; answer again`.
+- **Decline and withdraw.** A no declines the offer; `POST
+  /api/v1/offers/{id}/withdraw`, by the member who made it, withdraws an
+  open one (409 `offer is <state>` once decided). Either leaves the owner
+  as it was. Taking an item over leaves its open offer open.
+- **For someone.** `POST /api/v1/tasks` and `POST /api/v1/items` take
+  `for`, a member: the work is created owned by its creator and offered to
+  that member in the same transaction. A task waits in state `offered`
+  without starting (messages and resume answer 409 `task is offered`) and
+  starts on the receiver's account once accepted; declined or withdrawn,
+  it is archived with the notice `declined by <username>` or `offer
+  withdrawn by <username>`. An item waits unplanned (409 `item is
+  offered` on plan) and starts planning once accepted, if it was to; a no
+  leaves it new with its creator.
+- **Reassign.** `PATCH /api/v1/tasks/{n}` `{owner}`, by an Admin, gives
+  the task of a member who left the team to a member, effective at its
+  next turn as for an accept. Refusals: 403 `only an Admin can reassign`,
+  409 `the owner is still a member; offer it instead`, 409 `task is
+  running` while the task is `working` or `starting`. `PATCH
+  /api/v1/items/{n}` `{owner}`, by an Admin, gives an item to a member
+  whether or not its owner left (403 `only an Admin can reassign an item`,
+  409 `a session is running`). Either reassign withdraws the work's open
+  offer, recorded as `offer.withdraw` by the Admin.
+- **Spawn.** The MCP tool `spawn_task` `{number, brief, workspace?,
+  agent?, model?, mode?}` sends `POST /api/v1/tasks/{number}/spawn` with
+  the session's own token: only a task's session may spawn (403 `only a
+  session may spawn`), and a spawned task may not (403 `a spawned task
+  cannot spawn`). The child starts at the head the parent's branch pushed,
+  which must be a commit that origin's base branch does not hold (409
+  `push a starting commit first`). On a workspace with a spec root (the
+  parent's, or another of the same repository, by id or name) the child
+  is an item of kind change planning the brief, titled with its first
+  non-blank line; on another workspace of the same repository it is a task
+  on `outpost/<m>` with the parent's base branch, agent and model unless
+  given, and the brief as its prompt (409 `the starting commit is not in
+  workspace <name>` for a workspace of another repository). The child is
+  owned by the parent's owner. Under an `auto` parent a child task runs
+  `auto`; a codex child or any item is refused (409). Under a `full`
+  parent the child runs in the mode asked, else codex `full` and Claude
+  Code `auto`; an item runs `full`. The answer is 201 `{kind, number,
+  parent: {kind: "task", number}, owner: {id, username}, base_sha}`, and
+  the task view of a child shows `parent` and `base_sha`.
+- **The child's result.** The child's first result goes to the parent as
+  a message by outpost, once: `Result of task <m>: <the agent's last
+  text>` after the child task's first turn, `Result of item <m>:
+  ready|done|abandoned` when the item first reaches one of those states.
+- **The limit.** The team may spawn `--spawns-per-day` children a UTC day
+  (default 50). Past it, 429 `spawn limit reached; resets at <next UTC
+  midnight, RFC 3339>`; a refused spawn takes no place.
+- **Audit.** Each of these changes records one entry in its own
+  transaction, so a change whose entry fails is not made: `task.access
+  {general}`, `task.grant {user, role}`, `task.ungrant {user}`,
+  `offer.create`, `offer.accept`, `offer.decline` and `offer.withdraw`
+  (subject the offer, `{kind, ref, to}`), `task.reassign` and
+  `item.reassign {from, to}`, `task.takeover`, `item.takeover`,
+  `task.resume` and `item.give_back` (`{}`), `task.spawn` (subject the
+  child, `{parent: {kind, number}, child: {kind, number}}`) and
+  `decision.answer {kind, option}`. An accept records `task.grant` for the
+  previous owner's driver grant and `offer.create` for each child offered
+  on; a mention's grant answered yes records `task.grant`.
 
 ## Permission modes
 
@@ -1077,8 +1166,8 @@ first, then by when they moved into landing).
   `list_workspaces`, `get_workspace`, `create_task`, `list_tasks`,
   `get_task`, `read_transcript`, `send_message`, `withdraw_message`,
   `archive_task`, `schedule_checkin`, `list_checkins`, `cancel_checkin`,
-  `wait_for_ci`, `request_human`, `create_item`, `list_items` and
-  `get_item`. A tool call is the API request it
+  `wait_for_ci`, `request_human`, `create_item`, `list_items`,
+  `get_item` and `spawn_task`. A tool call is the API request it
   names, made with the caller's credential and its permissions; an API
   error comes back as a tool result with `isError: true` and the API's
   message. Requests and decisions are answered by people, never through
@@ -1131,7 +1220,9 @@ outpost workspaces recheck <workspace> [--health-timeout S]
 outpost workspaces protect <workspace> <glob> --approver <member id> | --block
 outpost workspaces unprotect <workspace> <glob>
 outpost workspaces issues <workspace>
-outpost tasks create --workspace <workspace> --agent claude-code|codex --model <model> [--base <branch>] [--title <title>] [--prompt <prompt>] [--mode auto|full]
+outpost tasks create --workspace <workspace> --agent claude-code|codex --model <model> [--base <branch>] [--title <title>] [--prompt <prompt>] [--mode auto|full] [--for <member>]
+outpost tasks offer <n> <member>
+outpost tasks reassign <n> <member>
 outpost tasks list
 outpost tasks show <n>
 outpost tasks send <n> <text> [--steer]
@@ -1160,7 +1251,7 @@ outpost tasks stop <n>
 outpost tasks takeover <n> [--stop]
 outpost tasks resume <n>
 outpost tasks promote <n> --kind feature|defect|change --title <title> [--no-plan] [--no-plan-approval]
-outpost items create <workspace> --kind feature|defect|change (--title <title> --text-file <file> | --issue <n> | --package <NN>) [--no-plan] [--no-plan-approval]
+outpost items create <workspace> --kind feature|defect|change (--title <title> --text-file <file> | --issue <n> | --package <NN>) [--no-plan] [--no-plan-approval] [--for <member>]
 outpost items import <workspace> <issue> --kind feature|defect|change [--no-plan] [--no-plan-approval]
 outpost items list [--state <state>] [--workspace <workspace>] [--mine]
 outpost items show <n>
@@ -1174,6 +1265,8 @@ outpost items land <n>
 outpost items versions <n>
 outpost items takeover <n>
 outpost items reassign <n> <member>
+outpost items offer <n> <member>
+outpost offers withdraw <id>
 outpost items note <n> <text>
 outpost items thread <n>
 outpost events [--after <id>] [--task <n>]
@@ -1199,6 +1292,10 @@ anything; `--text-file` sends the file's content as the item's text. `notificati
 alone changes the stored webhook's types. `notifications show` and `set`
 print `<type> browser on|off` per type, then `webhook <url> <types>` or
 `webhook none`, and a new webhook's secret once.
+
+`tasks offer` and `items offer` print `offer <id> sent to <member>`,
+`offers withdraw` `offer <id> withdrawn`, and `tasks reassign` `task <n>
+is owned by <member>`.
 
 `tasks takeover` prints the `git push <remote> HEAD:<branch>` that sends
 work to the held task's branch; with `--stop` it stops a running turn

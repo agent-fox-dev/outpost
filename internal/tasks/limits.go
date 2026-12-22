@@ -39,6 +39,39 @@ func (r *Runner) Admit(ctx context.Context, n int64) (string, error) {
 	return state, err
 }
 
+// Unoffer queues the offered task n in tx, once accepted, and reports
+// whether it was offered; AdmitQueued admits it after the commit.
+func Unoffer(ctx context.Context, tx *sql.Tx, n int64) (bool, error) {
+	return setState(ctx, tx, n, StateQueued, "", StateOffered)
+}
+
+// AdmitQueued admits the queued tasks through the runner ctx carries.
+func AdmitQueued(ctx context.Context) {
+	if r := runnerOf(ctx); r != nil {
+		r.admitWaiting(ctx)
+	}
+}
+
+// ArchiveOffered archives task n, while it is still offered, through the
+// runner ctx carries, the notice in its transcript first; a task no longer
+// offered is left as it is.
+func ArchiveOffered(ctx context.Context, n int64, notice string) error {
+	r := runnerOf(ctx)
+	if r == nil {
+		return errNoRunner
+	}
+	ctx = context.WithoutCancel(ctx)
+	unlock := r.lock(n)
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil || t.archivedAt.Valid || t.state != StateOffered {
+		unlock()
+		return err
+	}
+	r.notice(ctx, t, notice)
+	unlock()
+	return r.Archive(ctx, n)
+}
+
 // admitWaiting admits the queued tasks to the places free under the awake
 // limit, the lowest number first; it is called whenever a task stops being
 // awake.

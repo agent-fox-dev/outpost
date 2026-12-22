@@ -134,6 +134,8 @@ func (r *Runner) Message(ctx context.Context, n int64, author, text, mode string
 		return Message{}, errArchived
 	case t.state == StateFailed:
 		return Message{}, errFailed
+	case t.state == StateOffered:
+		return Message{}, errOffered
 	}
 	m := Message{ID: uuid.NewString(), Text: text, Mode: mode, State: MessageQueued, Author: author, CreatedAt: now()}
 	// A person's message, whose text the text hooks see.
@@ -311,7 +313,7 @@ func (h *Handlers) sendMessage(c echo.Context) error {
 	}
 	m, err := h.Runner.Message(c.Request().Context(), t.number, me, body, mode)
 	switch {
-	case errors.Is(err, errArchived), errors.Is(err, errFailed):
+	case errors.Is(err, errArchived), errors.Is(err, errFailed), errors.Is(err, errOffered):
 		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	case errors.Is(err, agent.ErrCannotSteer):
 		return echo.NewHTTPError(http.StatusConflict, MsgCannotSteer)
