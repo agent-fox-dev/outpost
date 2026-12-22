@@ -829,7 +829,11 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 					return err
 				}
 			}
-			if err := Move(ctx, tx, it.Number, event); err != nil {
+			move := Move
+			if event == EventAbandon {
+				move = func(ctx context.Context, tx *sql.Tx, n int64, _ string) error { return Abandon(ctx, tx, n, me.ID) }
+			}
+			if err := move(ctx, tx, it.Number, event); err != nil {
 				return err
 			}
 			if event == EventAbandon {

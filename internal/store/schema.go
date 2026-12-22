@@ -701,6 +701,28 @@ var schema = []string{
 	decision_id TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 )`,
+	// outpost_issue_updates is the queue of what items' issues are told:
+	// told is what of the item (plans, done, reverted, abandoned), kind a
+	// comment or a close (whose body, when not '', is its comment),
+	// then_close a comment whose close is queued once it is sent; a
+	// pending row is tried at next_at, again 2, 5 and 10 minutes after
+	// first_at, then failed with its reason.
+	`CREATE TABLE IF NOT EXISTS outpost_issue_updates (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	item_number INTEGER NOT NULL,
+	issue INTEGER NOT NULL,
+	told TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('comment', 'close')),
+	body TEXT NOT NULL,
+	then_close INTEGER NOT NULL DEFAULT 0,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	first_at TEXT,
+	next_at TEXT NOT NULL,
+	state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'failed')),
+	reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_issue_updates_due ON outpost_issue_updates (state, next_at)`,
 	// outpost_turn_usage is the usage a task's turn reported in its
 	// result: the turn's number, the account it ran on and the member who
 	// owns that account (NULL for a team key), and when it finished.
@@ -836,6 +858,9 @@ var columns = []struct{ table, column, decl string }{
 	// to be reverted, and revert_sha the commit that reverted it ('' for
 	// none), which a re-applied plan reverts in turn.
 	{"outpost_items", "health_output", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_items.abandoned_by is the user who abandoned the item, ''
+	// for Outpost itself or an item not abandoned.
+	{"outpost_items", "abandoned_by", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_items", "revert_due", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_items", "revert_sha", `TEXT NOT NULL DEFAULT ''`},
 	// outpost_item_sessions.input_tokens and output_tokens sum the usage

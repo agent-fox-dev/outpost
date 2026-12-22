@@ -101,6 +101,11 @@ type Handlers struct {
 	// locks are the workspaces' locks: one rule of a workspace is written
 	// or landed at a time.
 	locks map[string]*sync.Mutex
+
+	// issueMu runs one RunIssueUpdates at a time; issueStop and issueDone
+	// stop the issue loop and tell it stopped, under mu.
+	issueMu              sync.Mutex
+	issueStop, issueDone chan struct{}
 }
 
 // Change is a rule's change as the API gives it.

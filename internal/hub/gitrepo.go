@@ -190,6 +190,16 @@ func (g *git) Issues(context.Context) ([]Issue, error) {
 	return nil, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
 }
 
+// CommentIssue answers a *CapabilityError: plain Git has no issues.
+func (g *git) CommentIssue(context.Context, int, string) error {
+	return &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+}
+
+// CloseIssue answers a *CapabilityError: plain Git has no issues.
+func (g *git) CloseIssue(context.Context, int, string) error {
+	return &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+}
+
 // Issue answers a *CapabilityError: plain Git has no issues.
 func (g *git) Issue(context.Context, int64) (Issue, error) {
 	return Issue{}, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}

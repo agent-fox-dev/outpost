@@ -1,0 +1,665 @@
+diff --git a/internal/hub/github.go b/internal/hub/github.go
+index ca0071d..bdf7e08 100644
+--- a/internal/hub/github.go
++++ b/internal/hub/github.go
+@@ -142,6 +142,24 @@ func (g *gitHub) AbandonChange(ctx context.Context, change int) error {
+ 	return err
+ }
+ 
++// CommentIssue posts {body} to the issue's comments.
++func (g *gitHub) CommentIssue(ctx context.Context, number int, body string) error {
++	_, err := g.call.do(ctx, http.MethodPost, g.url(fmt.Sprintf("/issues/%d/comments", number)), map[string]string{"body": body}, nil)
++	return err
++}
++
++// CloseIssue posts the comment, when there is one, then sets the issue's
++// state to closed.
++func (g *gitHub) CloseIssue(ctx context.Context, number int, comment string) error {
++	if comment != "" {
++		if err := g.CommentIssue(ctx, number, comment); err != nil {
++			return err
++		}
++	}
++	_, err := g.call.do(ctx, http.MethodPatch, g.url(fmt.Sprintf("/issues/%d", number)), map[string]string{"state": "closed"}, nil)
++	return err
++}
++
+ // ChangeLanded reads the pull request: its merge commit once merged, ""
+ // before.
+ func (g *gitHub) ChangeLanded(ctx context.Context, change int) (string, error) {
+diff --git a/internal/hub/gitrepo.go b/internal/hub/gitrepo.go
+index 1f77388..c4f9a25 100644
+--- a/internal/hub/gitrepo.go
++++ b/internal/hub/gitrepo.go
+@@ -190,6 +190,16 @@ func (g *git) Issues(context.Context) ([]Issue, error) {
+ 	return nil, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+ }
+ 
++// CommentIssue answers a *CapabilityError: plain Git has no issues.
++func (g *git) CommentIssue(context.Context, int, string) error {
++	return &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
++}
++
++// CloseIssue answers a *CapabilityError: plain Git has no issues.
++func (g *git) CloseIssue(context.Context, int, string) error {
++	return &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
++}
++
+ // Issue answers a *CapabilityError: plain Git has no issues.
+ func (g *git) Issue(context.Context, int64) (Issue, error) {
+ 	return Issue{}, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+diff --git a/internal/hub/hub.go b/internal/hub/hub.go
+index d2deeb3..4989df2 100644
+--- a/internal/hub/hub.go
++++ b/internal/hub/hub.go
+@@ -380,6 +380,12 @@ type Hub interface {
+ 	// AbandonChange drops a change that has not landed: Parley's abandon,
+ 	// GitHub's pull request closed; Git has no changes and does nothing.
+ 	AbandonChange(ctx context.Context, change int) error
++	// CommentIssue comments on the issue of the number. A hub without
++	// issues answers a *CapabilityError.
++	CommentIssue(ctx context.Context, number int, body string) error
++	// CloseIssue closes the issue of the number, commenting first when
++	// comment is not "". A hub without issues answers a *CapabilityError.
++	CloseIssue(ctx context.Context, number int, comment string) error
+ }
+ 
+ // PushNotNeeded is PushDefault's result on a hub that is origin.
+diff --git a/internal/hub/parley.go b/internal/hub/parley.go
+index a964f87..0906152 100644
+--- a/internal/hub/parley.go
++++ b/internal/hub/parley.go
+@@ -208,6 +208,22 @@ func (p *parley) AbandonChange(ctx context.Context, change int) error {
+ 	return err
+ }
+ 
++// CommentIssue posts {body} to the issue's comments.
++func (p *parley) CommentIssue(ctx context.Context, number int, body string) error {
++	_, err := p.call.do(ctx, http.MethodPost, p.url(fmt.Sprintf("/issues/%d/comments", number)), map[string]string{"body": body}, nil)
++	return err
++}
++
++// CloseIssue closes the issue, its comment carried by the close.
++func (p *parley) CloseIssue(ctx context.Context, number int, comment string) error {
++	body := map[string]string{}
++	if comment != "" {
++		body["comment"] = comment
++	}
++	_, err := p.call.do(ctx, http.MethodPost, p.url(fmt.Sprintf("/issues/%d/close", number)), body, nil)
++	return err
++}
++
+ // ChangeLanded reads the change: the commit its landing made, "" while
+ // it has not landed.
+ func (p *parley) ChangeLanded(ctx context.Context, change int) (string, error) {
+diff --git a/internal/rules/issues.go b/internal/rules/issues.go
+new file mode 100644
+index 0000000..a3d7e5c
+--- /dev/null
++++ b/internal/rules/issues.go
+@@ -0,0 +1,6 @@
++package rules
++
++import "context"
++
++// RunIssueUpdates sends the issue updates due.
++func (h *Handlers) RunIssueUpdates(ctx context.Context) {}
+diff --git a/internal/rules/issues_test.go b/internal/rules/issues_test.go
+new file mode 100644
+index 0000000..d3a04a8
+--- /dev/null
++++ b/internal/rules/issues_test.go
+@@ -0,0 +1,297 @@
++package rules_test
++
++import (
++	"context"
++	"database/sql"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-fox-dev/outpost/internal/clock"
++	"github.com/agent-fox-dev/outpost/internal/decisions"
++	"github.com/agent-fox-dev/outpost/internal/items"
++	"github.com/agent-fox-dev/outpost/internal/tasks"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
++	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
++)
++
++// landedSHA is the commit the fixture's items landed at.
++const landedSHA = "abcdef1234567890abcdef1234567890abcdef12"
++
++// ctx is a context of the server's clock and its runner, as the item
++// loop's.
++func (f *fixture) ctx() context.Context {
++	return tasks.WithRunner(clock.With(context.Background(), f.clock.Now), f.s.Tasks())
++}
++
++// issued creates m's item on ws imported from the issue of the number,
++// with the change 40+number open and landed at landedSHA, in the state,
++// and answers its number. The issue is added to the workspace's fake hub.
++func (f *fixture) issued(t *testing.T, ws string, issue int64, state string) int64 {
++	t.Helper()
++	f.exec(t, `UPDATE outpost_workspaces SET spec_root = 1, items_allowed = 1, items_reason = '' WHERE name = ?`, ws)
++	n := f.createItem(t, f.a, ws, fmt.Sprintf("From issue %d", issue))
++	if issue != 0 {
++		switch ws {
++		case "p":
++			f.p.AddIssue("p", fakeparley.Issue{Number: issue, Title: "Issue"})
++		case "g":
++			f.g.AddIssue("acme/g", fakegithub.Issue{Number: issue, Title: "Issue"})
++		}
++		f.exec(t, `UPDATE outpost_items SET issue = ? WHERE number = ?`,
++			fmt.Sprintf(`{"number":%d,"url":"https://forge.example/issues/%d"}`, issue, issue), n)
++	}
++	f.exec(t, `UPDATE outpost_items SET state = ?, hold = '', change = ?, landed_sha = ? WHERE number = ?`,
++		state, fmt.Sprintf(`{"number":%d,"url":"https://forge.example/changes/%d"}`, 40+issue, 40+issue), landedSHA, n)
++	return n
++}
++
++// move moves item n by the event, as the item engine does, and waits
++// until the move's issue updates, if any, are queued.
++func (f *fixture) move(t *testing.T, n int64, event string) {
++	t.Helper()
++	f.tx(t, func(tx *sql.Tx) error { return items.Move(f.ctx(), tx, n, event) })
++	f.settle(t)
++}
++
++// settle gives the goroutines that queue issue updates time to write.
++func (f *fixture) settle(t *testing.T) {
++	t.Helper()
++	time.Sleep(150 * time.Millisecond)
++}
++
++// runIssues sends the issue updates due at the clock's time.
++func (f *fixture) runIssues(t *testing.T) {
++	t.Helper()
++	f.s.Rules().RunIssueUpdates(f.ctx())
++}
++
++// sent is a request a fake hub received about an issue: its route, the
++// issue's number and the body.
++type sent struct {
++	Route string
++	Issue int64
++	Body  string
++}
++
++// issueRequests answers the requests the fakes received about issues, in
++// order, for the workspace p or g.
++func (f *fixture) issueRequests(ws string) []sent {
++	var out []sent
++	add := func(route, p string, body []byte) {
++		parts := strings.Split(strings.TrimSuffix(strings.TrimSuffix(p, "/comments"), "/close"), "/")
++		n, _ := strconv.ParseInt(parts[len(parts)-1], 10, 64)
++		var v map[string]string
++		_ = json.Unmarshal(body, &v)
++		text := v["body"] + v["comment"]
++		if v["state"] != "" {
++			text = "state=" + v["state"]
++		}
++		out = append(out, sent{Route: route, Issue: n, Body: text})
++	}
++	switch ws {
++	case "p":
++		for _, r := range f.p.Requests() {
++			if r.Route == fakeparley.RouteCommentIssue || r.Route == fakeparley.RouteCloseIssue {
++				add(map[string]string{fakeparley.RouteCommentIssue: "comment", fakeparley.RouteCloseIssue: "close"}[r.Route], r.Path, r.Body)
++			}
++		}
++	case "g":
++		for _, r := range f.g.Requests() {
++			if r.Route == fakegithub.RouteCommentIssue || r.Route == fakegithub.RouteUpdateIssue {
++				add(map[string]string{fakegithub.RouteCommentIssue: "comment", fakegithub.RouteUpdateIssue: "update"}[r.Route], r.Path, r.Body)
++			}
++		}
++	}
++	return out
++}
++
++// of answers the requests about the issue.
++func of(all []sent, issue int64) []sent {
++	var out []sent
++	for _, s := range all {
++		if s.Issue == issue {
++			out = append(out, s)
++		}
++	}
++	return out
++}
++
++// wantSent fails the test unless the requests are exactly want.
++func wantSent(t *testing.T, what string, got []sent, want ...sent) {
++	t.Helper()
++	if !slices.Equal(got, want) {
++		t.Fatalf("%s: the hub received %+v, want %+v", what, got, want)
++	}
++}
++
++func TestIssues_Follow(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	f.p.AddIssue("p", fakeparley.Issue{Number: 7, Title: "Seven"})
++	f.exec(t, `UPDATE outpost_items SET issue = '{"number":7,"url":"https://forge.example/issues/7"}',
++		change = '{"number":47,"url":"https://forge.example/changes/47"}', landed_sha = ? WHERE number = ?`, landedSHA, f.item1)
++	sha7 := landedSHA[:7]
++
++	// The plan approved: the activation moves the item to ready.
++	f.decide(t, f.a, f.d, map[string]any{"option": "approve"})
++	f.move(t, f.item1, items.EventApproved)
++	f.runIssues(t)
++	wantSent(t, "approved", of(f.issueRequests("p"), 7), sent{"comment", 7, fmt.Sprintf("Outpost item %d plans this: change 47", f.item1)})
++
++	// Done at the landed commit: one close carrying the comment.
++	f.exec(t, `UPDATE outpost_items SET state = 'publishing' WHERE number = ?`, f.item1)
++	f.move(t, f.item1, items.EventPublished)
++	f.runIssues(t)
++	wantSent(t, "done", of(f.issueRequests("p"), 7)[1:], sent{"close", 7, "Done in change 47, commit " + sha7})
++
++	// Reverted, then reworked: one comment only.
++	reverted := f.issued(t, "p", 8, items.StateVerifying)
++	f.move(t, reverted, items.EventReverted)
++	f.move(t, reverted, items.EventRework)
++	f.runIssues(t)
++	wantSent(t, "reverted", of(f.issueRequests("p"), 8), sent{"comment", 8, "Reverted: the health check failed on " + sha7})
++
++	// Abandoned by a: through the route and by answers to a
++	// session_failed, a plan and a blocked decision.
++	routed := f.issued(t, "p", 9, items.StateImplementing)
++	if r := f.s.Do(t, http.MethodPost, path("items", routed, "abandon"), f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("abandoning item %d: %d %s", routed, r.Status, r.Body)
++	}
++	for _, c := range []struct {
++		issue       int64
++		state, kind string
++	}{{10, items.StateImplementing, "session_failed"}, {11, items.StatePlanning, "plan"}, {12, items.StateReviewing, "blocked"}} {
++		n := f.issued(t, "p", c.issue, c.state)
++		id := f.decision(t, decisions.New{Kind: c.kind, ItemRef: strconv.FormatInt(n, 10), Title: "Decide " + c.kind, To: f.a.ID})
++		f.decide(t, f.a, id, map[string]any{"option": "abandon"})
++	}
++	f.settle(t)
++	if got := f.count(t, `SELECT COUNT(*) FROM outpost_items WHERE abandoned_by = ?`, f.a.ID); got != 4 {
++		t.Fatalf("%d items abandoned by a, want 4", got)
++	}
++	f.runIssues(t)
++	for _, issue := range []int64{9, 10, 11, 12} {
++		wantSent(t, fmt.Sprintf("abandoned, issue %d", issue), of(f.issueRequests("p"), issue), sent{"comment", issue, "Abandoned by a"})
++	}
++
++	// An item without an issue sends nothing; a plan approved twice is
++	// told once.
++	before := len(f.issueRequests("p"))
++	plain := f.issued(t, "p", 0, items.StatePlanning)
++	f.move(t, plain, items.EventApproved)
++	f.move(t, plain, items.EventAbandon)
++	twice := f.issued(t, "p", 13, items.StatePlanning)
++	f.move(t, twice, items.EventApproved)
++	f.exec(t, `UPDATE outpost_items SET state = 'planning' WHERE number = ?`, twice)
++	f.move(t, twice, items.EventApproved)
++	f.runIssues(t)
++	f.runIssues(t)
++	if got := f.issueRequests("p")[before:]; len(got) != 1 || got[0] != (sent{"comment", 13, fmt.Sprintf("Outpost item %d plans this: change 53", twice)}) {
++		t.Fatalf("the plain item and the plan approved twice sent %+v", got)
++	}
++
++	// On GitHub: a comment, and for done a comment then the close.
++	gItem := f.issued(t, "g", 7, items.StatePlanning)
++	f.move(t, gItem, items.EventApproved)
++	f.exec(t, `UPDATE outpost_items SET state = 'publishing' WHERE number = ?`, gItem)
++	f.move(t, gItem, items.EventPublished)
++	f.runIssues(t)
++	gAbandoned := f.issued(t, "g", 8, items.StateImplementing)
++	if r := f.s.Do(t, http.MethodPost, path("items", gAbandoned, "abandon"), f.a.Key, nil); r.Status != http.StatusOK {
++		t.Fatalf("abandoning item %d: %d %s", gAbandoned, r.Status, r.Body)
++	}
++	f.settle(t)
++	f.runIssues(t)
++	wantSent(t, "on g", f.issueRequests("g"),
++		sent{"comment", 7, fmt.Sprintf("Outpost item %d plans this: change 47", gItem)},
++		sent{"comment", 7, "Done in change 47, commit " + sha7},
++		sent{"update", 7, "state=closed"},
++		sent{"comment", 8, "Abandoned by a"})
++}
++
++func TestIssues_Retry(t *testing.T) {
++	t.Parallel()
++	f := newFixture(t)
++	start := f.clock.Now()
++	at := func(minutes int) {
++		f.clock.Set(start.Add(time.Duration(minutes) * time.Minute))
++		f.runIssues(t)
++	}
++	attempts := func(ws string, issue int64) int { return len(of(f.issueRequests(ws), issue)) }
++	notices := func(n int64) []string {
++		var out []string
++		for _, text := range f.itemNotices(t, n) {
++			if strings.HasPrefix(text, "issue ") {
++				out = append(out, text)
++			}
++		}
++		return out
++	}
++
++	// Parley fails every comment and close: tried at 0, 2, 5 and 10
++	// minutes, then the notice.
++	f.p.FailIssues(true)
++	failing := f.issued(t, "p", 7, items.StatePublishing)
++	f.move(t, failing, items.EventPublished)
++	if got := f.text(t, `SELECT state FROM outpost_items WHERE number = ?`, failing); got != items.StateDone {
++		t.Fatalf("item %d is %s, want done at once", failing, got)
++	}
++	for _, c := range []struct{ minute, attempts int }{{0, 1}, {1, 1}, {2, 2}, {3, 2}, {4, 2}, {5, 3}, {7, 3}, {9, 3}} {
++		at(c.minute)
++		if got := attempts("p", 7); got != c.attempts {
++			t.Fatalf("after the run at %d minutes, %d attempts, want %d", c.minute, got, c.attempts)
++		}
++		if n := notices(failing); len(n) != 0 {
++			t.Fatalf("a notice before the last attempt: %q", n)
++		}
++	}
++	at(10)
++	if n := notices(failing); attempts("p", 7) != 4 || len(n) != 1 || !strings.HasPrefix(n[0], "issue 7 not updated: ") {
++		t.Fatalf("after 10 minutes: %d attempts, notices %q", attempts("p", 7), n)
++	}
++	at(30)
++	if got := attempts("p", 7); got != 4 {
++		t.Fatalf("%d attempts, want no 5th", got)
++	}
++
++	// A success on the second retry leaves no notice.
++	start = f.clock.Now()
++	recovers := f.issued(t, "p", 8, items.StatePublishing)
++	f.move(t, recovers, items.EventPublished)
++	at(0)
++	at(2)
++	f.p.FailIssues(false)
++	at(5)
++	at(10)
++	if got, n := attempts("p", 8), notices(recovers); got != 3 || len(n) != 0 {
++		t.Fatalf("recovering: %d attempts, notices %q, want 3 and none", got, n)
++	}
++
++	// GitHub fails the close alone: one comment, the close retried by
++	// itself, then the notice.
++	f.g.FailIssueClose(true)
++	start = f.clock.Now()
++	gItem := f.issued(t, "g", 7, items.StatePublishing)
++	f.move(t, gItem, items.EventPublished)
++	for _, m := range []int{0, 1, 2, 5, 10, 30} {
++		at(m)
++	}
++	var comments, closes int
++	for _, s := range of(f.issueRequests("g"), 7) {
++		switch s.Route {
++		case "comment":
++			comments++
++		case "update":
++			closes++
++		}
++	}
++	if n := notices(gItem); comments != 1 || closes != 4 || len(n) != 1 || !strings.HasPrefix(n[0], "issue 7 not updated: ") {
++		t.Fatalf("on g: %d comments, %d closes, notices %q; want 1, 4 and one notice", comments, closes, n)
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index f67c54b..a91ad19 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -206,6 +206,7 @@ type Server struct {
+ 	ca            *intercept.CA
+ 	items         *items.Handlers
+ 	brief         *brief.Handlers
++	rules         *rules.Handlers
+ }
+ 
+ // New loads the configuration, opens the database, runs the bootstrap,
+@@ -411,7 +412,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
+ 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
+ 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
+ 		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
+-		items: itemHandlers, brief: briefs,
++		items: itemHandlers, brief: briefs, rules: ruleHandlers,
+ 	}, nil
+ }
+ 
+@@ -688,6 +689,9 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
+ // Items serves the work items and runs their sessions.
+ func (s *Server) Items() *items.Handlers { return s.items }
+ 
++// Rules writes and lands the rules and keeps the items' issues told.
++func (s *Server) Rules() *rules.Handlers { return s.rules }
++
+ // Brief sends the members' daily briefs.
+ func (s *Server) Brief() *brief.Handlers { return s.brief }
+ 
+diff --git a/internal/servertest/servertest.go b/internal/servertest/servertest.go
+index f75638c..40918d0 100644
+--- a/internal/servertest/servertest.go
++++ b/internal/servertest/servertest.go
+@@ -35,6 +35,7 @@ import (
+ 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
+ 	"github.com/agent-fox-dev/outpost/internal/items"
+ 	"github.com/agent-fox-dev/outpost/internal/notify"
++	"github.com/agent-fox-dev/outpost/internal/rules"
+ 	"github.com/agent-fox-dev/outpost/internal/server"
+ 	"github.com/agent-fox-dev/outpost/internal/tasks"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil"
+@@ -381,6 +382,10 @@ func (s *Server) LocalEngine() *enginetest.Local {
+ // Tasks is the server's runner of task sessions.
+ func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+ 
++// Rules writes the rules and keeps issues told: tests run its
++// RunIssueUpdates.
++func (s *Server) Rules() *rules.Handlers { return s.srv.Rules() }
++
+ // Brief sends the members' daily briefs: tests run its RunOnce.
+ func (s *Server) Brief() *brief.Handlers { return s.srv.Brief() }
+ 
+diff --git a/internal/testutil/fakegithub/fakegithub.go b/internal/testutil/fakegithub/fakegithub.go
+index b042ace..12a3eae 100644
+--- a/internal/testutil/fakegithub/fakegithub.go
++++ b/internal/testutil/fakegithub/fakegithub.go
+@@ -51,6 +51,10 @@ const (
+ 	RouteGetPull = "GET /repos/{owner}/{repo}/pulls/{number}"
+ 	// RouteUpdatePull updates a pull request; {state: closed} closes it.
+ 	RouteUpdatePull = "PATCH /repos/{owner}/{repo}/pulls/{number}"
++	// RouteCommentIssue comments on an issue: {body}.
++	RouteCommentIssue = "POST /repos/{owner}/{repo}/issues/{number}/comments"
++	// RouteUpdateIssue updates an issue; {state: closed} closes it.
++	RouteUpdateIssue = "PATCH /repos/{owner}/{repo}/issues/{number}"
+ )
+ 
+ // DefaultToken is the credential a new API accepts.
+@@ -302,6 +306,16 @@ func (h *Hub) SetError(route string, status int, message string) {
+ 	h.errors[route] = scripted{status: status, message: message}
+ }
+ 
++// FailIssueClose makes every later issue update (the close) answer 500,
++// or they work again; comments are not affected.
++func (h *Hub) FailIssueClose(fail bool) {
++	status := 0
++	if fail {
++		status = http.StatusInternalServerError
++	}
++	h.SetError(RouteUpdateIssue, status, "issue updates are failing")
++}
++
+ // FailPulls makes every later pull request's creation answer status,
+ // or 0 to open them again.
+ func (h *Hub) FailPulls(status int) {
+@@ -380,6 +394,8 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RouteMergePull, h.route(RouteMergePull, h.mergePull))
+ 	mux.HandleFunc(RouteGetPull, h.route(RouteGetPull, h.getPull))
+ 	mux.HandleFunc(RouteUpdatePull, h.route(RouteUpdatePull, h.updatePull))
++	mux.HandleFunc(RouteCommentIssue, h.route(RouteCommentIssue, h.commentIssue))
++	mux.HandleFunc(RouteUpdateIssue, h.route(RouteUpdateIssue, h.updateIssue))
+ 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
+ 	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
+ 	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
+@@ -990,6 +1006,62 @@ func (h *Hub) getPull(w http.ResponseWriter, r *http.Request) {
+ 	answer(w, http.StatusOK, out)
+ }
+ 
++// issueOf answers the issue of the path's number in the path's repository,
++// with the lock held; nil, the lock released and a 404 written, for none.
++func (h *Hub) issueOf(w http.ResponseWriter, r *http.Request) *Issue {
++	repo, ok := h.found(w, r)
++	if !ok {
++		return nil
++	}
++	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
++	h.mu.Lock()
++	for i := range repo.issues {
++		if err == nil && repo.issues[i].Number == number {
++			return &repo.issues[i]
++		}
++	}
++	h.mu.Unlock()
++	fail(w, http.StatusNotFound, "Not Found")
++	return nil
++}
++
++// commentIssue takes {body}, a non-empty comment on an issue.
++func (h *Hub) commentIssue(w http.ResponseWriter, r *http.Request) {
++	var body struct {
++		Body string `json:"body"`
++	}
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == "" {
++		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
++		return
++	}
++	is := h.issueOf(w, r)
++	if is == nil {
++		return
++	}
++	n := is.Number
++	h.mu.Unlock()
++	answer(w, http.StatusCreated, map[string]any{"id": 5000 + n, "body": body.Body})
++}
++
++// updateIssue takes {state: closed}, which closes the issue.
++func (h *Hub) updateIssue(w http.ResponseWriter, r *http.Request) {
++	var body struct {
++		State string `json:"state"`
++	}
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State != "closed" {
++		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
++		return
++	}
++	is := h.issueOf(w, r)
++	if is == nil {
++		return
++	}
++	is.State = "closed"
++	n := is.Number
++	h.mu.Unlock()
++	answer(w, http.StatusOK, map[string]any{"number": n, "state": "closed"})
++}
++
+ // updatePull takes {state: closed}, which closes the pull request.
+ func (h *Hub) updatePull(w http.ResponseWriter, r *http.Request) {
+ 	repo, ok := h.found(w, r)
+diff --git a/internal/testutil/fakeparley/fakeparley.go b/internal/testutil/fakeparley/fakeparley.go
+index f575a82..4ba501c 100644
+--- a/internal/testutil/fakeparley/fakeparley.go
++++ b/internal/testutil/fakeparley/fakeparley.go
+@@ -64,6 +64,10 @@ const (
+ 	RouteChange = "GET /api/v1/workspaces/{slug}/changes/{number}"
+ 	// RouteAbandon abandons an open or draft change.
+ 	RouteAbandon = "POST /api/v1/workspaces/{slug}/changes/{number}/abandon"
++	// RouteCommentIssue comments on an issue: {body}.
++	RouteCommentIssue = "POST /api/v1/workspaces/{slug}/issues/{number}/comments"
++	// RouteCloseIssue closes an issue, with {comment} when one is given.
++	RouteCloseIssue = "POST /api/v1/workspaces/{slug}/issues/{number}/close"
+ )
+ 
+ // The answers QueueLand scripts for a land request.
+@@ -407,6 +411,17 @@ func (h *Hub) SetError(route string, status int, message string) {
+ 	h.errors[route] = scripted{status: status, message: message}
+ }
+ 
++// FailIssues makes every later issue comment and close answer 500, or
++// they work again.
++func (h *Hub) FailIssues(fail bool) {
++	status := 0
++	if fail {
++		status = http.StatusInternalServerError
++	}
++	h.SetError(RouteCommentIssue, status, "issues are failing")
++	h.SetError(RouteCloseIssue, status, "issues are failing")
++}
++
+ // FailForks makes every later fork answer 500, or forks work again.
+ func (h *Hub) FailForks(fail bool) {
+ 	status := 0
+@@ -512,6 +527,8 @@ func (h *Hub) serve(ln net.Listener) {
+ 	mux.HandleFunc(RouteChange, h.route(RouteChange, h.getChange))
+ 	mux.HandleFunc(RoutePush, h.route(RoutePush, h.push))
+ 	mux.HandleFunc(RouteAbandon, h.route(RouteAbandon, h.abandonChange))
++	mux.HandleFunc(RouteCommentIssue, h.route(RouteCommentIssue, h.commentIssue))
++	mux.HandleFunc(RouteCloseIssue, h.route(RouteCloseIssue, h.closeIssue))
+ 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		h.record(r, "", nil, http.StatusNotFound)
+@@ -1272,6 +1289,55 @@ func (h *Hub) updateChange(w http.ResponseWriter, r *http.Request) {
+ 	answer(w, http.StatusOK, out)
+ }
+ 
++// issueOf answers the issue of the path's number in the path's workspace,
++// with the lock held; nil, the lock released and a 404 written, for none.
++func (h *Hub) issueOf(w http.ResponseWriter, r *http.Request) *Issue {
++	ws, ok := h.found(w, r)
++	if !ok {
++		return nil
++	}
++	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
++	h.mu.Lock()
++	for i := range ws.issues {
++		if err == nil && ws.issues[i].Number == number && !ws.issues[i].IsPR {
++			return &ws.issues[i]
++		}
++	}
++	h.mu.Unlock()
++	fail(w, http.StatusNotFound, "not_found", "issue not found")
++	return nil
++}
++
++// commentIssue takes {body}, a non-empty comment on an issue.
++func (h *Hub) commentIssue(w http.ResponseWriter, r *http.Request) {
++	var body struct {
++		Body string `json:"body"`
++	}
++	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == "" {
++		fail(w, http.StatusBadRequest, "invalid_request", "body is required")
++		return
++	}
++	is := h.issueOf(w, r)
++	if is == nil {
++		return
++	}
++	n := is.Number
++	h.mu.Unlock()
++	answer(w, http.StatusCreated, map[string]any{"issue": n, "body": body.Body})
++}
++
++// closeIssue closes an issue, taking an optional {comment}.
++func (h *Hub) closeIssue(w http.ResponseWriter, r *http.Request) {
++	is := h.issueOf(w, r)
++	if is == nil {
++		return
++	}
++	is.State = "closed"
++	n := is.Number
++	h.mu.Unlock()
++	answer(w, http.StatusOK, map[string]any{"number": n, "state": "closed"})
++}
++
+ // abandonChange abandons a change that has not landed: its state becomes
+ // abandoned; 404 change_not_found for none, 409 conflict for a landed
+ // one.

@@ -285,7 +285,7 @@ func onPlanAnswer(ctx context.Context, d decisions.Decision, a decisions.Answer)
 			return addNotice(ctx, tx, n, "a revision was asked by "+by)
 		})
 	case "abandon":
-		return h.abandon(ctx, n, by)
+		return h.abandon(ctx, n, a.By)
 	}
 	if err == nil {
 		h.Wake()

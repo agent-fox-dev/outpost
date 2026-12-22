@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/brief"
+	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/delegation"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -140,6 +141,9 @@ type Options struct {
 	// 30 s and 60 s.
 	PreviewWait  time.Duration
 	TerminalWait time.Duration
+	// IssueTick is how often the items' issue updates due are sent; zero
+	// means rules.IssueTick, and a negative one runs no loop.
+	IssueTick time.Duration
 	// BriefTick is how often the briefs due are sent; zero means
 	// brief.Tick, and a negative one runs no loop.
 	BriefTick time.Duration
@@ -206,6 +210,7 @@ type Server struct {
 	ca            *intercept.CA
 	items         *items.Handlers
 	brief         *brief.Handlers
+	rules         *rules.Handlers
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -383,6 +388,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		Options: rules.Options{CPUs: opts.TaskCPUs, MemoryMB: opts.TaskMemoryMB, Network: opts.TaskNetwork, Logger: opts.logger()}}
 	api.Echo().Use(ruleHandlers.Middleware)
 	ruleHandlers.Register(api.APIGroup())
+	ruleHandlers.StartIssues(clock.With(context.Background(), opts.Now), opts.IssueTick)
 
 	// The pruner and the sweeper start last, once nothing can fail:
 	// Shutdown, or the end of Start, stops them.
@@ -411,7 +417,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
 		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
-		items: itemHandlers, brief: briefs,
+		items: itemHandlers, brief: briefs, rules: ruleHandlers,
 	}, nil
 }
 
@@ -652,6 +658,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopEvents()
 	s.stopRenewer()
 	s.brief.Stop()
+	s.rules.StopIssues()
 	s.notify.Stop()
 	s.egress.Close()
 	// Open streams would hold the drain until its timeout.
@@ -687,6 +694,9 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
 
 // Items serves the work items and runs their sessions.
 func (s *Server) Items() *items.Handlers { return s.items }
+
+// Rules writes and lands the rules and keeps the items' issues told.
+func (s *Server) Rules() *rules.Handlers { return s.rules }
 
 // Brief sends the members' daily briefs.
 func (s *Server) Brief() *brief.Handlers { return s.brief }

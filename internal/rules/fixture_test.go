@@ -71,7 +71,7 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
 	t.Cleanup(func() { _ = local.Close() })
 	local.PathDirs(agenttest.Install(t))
 	f := &fixture{clock: servertest.NewClock()}
-	noLoop := servertest.WithOptions(func(o *server.Options) { o.ItemTick = -1 })
+	noLoop := servertest.WithOptions(func(o *server.Options) { o.ItemTick, o.IssueTick = -1, -1 })
 	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local), servertest.WithClock(f.clock), noLoop}, opts...)...)
 	f.s.Tasks().SetSessionURL(func() string { return f.s.URL })
 	f.admin.ID, f.admin.Key = f.s.AdminKey(t)

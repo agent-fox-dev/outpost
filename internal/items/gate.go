@@ -328,7 +328,7 @@ func onBlockedAnswer(ctx context.Context, d decisions.Decision, a decisions.Answ
 		}
 		return err
 	case "abandon":
-		return h.abandon(ctx, n, by)
+		return h.abandon(ctx, n, a.By)
 	case "take_over":
 		return h.takeOver(ctx, n, by)
 	}

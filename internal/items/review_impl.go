@@ -248,7 +248,7 @@ func onDisagreementAnswer(ctx context.Context, d decisions.Decision, a decisions
 	by := usernameOf(ctx, h.DB.SqlDB, a.By)
 	switch a.Option {
 	case "abandon":
-		return h.abandon(ctx, n, by)
+		return h.abandon(ctx, n, a.By)
 	case "take_over":
 		return h.takeOver(ctx, n, by)
 	case "side_with_reviewer", "side_with_implementer":

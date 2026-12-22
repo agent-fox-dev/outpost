@@ -214,6 +214,15 @@ func OnState(fn func(ctx context.Context, n int64, from, to, event string)) {
 	subscribers.fns = append(subscribers.fns, fn)
 }
 
+// Abandon abandons item n in tx, recording actorID ("" for Outpost
+// itself) as the user who abandoned it: every abandon goes through it.
+func Abandon(ctx context.Context, tx *sql.Tx, n int64, actorID string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET abandoned_by = ? WHERE number = ?`, actorID, n); err != nil {
+		return err
+	}
+	return Move(ctx, tx, n, EventAbandon)
+}
+
 // Move is the one writer of an item's state and hold: it moves item n by
 // the event in tx, as Next allows, publishes item.state {number, from,
 // to, hold, event}, and then calls every function OnState added. A move

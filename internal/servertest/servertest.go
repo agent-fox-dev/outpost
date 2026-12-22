@@ -35,6 +35,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/notify"
+	"github.com/agent-fox-dev/outpost/internal/rules"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
@@ -380,6 +381,10 @@ func (s *Server) LocalEngine() *enginetest.Local {
 
 // Tasks is the server's runner of task sessions.
 func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+
+// Rules writes the rules and keeps issues told: tests run its
+// RunIssueUpdates.
+func (s *Server) Rules() *rules.Handlers { return s.srv.Rules() }
 
 // Brief sends the members' daily briefs: tests run its RunOnce.
 func (s *Server) Brief() *brief.Handlers { return s.srv.Brief() }
