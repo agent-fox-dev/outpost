@@ -4,7 +4,9 @@ import { AppShell, type Section } from './components/AppShell';
 import { ConfirmProvider } from './confirm';
 import { Callback } from './pages/Callback';
 import { Invite } from './pages/Invite';
+import { ItemView, Items } from './pages/Items';
 import { SignIn } from './pages/SignIn';
+import { Tasks } from './pages/Tasks';
 import { TaskView } from './pages/TaskView';
 import { navigate, useLocation } from './router';
 
@@ -19,8 +21,8 @@ const SECTIONS: Section[] = [
   { to: '/ui/settings', label: 'Settings', icon: 'settings' },
 ];
 
-/** A page of the signed-in frame, by the parameters of its path. */
-type Page = (params: Record<string, string>) => ReactNode;
+/** A page of the signed-in frame, by the parameters of its path and the page's query. */
+type Page = (params: Record<string, string>, search: string) => ReactNode;
 
 /** What a section shows until it has a page of its own. */
 function Blank({ title }: { title: string }) {
@@ -37,12 +39,12 @@ function Blank({ title }: { title: string }) {
  * segment and gives its value as the parameter name.
  */
 const ROUTES: [string, Page][] = [
-  ['/ui/tasks', () => <Blank title="Tasks" />],
+  ['/ui/tasks', (_, search) => <Tasks search={search} />],
   ['/ui/tasks/:n', (p) => <TaskView key={p.n} n={Number(p.n)} />],
   ['/ui/tasks/:n/diff', () => <Blank title="Diff" />],
   ['/ui/tasks/:n/terminal', () => <Blank title="Terminal" />],
-  ['/ui/items', () => <Blank title="Items" />],
-  ['/ui/items/:n', () => <Blank title="Item" />],
+  ['/ui/items', (_, search) => <Items search={search} />],
+  ['/ui/items/:n', (p) => <ItemView key={p.n} n={Number(p.n)} />],
   ['/ui/inbox', () => <Blank title="Needs you" />],
   ['/ui/settings', () => <Blank title="Settings" />],
 ];
@@ -83,7 +85,7 @@ export function App() {
   for (const [pattern, render] of ROUTES) {
     const params = match(pattern, path);
     if (params) {
-      page = render(params);
+      page = render(params, location.search);
       break;
     }
   }

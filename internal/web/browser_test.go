@@ -3,6 +3,7 @@ package web_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,7 +17,10 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/events"
+	"github.com/agent-fox-dev/outpost/internal/notify"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
 	"github.com/agent-fox-dev/outpost/internal/web/webtest"
@@ -716,4 +720,209 @@ func TestStream_Gone(t *testing.T) {
 	if len(fresh) == 0 {
 		t.Fatal("no stream was opened without Last-Event-ID after the 410")
 	}
+}
+
+// now is the time as the store writes it.
+func now() string { return time.Now().UTC().Format(audit.TimeLayout) }
+
+// exec runs a statement on the server's database, failing the test on an
+// error.
+func (s *shared) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	if _, err := s.DB().SqlDB.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+// item stores an item of the owner in the workspace, in the state, with no
+// step due, so that the item loop leaves it alone, and returns its number.
+func (s *shared) item(t *testing.T, owner, title, state string) int64 {
+	t.Helper()
+	var n int64
+	if err := s.DB().SqlDB.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM outpost_items`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	s.exec(t, `INSERT INTO outpost_items (number, workspace_id, kind, title, text, state, owner_id, branch, created_at, updated_at)
+		VALUES (?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?)`, n, s.WorkspaceID(t), title, "Do "+title, state, owner, fmt.Sprintf("item-%d", n), now(), now())
+	return n
+}
+
+// version stores version v of item n with the gate's and the review's
+// states.
+func (s *shared) version(t *testing.T, n, v int64, gate, review string) {
+	t.Helper()
+	s.exec(t, `INSERT INTO outpost_item_versions (item_number, version, sha, gate, review, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		n, v, fmt.Sprintf("%040d", v), gate, review, now())
+}
+
+// publish commits the change and the event together, as the server does.
+func (s *shared) publish(t *testing.T, e events.Event, change func(tx *sql.Tx) error) {
+	t.Helper()
+	err := events.WithTx(context.Background(), s.DB().SqlDB, func(tx *sql.Tx) error {
+		if change != nil {
+			if err := change(tx); err != nil {
+				return err
+			}
+		}
+		if e.Type == "" {
+			return nil
+		}
+		_, err := events.Publish(context.Background(), tx, e)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// moveItem moves item n to the state and publishes its item.state event.
+func (s *shared) moveItem(t *testing.T, n int64, from, to string) {
+	t.Helper()
+	data, _ := json.Marshal(map[string]any{"number": n, "from": from, "to": to, "hold": nil, "event": "test"})
+	s.publish(t, events.Event{Type: "item.state", Data: data}, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE outpost_items SET state = ? WHERE number = ?`, to, n)
+		return err
+	})
+}
+
+func TestItemView(t *testing.T) {
+	// Not parallel: RefuseStreams and DropStreams reach every server of the
+	// process.
+	s := newShared(t)
+	n := s.item(t, s.A.ID, "tidy the docs", "reviewing")
+	s.version(t, n, 1, "passed", "pending")
+	s.exec(t, `INSERT INTO outpost_item_lands (item_number, version, attempt, result, reason, created_at) VALUES (?, 1, 1, 'conflict', 'README.md', ?)`, n, now())
+	for _, text := range []string{"first note", "second note"} {
+		if r := s.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/items/%d/notes", n), s.A.Key, map[string]any{"text": text}); r.Status != http.StatusCreated && r.Status != http.StatusOK {
+			t.Fatalf("a note: %d %s", r.Status, r.Body)
+		}
+	}
+	page := fmt.Sprintf("/ui/items/%d", n)
+	a := s.browser(t, s.A.Key)
+	a.Open(page)
+	a.WaitText("version 1 · gate passed · review pending")
+	a.WaitText("attempt 1 · conflict")
+	a.WaitText("No decisions for you")
+	var thread string
+	a.Eval(`document.querySelector('.page').innerText`, &thread)
+	if i, j := strings.Index(thread, "first note"), strings.Index(thread, "second note"); i < 0 || j < i {
+		t.Fatalf("the thread does not list the notes in order:\n%s", thread)
+	}
+	waitSent(t, a, http.MethodGet, "/api/v1/events")
+	time.Sleep(300 * time.Millisecond)
+
+	// A version, a land and a decision for the viewer come silently; the
+	// item's move reads them.
+	s.version(t, n, 2, "passed", "passed")
+	s.exec(t, `INSERT INTO outpost_item_lands (item_number, version, attempt, result, reason, created_at) VALUES (?, 2, 2, 'landed', '', ?)`, n, now())
+	s.publish(t, events.Event{}, func(tx *sql.Tx) error {
+		_, err := decisions.Create(context.Background(), tx, decisions.New{Kind: "conflict", ItemRef: fmt.Sprint(n), To: s.A.ID, Title: "Item conflicts with main"})
+		return err
+	})
+	s.moveItem(t, n, "reviewing", "landing")
+	a.WaitText("landing")
+	a.WaitText("version 2 · gate passed · review passed")
+	a.WaitText("attempt 2 · landed")
+	a.WaitText("Item conflicts with main")
+	for _, option := range decisions.OptionsOf("conflict") {
+		a.WaitText(option)
+	}
+
+	// A notification naming the item reads it too.
+	s.version(t, n, 3, "pending", "pending")
+	s.publish(t, events.Event{}, func(tx *sql.Tx) error {
+		return notify.Notify(context.Background(), tx, notify.Event{Type: notify.TypeItemDone, Title: "Item done", Link: fmt.Sprintf("/items/%d", n)}, []string{s.A.ID})
+	})
+	a.WaitText("version 3 · gate pending · review pending")
+
+	// With the stream held off, nothing is read and nothing new shows.
+	reads := len(sent(a, http.MethodGet, fmt.Sprintf("/api/v1/items/%d/versions", n)))
+	servertest.RefuseStreams(1000)
+	defer servertest.RefuseStreams(0)
+	servertest.DropStreams()
+	s.version(t, n, 4, "pending", "pending")
+	s.moveItem(t, n, "landing", "verifying")
+	time.Sleep(3 * time.Second)
+	var text string
+	a.Eval(`document.querySelector('.page').innerText`, &text)
+	if strings.Contains(text, "version 4") {
+		t.Error("a version added while the stream was held off showed")
+	}
+	if got := len(sent(a, http.MethodGet, fmt.Sprintf("/api/v1/items/%d/versions", n))); got != reads {
+		t.Errorf("the view read the versions %d times while the stream was held off", got-reads)
+	}
+	servertest.RefuseStreams(0)
+
+	// B has no decision of the item.
+	b := s.browser(t, s.B.Key)
+	b.Open(page)
+	b.WaitText("version 1 · gate passed · review pending")
+	b.WaitText("No decisions for you")
+}
+
+func TestLists(t *testing.T) {
+	s := newShared(t)
+	mine := s.CreateTask(t, s.A.Key, "polish the readme")
+	theirs := s.CreateTask(t, s.B.Key, "fix the build")
+	if r := s.Do(t, http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d/grants/a", theirs), s.B.Key, map[string]any{"role": "watcher"}); r.Status != http.StatusOK {
+		t.Fatalf("granting A: %d %s", r.Status, r.Body)
+	}
+	s.item(t, s.A.ID, "ready item", "ready")
+	s.item(t, s.B.ID, "reviewing item", "reviewing")
+
+	a := s.browser(t, s.A.Key)
+	a.Open("/ui/tasks")
+	a.WaitText("polish the readme")
+	a.WaitText("Shared")
+	a.WaitText("fix the build")
+	waitSent(t, a, http.MethodGet, "/api/v1/tasks?shared=true")
+	var filters []string
+	a.Eval(`[...document.querySelectorAll('.page select')].map(e => e.name)`, &filters)
+	if strings.Join(filters, ",") != "shared" {
+		t.Errorf("the tasks list offers the filters %v, want shared", filters)
+	}
+
+	n := len(a.Requests())
+	a.Open("/ui/tasks?shared=true")
+	a.WaitText("fix the build")
+	for _, r := range a.Requests()[n:] {
+		if strings.HasSuffix(r.URL, "/api/v1/tasks") {
+			t.Errorf("the shared list asked %s", r.URL)
+		}
+	}
+
+	// A task created elsewhere appears.
+	a.Open("/ui/tasks")
+	a.WaitText("polish the readme")
+	waitSent(t, a, http.MethodGet, "/api/v1/events")
+	time.Sleep(300 * time.Millisecond)
+	s.CreateTask(t, s.A.Key, "a task from the CLI")
+	a.WaitText("a task from the CLI")
+
+	a.Open("/ui/items?workspace=app&mine=true")
+	waitSent(t, a, http.MethodGet, "/api/v1/items?workspace=app&mine=true")
+	a.WaitText("ready item")
+	a.Eval(`[...document.querySelectorAll('.page select')].map(e => e.name)`, &filters)
+	if strings.Join(filters, ",") != "state,workspace,mine" {
+		t.Errorf("the items list offers the filters %v, want state, workspace and mine", filters)
+	}
+	a.Open("/ui/items?state=ready")
+	waitSent(t, a, http.MethodGet, "/api/v1/items?state=ready")
+	a.WaitText("ready item")
+	var text string
+	a.Eval(`document.querySelector('.page').innerText`, &text)
+	if strings.Contains(text, "reviewing item") {
+		t.Error("the ready items list shows a reviewing item")
+	}
+
+	for _, r := range a.Requests() {
+		path := strings.TrimPrefix(r.URL, a.Origin())
+		if !strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/api/v1/auth/") {
+			continue
+		}
+		if header(r, "Authorization") != "Bearer "+s.A.Key || strings.Contains(r.URL, s.A.Key) {
+			t.Errorf("%s %s does not carry the key in its header alone", r.Method, path)
+		}
+	}
+	_ = mine
 }
