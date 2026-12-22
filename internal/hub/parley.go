@@ -202,6 +202,12 @@ func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
 	return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
 }
 
+// AbandonChange abandons the change: POST .../changes/{number}/abandon.
+func (p *parley) AbandonChange(ctx context.Context, change int) error {
+	_, err := p.call.do(ctx, http.MethodPost, p.url(fmt.Sprintf("/changes/%d/abandon", change)), nil, nil)
+	return err
+}
+
 // ChangeLanded reads the change: the commit its landing made, "" while
 // it has not landed.
 func (p *parley) ChangeLanded(ctx context.Context, change int) (string, error) {

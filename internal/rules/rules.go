@@ -169,10 +169,12 @@ func init() {
 	})
 }
 
-// Register mounts GET /rules/:id behind membership.
+// Register mounts GET /rules/:id and POST /rules/:id/land behind
+// membership.
 func (h *Handlers) Register(api *echo.Group) {
 	g := api.Group("/rules", team.RequireMember(h.DB.SqlDB, h.TeamID))
 	g.GET("/:id", h.get)
+	g.POST("/:id/land", h.landRoute)
 }
 
 func (h *Handlers) log() *slog.Logger {

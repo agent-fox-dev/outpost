@@ -1570,6 +1570,21 @@ paths:
         (null where the hub has none), its text, and its state: proposed
         while its author decides, approved, landed or discarded, with the
         reason it did not land. 404 "rule not found".
+
+        Only the rule's author answers its rule decision (403 "only
+        <username> can answer this rule decision"): approve reports
+        outpost-gate, outpost-review and outpost-release passed with the
+        summary "rule approved by <username>" and lands the change through
+        the hub (on Parley then pushing the default branch to origin), or
+        on plain Git merges rule-<id> into the default branch with a merge
+        commit and pushes it; it never lands while an item of the
+        workspace is landing. revise (400 "revise needs the new text as
+        its comment" without one) commits the comment as the new text and
+        asks again; discard abandons the change. A landing that fails
+        keeps the rule approved with its reason ("land failed: <error>",
+        "push failed: <git's message>", "item <m> is landing", "change <n>
+        has no version for <sha7>"), or landed with "landed; push to
+        origin failed: <error>", and notifies the author with rule_failed.
       responses:
         "200":
           description: The rule
@@ -1580,6 +1595,30 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
+  /rules/{id}/land:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: landRule
+      summary: Land an approved rule again
+      description: |
+        The rule's author retries a landing that failed: an approved rule
+        is landed again; a landed rule whose push to origin failed is
+        pushed again, and nothing else. 403 "only <username> can land this
+        rule"; 404 "rule not found"; 409 "rule is landed" (nothing left to
+        do), "rule is not approved".
+      responses:
+        "200":
+          description: The rule after the attempt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 
   /me/notifications:
     get:
@@ -4544,7 +4583,7 @@ components:
 
     NotificationType:
       type: string
-      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done]
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done, rule_failed]
 
     NotificationSettings:
       type: object

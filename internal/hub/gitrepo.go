@@ -233,5 +233,8 @@ func (g *git) ReportCheck(context.Context, Check) error { return nil }
 // Revert answers ErrRevertHere: Outpost makes the revert commit itself.
 func (g *git) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }
 
+// AbandonChange does nothing: Git has no changes.
+func (*git) AbandonChange(context.Context, int) error { return nil }
+
 // PushDefault answers PushNotNeeded: the repository is origin.
 func (*git) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }

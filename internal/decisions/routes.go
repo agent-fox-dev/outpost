@@ -155,6 +155,10 @@ func (h *Handlers) answer(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if d.To.ID != me && d.Kind == KindRule {
+		// The rule lands under its author's name.
+		return echo.NewHTTPError(http.StatusForbidden, "only "+d.To.Username+" can answer this rule decision")
+	}
 	if d.To.ID != me {
 		drives, err := tasks.AnswersFor(ctx, h.DB.SqlDB, d.TaskNumber, d.To.ID, me)
 		switch {

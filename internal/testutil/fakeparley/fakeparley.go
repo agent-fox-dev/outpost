@@ -62,6 +62,8 @@ const (
 	RouteRevert = "POST /api/v1/workspaces/{slug}/changes/{number}/revert"
 	// RouteChange reads a change.
 	RouteChange = "GET /api/v1/workspaces/{slug}/changes/{number}"
+	// RouteAbandon abandons an open or draft change.
+	RouteAbandon = "POST /api/v1/workspaces/{slug}/changes/{number}/abandon"
 )
 
 // The answers QueueLand scripts for a land request.
@@ -195,7 +197,7 @@ type workspace struct {
 // workspace and branch it lands from) and current version with its head.
 type Change struct {
 	Number          int
-	State           string // draft, open or landed
+	State           string // draft, open, landed or abandoned
 	SourceWorkspace string
 	SourceBranch    string
 	Version         int
@@ -509,6 +511,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteRevert, h.route(RouteRevert, h.revert))
 	mux.HandleFunc(RouteChange, h.route(RouteChange, h.getChange))
 	mux.HandleFunc(RoutePush, h.route(RoutePush, h.push))
+	mux.HandleFunc(RouteAbandon, h.route(RouteAbandon, h.abandonChange))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -1265,6 +1268,38 @@ func (h *Hub) updateChange(w http.ResponseWriter, r *http.Request) {
 		c.State = "open"
 	}
 	out := map[string]any{"workspace_slug": ws.slug, "number": c.Number, "state": c.State, "version": c.Version, "head_sha": c.HeadSHA}
+	h.mu.Unlock()
+	answer(w, http.StatusOK, out)
+}
+
+// abandonChange abandons a change that has not landed: its state becomes
+// abandoned; 404 change_not_found for none, 409 conflict for a landed
+// one.
+func (h *Hub) abandonChange(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var c *Change
+	for i := range ws.changes {
+		if ws.changes[i].Number == number {
+			c = &ws.changes[i]
+		}
+	}
+	switch {
+	case c == nil:
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	case c.State == "landed":
+		h.mu.Unlock()
+		fail(w, http.StatusConflict, "conflict", "the change has landed")
+		return
+	}
+	c.State = "abandoned"
+	out := map[string]any{"workspace_slug": ws.slug, "number": c.Number, "state": c.State}
 	h.mu.Unlock()
 	answer(w, http.StatusOK, out)
 }

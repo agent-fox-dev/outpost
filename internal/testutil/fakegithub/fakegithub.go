@@ -49,6 +49,8 @@ const (
 	RouteMergePull = "PUT /repos/{owner}/{repo}/pulls/{number}/merge"
 	// RouteGetPull reads a pull request.
 	RouteGetPull = "GET /repos/{owner}/{repo}/pulls/{number}"
+	// RouteUpdatePull updates a pull request; {state: closed} closes it.
+	RouteUpdatePull = "PATCH /repos/{owner}/{repo}/pulls/{number}"
 )
 
 // DefaultToken is the credential a new API accepts.
@@ -133,6 +135,8 @@ type Pull struct {
 	URL    string
 	// Merged is whether the pull request was merged, into Base.
 	Merged bool
+	// Closed is whether the pull request was closed without a merge.
+	Closed bool
 	// MergeSHA is the merge commit of a merged pull request.
 	MergeSHA string
 }
@@ -375,6 +379,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
 	mux.HandleFunc(RouteMergePull, h.route(RouteMergePull, h.mergePull))
 	mux.HandleFunc(RouteGetPull, h.route(RouteGetPull, h.getPull))
+	mux.HandleFunc(RouteUpdatePull, h.route(RouteUpdatePull, h.updatePull))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
 	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
 	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
@@ -982,6 +987,38 @@ func (h *Hub) getPull(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Not Found")
 		return
 	}
+	answer(w, http.StatusOK, out)
+}
+
+// updatePull takes {state: closed}, which closes the pull request.
+func (h *Hub) updatePull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State != "closed" {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var pull *Pull
+	for i := range repo.pulls {
+		if repo.pulls[i].Number == number {
+			pull = &repo.pulls[i]
+		}
+	}
+	if pull == nil {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	pull.Closed = true
+	out := map[string]any{"number": pull.Number, "state": "closed"}
+	h.mu.Unlock()
 	answer(w, http.StatusOK, out)
 }
 

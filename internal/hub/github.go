@@ -135,6 +135,13 @@ func (g *gitHub) Land(ctx context.Context, l Land) (Landed, error) {
 	return Landed{SHA: res.SHA}, nil
 }
 
+// AbandonChange closes the pull request: PATCH .../pulls/{number}
+// {state: closed}.
+func (g *gitHub) AbandonChange(ctx context.Context, change int) error {
+	_, err := g.call.do(ctx, http.MethodPatch, g.url(fmt.Sprintf("/pulls/%d", change)), map[string]string{"state": "closed"}, nil)
+	return err
+}
+
 // ChangeLanded reads the pull request: its merge commit once merged, ""
 // before.
 func (g *gitHub) ChangeLanded(ctx context.Context, change int) (string, error) {

@@ -3,7 +3,7 @@
   "spec_id": "15",
   "spec_name": "rules_brief_and_issues",
   "schema_version": 3,
-  "updated_at": "2026-12-22T02:07:29Z",
+  "updated_at": "2026-12-22T02:18:48Z",
   "activation": {
     "profile": "full",
     "intent_hash": "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba",
@@ -194,7 +194,135 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/rules:TestRule_Approve",
+              "failed": {
+                "at": "2026-12-22T02:10:06Z",
+                "tree": "cda700c48764c2dc9456b67e611c9f2363a1d1d3",
+                "commit": "7464040a2c5ff0c8f20681cb4bff43484c87ed7b",
+                "patch": "47f7168ac8ee52e6ba556cfe3aafb4a517543271f60a073a80022ae505f3306f"
+              },
+              "passed": {
+                "at": "2026-12-22T02:18:42Z",
+                "tree": "2f6ed7541728daabe5523e070fa395a5471166e2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/approve_test.go",
+              "red": "2a7c95e960b50b9b035010290ab2a67d1a9396b377085a8b317c0e528d2b1fcf"
+            },
+            {
+              "path": "internal/rules/fixture_test.go",
+              "red": "09fe25a3b7729e0a5a0b10e716eec95f91f67a803e75ebc9418bfa2c7f329d12"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/rules:TestRule_ReviseDiscard",
+              "failed": {
+                "at": "2026-12-22T02:10:06Z",
+                "tree": "cda700c48764c2dc9456b67e611c9f2363a1d1d3",
+                "commit": "7464040a2c5ff0c8f20681cb4bff43484c87ed7b",
+                "patch": "47f7168ac8ee52e6ba556cfe3aafb4a517543271f60a073a80022ae505f3306f"
+              },
+              "passed": {
+                "at": "2026-12-22T02:18:42Z",
+                "tree": "2f6ed7541728daabe5523e070fa395a5471166e2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/approve_test.go",
+              "red": "2a7c95e960b50b9b035010290ab2a67d1a9396b377085a8b317c0e528d2b1fcf"
+            },
+            {
+              "path": "internal/rules/fixture_test.go",
+              "red": "09fe25a3b7729e0a5a0b10e716eec95f91f67a803e75ebc9418bfa2c7f329d12"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/rules:TestRule_LandFails",
+              "failed": {
+                "at": "2026-12-22T02:10:06Z",
+                "tree": "cda700c48764c2dc9456b67e611c9f2363a1d1d3",
+                "commit": "7464040a2c5ff0c8f20681cb4bff43484c87ed7b",
+                "patch": "47f7168ac8ee52e6ba556cfe3aafb4a517543271f60a073a80022ae505f3306f"
+              },
+              "passed": {
+                "at": "2026-12-22T02:18:42Z",
+                "tree": "2f6ed7541728daabe5523e070fa395a5471166e2"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/rules/approve_test.go",
+              "red": "2a7c95e960b50b9b035010290ab2a67d1a9396b377085a8b317c0e528d2b1fcf"
+            },
+            {
+              "path": "internal/rules/fixture_test.go",
+              "red": "09fe25a3b7729e0a5a0b10e716eec95f91f67a803e75ebc9418bfa2c7f329d12"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "b79ca172e0eca1ebd190b0b1678281fc599c62f4b34944f9b391053c6debe2ac"
+        },
+        {
+          "path": "internal/hub/github.go",
+          "sha256": "376154185c49564b42d7fc46e4a649d77b62f83dbf552928dff1671b34b4c769"
+        },
+        {
+          "path": "internal/hub/gitrepo.go",
+          "sha256": "e56a803b587836168abf4a1fc23a30f00a16c8aa1a35b27029266b06d25bc036"
+        },
+        {
+          "path": "internal/hub/hub.go",
+          "sha256": "5f18cc7772b009aaff267b2700d922c8db8af1840858a282e8896eedaefde918"
+        },
+        {
+          "path": "internal/hub/parley.go",
+          "sha256": "5a5a03e96f77ff3ca7d5fe741431ad098125a96bbd5014c2d8403876f0f8867a"
+        },
+        {
+          "path": "internal/notify/notify.go",
+          "sha256": "6a91d41776bd2cc938f83290b6f6a6d62d6d51adea675479a4758f71130b5167"
+        },
+        {
+          "path": "internal/rules/approve.go",
+          "absent": true
+        },
+        {
+          "path": "internal/rules/approve_test.go",
+          "sha256": "2a7c95e960b50b9b035010290ab2a67d1a9396b377085a8b317c0e528d2b1fcf"
+        },
+        {
+          "path": "internal/testutil/fakegithub/fakegithub.go",
+          "sha256": "63b062f46c379832b3a20261b67dfc5c332599fbed35cb8cff49a88a00aa356f"
+        },
+        {
+          "path": "internal/testutil/fakeparley/fakeparley.go",
+          "sha256": "8a8e0c9a6b8080da2f4240c4de29adbd1de12683bc3c363a2ab9a410f54fed85"
+        }
+      ]
     },
     {
       "id": 3,
