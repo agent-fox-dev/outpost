@@ -420,7 +420,8 @@ func (h *Handlers) context(ctx context.Context, n int64) (Context, error) {
 	}
 	allowed := append([]string(nil), defaultHosts...)
 	allowed = append(allowed, cloneHost(repo))
-	if hub == "parley" || hub == "github" {
+	if hub == "parley" || hub == "github" || hub == "gitlab" {
+		// A GitLab workspace clones from its hub URL's host as well.
 		allowed = append(allowed, hostOf(hubURL))
 	}
 	if h.SessionURL != nil {

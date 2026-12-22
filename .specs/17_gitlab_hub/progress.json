@@ -3,7 +3,7 @@
   "spec_id": "17",
   "spec_name": "gitlab_hub",
   "schema_version": 3,
-  "updated_at": "2026-12-22T04:10:18Z",
+  "updated_at": "2026-12-22T04:22:48Z",
   "activation": {
     "profile": "full",
     "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
@@ -534,7 +534,47 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/guard:TestProxy_GitLabHosts",
+              "failed": {
+                "at": "2026-12-22T04:11:02Z",
+                "tree": "bed71e025ab19c5d6f06899c9c188aa41c38e534",
+                "commit": "dd09e35b6a701e3e8c9a8a121da00ebd4dc3ff94",
+                "patch": "f4e969f56890b087a29ae0aefba86d65901338bf98986468a2dd553fa7874da8"
+              },
+              "passed": {
+                "at": "2026-12-22T04:22:44Z",
+                "tree": "867ec7d01e0216d353692b714ade7841c27ef734"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/guard/proxy_test.go",
+              "red": "65ec7b8d46f8ca9ac50b6367a7575d445d725a933d62b33bb8a2e71dbc3ae130"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "6c155fa4b288546732993309c8c7d0d202d7a2f841eab39eeea6dddbe8a60faf"
+        },
+        {
+          "path": "internal/guard/guard.go",
+          "sha256": "fd3a8eda37edf96b13c3e9825f6de7fe9fa236fcf76ed22a35ab6ff84cf6d804"
+        },
+        {
+          "path": "internal/guard/proxy_test.go",
+          "sha256": "65ec7b8d46f8ca9ac50b6367a7575d445d725a933d62b33bb8a2e71dbc3ae130"
+        }
+      ]
     },
     {
       "id": 6,
