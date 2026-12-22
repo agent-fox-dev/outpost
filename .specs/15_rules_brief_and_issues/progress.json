@@ -3,7 +3,7 @@
   "spec_id": "15",
   "spec_name": "rules_brief_and_issues",
   "schema_version": 3,
-  "updated_at": "2026-12-22T02:44:57Z",
+  "updated_at": "2026-12-22T02:51:44Z",
   "activation": {
     "profile": "full",
     "intent_hash": "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba",
@@ -650,7 +650,83 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "changed_after_red": "each decision got a title of its own, since two rules recorded from one title on one day are the same file; a turn's usage is seeded so stats names a member",
+          "tests": [
+            {
+              "test": "./internal/cli:TestBriefCommands",
+              "failed": {
+                "at": "2026-12-22T02:46:25Z",
+                "tree": "1ce7cbe2ea62c48aeded1568044e35bcc349e6b9",
+                "commit": "416f766bfb70b2c67e75ab6da08649c210485b9b",
+                "patch": "75e0151af35a9465681d68252b092c2d20abadadea035809a9eff0445372c3d2"
+              },
+              "passed": {
+                "at": "2026-12-22T02:51:40Z",
+                "tree": "340ac853eacaef02185c2cd4f1da086b1b954049"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/brief_test.go",
+              "red": "c22950630b0f527d69bebab0a1f1a5328a9f5d0917f87165a532a9d3b7dd7b93",
+              "green": "6817fff2e496cf12c208cbca0342889b397e7d0ad2e5246910155236ca8232ea"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "changed_after_red": "the shared fixture's decisions got titles of their own",
+          "tests": [
+            {
+              "test": "./internal/cli:TestBriefCommands_Errors",
+              "failed": {
+                "at": "2026-12-22T02:46:25Z",
+                "tree": "1ce7cbe2ea62c48aeded1568044e35bcc349e6b9",
+                "commit": "416f766bfb70b2c67e75ab6da08649c210485b9b",
+                "patch": "75e0151af35a9465681d68252b092c2d20abadadea035809a9eff0445372c3d2"
+              },
+              "passed": {
+                "at": "2026-12-22T02:51:40Z",
+                "tree": "340ac853eacaef02185c2cd4f1da086b1b954049"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/cli/brief_test.go",
+              "red": "c22950630b0f527d69bebab0a1f1a5328a9f5d0917f87165a532a9d3b7dd7b93",
+              "green": "6817fff2e496cf12c208cbca0342889b397e7d0ad2e5246910155236ca8232ea"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "41ff258e79e5c87909e80263573d4ea9a2c9716a9063ff8a5196e17913e217c2"
+        },
+        {
+          "path": "internal/cli/brief.go",
+          "sha256": "ed9e6abc99e599803be1937caa2894aa0501bf8e41d36d5ba573e0e6a5faf879"
+        },
+        {
+          "path": "internal/cli/brief_test.go",
+          "sha256": "c22950630b0f527d69bebab0a1f1a5328a9f5d0917f87165a532a9d3b7dd7b93"
+        },
+        {
+          "path": "internal/cli/inbox.go",
+          "sha256": "429ff99dcc40e7dce5998c8713a3489c42a23a8a99602d3433592bfb2da46946"
+        },
+        {
+          "path": "internal/cli/root.go",
+          "sha256": "332905e056133f3e9be19c8e4b98216420abfaf4084df37f3ed97cea8e3c54de"
+        }
+      ]
     },
     {
       "id": 7,
