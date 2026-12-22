@@ -13,7 +13,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 )
 
-var types = []string{"request", "decision", "answer", "workspace_red", "workspace_held", "checkin_failed", "mention", "item_done", "rule_failed"}
+var types = []string{"request", "decision", "answer", "workspace_red", "workspace_held", "checkin_failed", "mention", "item_done", "rule_failed", "brief"}
 
 func TestSettings(t *testing.T) {
 	t.Parallel()

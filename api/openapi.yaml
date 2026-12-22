@@ -1683,6 +1683,78 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /me/brief/settings:
+    get:
+      operationId: getBriefSettings
+      summary: The caller's daily brief settings
+      description: |
+        `time` is the local HH:MM the brief is sent at, null while it is
+        off (the default); `tz` the time zone, UTC until set.
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BriefSettings"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/brief:
+    patch:
+      operationId: updateBriefSettings
+      summary: Set the caller's daily brief
+      description: |
+        `time` HH:MM, 00:00 to 23:59, or null to turn the brief off; `tz`
+        an IANA time zone. Checked in this order: 400 "time must be HH:MM",
+        then 400 "unknown time zone <tz>". A field left out keeps its
+        stored value. The brief is sent once per local day, at the first
+        tick (every minute) at or after the time: a time a daylight-saving
+        change skips is sent the gap later, a time it repeats at its first
+        occurrence. It is a notification of type brief, titled "Your brief
+        for <local date>", linking /me/brief, whose body is the brief's
+        text.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                time: { type: [string, "null"], pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+                tz: { type: string }
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BriefSettings"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: getBrief
+      summary: The caller's brief now, over the 24 hours before
+      description: |
+        `finished`: the caller's tasks that finished turns ("3 turns
+        finished"), and items moved to done, landed (verifying), reverted
+        (planning by a revert) or abandoned. `waiting`: the open asks
+        addressed to the caller, not of an archived task. `spent`: the
+        tokens of the turns run on the caller's accounts and of the
+        sessions of the caller's items. `text` is the notification's body:
+        "Finished:", a line per entry or "nothing", "Needs you: <n>",
+        "Spent: <n> tokens".
+      responses:
+        "200":
+          description: The brief
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Brief"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
   /me/inbox:
     get:
       operationId: getInbox
@@ -4523,6 +4595,48 @@ components:
       required: [form]
       properties:
         form: { type: string, enum: [adr, steering, decision] }
+    BriefSettings:
+      type: object
+      required: [time, tz]
+      properties:
+        time: { type: [string, "null"] }
+        tz: { type: string }
+    Brief:
+      type: object
+      required: [from, to, text, finished, waiting, spent]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        text: { type: string }
+        finished:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [task, item] }
+              number: { type: integer }
+              what: { type: string }
+        waiting:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [request, decision] }
+              id: { type: string }
+              title: { type: string }
+        spent:
+          type: object
+          properties:
+            input_tokens: { type: integer }
+            output_tokens: { type: integer }
+            by:
+              type: array
+              items:
+                type: object
+                properties:
+                  kind: { type: string, enum: [task, item] }
+                  ref: { type: integer }
+                  tokens: { type: integer }
     Rule:
       type: object
       required: [id, form, path, branch, change, state, reason, commit, text, task_number, author, created_at]
@@ -4583,7 +4697,7 @@ components:
 
     NotificationType:
       type: string
-      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done, rule_failed]
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done, rule_failed, brief]
 
     NotificationSettings:
       type: object

@@ -29,6 +29,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/brief"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
@@ -379,6 +380,9 @@ func (s *Server) LocalEngine() *enginetest.Local {
 
 // Tasks is the server's runner of task sessions.
 func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+
+// Brief sends the members' daily briefs: tests run its RunOnce.
+func (s *Server) Brief() *brief.Handlers { return s.srv.Brief() }
 
 // Items serves the server's work items and runs their sessions.
 func (s *Server) Items() *items.Handlers { return s.srv.Items() }

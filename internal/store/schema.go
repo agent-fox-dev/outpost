@@ -701,6 +701,38 @@ var schema = []string{
 	decision_id TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 )`,
+	// outpost_turn_usage is the usage a task's turn reported in its
+	// result: the turn's number, the account it ran on and the member who
+	// owns that account (NULL for a team key), and when it finished.
+	`CREATE TABLE IF NOT EXISTS outpost_turn_usage (
+	task_number INTEGER NOT NULL,
+	turn INTEGER NOT NULL,
+	user_id TEXT,
+	account_id TEXT NOT NULL,
+	input_tokens INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_turn_usage_at ON outpost_turn_usage (created_at)`,
+	// outpost_item_moves is every move of an item: its states before and
+	// after, the event and when.
+	`CREATE TABLE IF NOT EXISTS outpost_item_moves (
+	item_number INTEGER NOT NULL,
+	from_state TEXT NOT NULL,
+	to_state TEXT NOT NULL,
+	event TEXT NOT NULL,
+	at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_item_moves_at ON outpost_item_moves (at)`,
+	// outpost_brief_settings is a member's daily brief: the local time
+	// HH:MM (NULL while it is off), the time zone, and when the last
+	// brief was sent.
+	`CREATE TABLE IF NOT EXISTS outpost_brief_settings (
+	user_id TEXT NOT NULL PRIMARY KEY,
+	time TEXT,
+	tz TEXT NOT NULL DEFAULT 'UTC',
+	last_sent_at TEXT
+)`,
 }
 
 // columns are the columns added to tables that released databases already

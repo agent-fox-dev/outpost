@@ -3,7 +3,7 @@
   "spec_id": "15",
   "spec_name": "rules_brief_and_issues",
   "schema_version": 3,
-  "updated_at": "2026-12-22T02:18:48Z",
+  "updated_at": "2026-12-22T02:28:36Z",
   "activation": {
     "profile": "full",
     "intent_hash": "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba",
@@ -326,7 +326,123 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBrief_Settings",
+              "failed": {
+                "at": "2026-12-22T02:22:49Z",
+                "tree": "6c2b8bc328717200231a0da1c1d5e7e9fcb83f92",
+                "commit": "12ca8ac337455f56aafc709a189aef35829c0d07",
+                "patch": "137f46f70f686b35037ba5f43499b962c50cc6482f29649c747067715a5dfb58"
+              },
+              "passed": {
+                "at": "2026-12-22T02:28:34Z",
+                "tree": "5da5a8c2195183a931ba5df8f6deec900ce2b98f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/brief/brief_test.go",
+              "red": "88090515d7a4aeda36c31feda6e9cbada695e7ac89e861665e68961bcca0f443"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBrief_Due",
+              "failed": {
+                "at": "2026-12-22T02:22:49Z",
+                "tree": "6c2b8bc328717200231a0da1c1d5e7e9fcb83f92",
+                "commit": "12ca8ac337455f56aafc709a189aef35829c0d07",
+                "patch": "137f46f70f686b35037ba5f43499b962c50cc6482f29649c747067715a5dfb58"
+              },
+              "passed": {
+                "at": "2026-12-22T02:28:34Z",
+                "tree": "5da5a8c2195183a931ba5df8f6deec900ce2b98f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/brief/schedule_test.go",
+              "red": "e0261c3c2d86e318aaa40db27cc0629508bdfa707a9d9a09088028a5595328e9"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBrief_Sends",
+              "failed": {
+                "at": "2026-12-22T02:22:49Z",
+                "tree": "6c2b8bc328717200231a0da1c1d5e7e9fcb83f92",
+                "commit": "12ca8ac337455f56aafc709a189aef35829c0d07",
+                "patch": "137f46f70f686b35037ba5f43499b962c50cc6482f29649c747067715a5dfb58"
+              },
+              "passed": {
+                "at": "2026-12-22T02:28:34Z",
+                "tree": "5da5a8c2195183a931ba5df8f6deec900ce2b98f"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/brief/brief_test.go",
+              "red": "88090515d7a4aeda36c31feda6e9cbada695e7ac89e861665e68961bcca0f443"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "84ce670830942b6e08e687b75d68ae0a6ed191f5f2307c19efbdf051f3d25ece"
+        },
+        {
+          "path": "internal/brief/brief.go",
+          "sha256": "d14c3084f873521d33a52f68326099eeb348fbf9929f633b02cf99bc3bb5339b"
+        },
+        {
+          "path": "internal/brief/brief_test.go",
+          "sha256": "88090515d7a4aeda36c31feda6e9cbada695e7ac89e861665e68961bcca0f443"
+        },
+        {
+          "path": "internal/brief/moves.go",
+          "absent": true
+        },
+        {
+          "path": "internal/brief/schedule.go",
+          "absent": true
+        },
+        {
+          "path": "internal/brief/schedule_test.go",
+          "sha256": "e0261c3c2d86e318aaa40db27cc0629508bdfa707a9d9a09088028a5595328e9"
+        },
+        {
+          "path": "internal/notify/notify.go",
+          "sha256": "c663f1d93d79e80817a7cddf93240a82a9076dbc480f9a61983fedcacb4b33b6"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "706d75d28d8478fc7eb6616f18f31b5307f7b3a1ee76dcad3e60c7e8240c9b0d"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "da560bd48f883bbd68cd319770adf5940db18cf2df57f447147c693b138892c5"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "fbd6f4ad8d18a094186e8236bcca3ec8f1c24487d2ca8a5a3ed01ae912d7c200"
+        }
+      ]
     },
     {
       "id": 4,

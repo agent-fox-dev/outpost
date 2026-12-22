@@ -24,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
+	"github.com/agent-fox-dev/outpost/internal/brief"
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/delegation"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -139,6 +140,9 @@ type Options struct {
 	// 30 s and 60 s.
 	PreviewWait  time.Duration
 	TerminalWait time.Duration
+	// BriefTick is how often the briefs due are sent; zero means
+	// brief.Tick, and a negative one runs no loop.
+	BriefTick time.Duration
 	// SpawnsPerDay is how many children the team's tasks may spawn in a
 	// UTC day; zero means delegation.SpawnsPerDay.
 	SpawnsPerDay int
@@ -201,6 +205,7 @@ type Server struct {
 	egress        *guard.Egress
 	ca            *intercept.CA
 	items         *items.Handlers
+	brief         *brief.Handlers
 }
 
 // New loads the configuration, opens the database, runs the bootstrap,
@@ -332,6 +337,8 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	memberSecrets := &secrets.Handlers{DB: db, Vault: v, TeamID: teamID}
 	memberSecrets.Register(meGroup, teamGroup)
 	(&notify.Handlers{DB: db, Vault: v}).Register(meGroup)
+	briefs := &brief.Handlers{DB: db, TeamID: teamID, Options: brief.Options{Tick: opts.BriefTick, Now: opts.Now, Logger: opts.logger()}}
+	briefs.Register(meGroup)
 	teamGroup.GET("/audit", team.AdminOnly(db.SqlDB, audit.ReadHandler(db.SqlDB)))
 
 	eng := opts.Engine
@@ -384,6 +391,8 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		pruneEvery = audit.PruneEvery
 	}
 	stop := audit.StartPruner(context.Background(), db.SqlDB, pruneEvery, time.Now)
+	// The briefs due are sent now, then every BriefTick.
+	briefs.Start()
 	stopSweeper := tasks.StartSweeper(context.Background(), db.SqlDB, eng, taskOpts.SweepEvery, time.Now, items.SweepVolumes)
 	eventsPruneEvery := opts.EventsPruneEvery
 	if eventsPruneEvery <= 0 {
@@ -402,7 +411,7 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		eventsPruneEvery: eventsPruneEvery, stopEvents: stopEvents, stream: stream,
 		sessionURL: sessionURL, renewEvery: renewEvery, stopRenewer: stopRenewer,
 		runner: runner, notify: notifier, reviewTimeout: opts.reviewTimeout(), egress: egress, ca: ca,
-		items: itemHandlers,
+		items: itemHandlers, brief: briefs,
 	}, nil
 }
 
@@ -642,6 +651,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopPruner()
 	s.stopEvents()
 	s.stopRenewer()
+	s.brief.Stop()
 	s.notify.Stop()
 	s.egress.Close()
 	// Open streams would hold the drain until its timeout.
@@ -677,6 +687,9 @@ func (s *Server) Tasks() *tasks.Runner { return s.runner }
 
 // Items serves the work items and runs their sessions.
 func (s *Server) Items() *items.Handlers { return s.items }
+
+// Brief sends the members' daily briefs.
+func (s *Server) Brief() *brief.Handlers { return s.brief }
 
 // SweepEvery is how often the running server deletes the volumes of tasks
 // archived long ago.
