@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -336,4 +338,78 @@ func TestRule_LandFails(t *testing.T) {
 	f.q.Commit(t, gitrepo.DefaultBranch, map[string]string{rule.Path: "other\n"}, "the same file")
 	f.decideRule(t, f.a, rule.ID, "approve", "")
 	wantApproved(t, rule.ID, "land failed: merge conflict")
+}
+
+func TestRule_LandsOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rule := f.answer(t, f.a, f.r, map[string]any{"answer": "yes", "record": map[string]any{"form": "decision"}}).rule(t)
+	f.exec(t, `UPDATE outpost_rules SET state = 'approved' WHERE id = ?`, rule.ID)
+	statuses := make(chan int, 2)
+	for range 2 {
+		go func() {
+			statuses <- f.s.Do(t, http.MethodPost, path("rules", rule.ID, "land"), f.a.Key, nil).Status
+		}()
+	}
+	got := []int{<-statuses, <-statuses}
+	slices.Sort(got)
+	if got[0] != http.StatusOK || got[1] != http.StatusConflict {
+		t.Fatalf("two lands at once answered %v, want one 200 and one 409", got)
+	}
+	if landed := f.getRule(t, f.a, rule.ID); landed.State != "landed" || landed.Reason != "" ||
+		git(t, f.q, "rev-list", "--count", landed.Commit+"..main") != "0" {
+		t.Fatalf("the rule is %+v after two lands at once", landed)
+	}
+}
+
+func TestRule_ReviseAgain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rule := f.answer(t, f.a, f.r, map[string]any{"answer": "yes", "record": map[string]any{"form": "decision"}}).rule(t)
+	f.decideRule(t, f.a, rule.ID, "revise", "Tabs, always.")
+	// The same text again changes nothing and asks again.
+	f.decideRule(t, f.a, rule.ID, "revise", "Tabs, always.")
+	if n := f.ruleDecisions(t, f.a); n != 1 {
+		t.Fatalf("%d open rule decisions after the same revise twice, want 1", n)
+	}
+	// A revise that fails asks again, with the notice.
+	f.exec(t, `UPDATE outpost_rules SET branch = 'rule-gone' WHERE id = ?`, rule.ID)
+	f.decideRule(t, f.a, rule.ID, "revise", "Spaces, after all.")
+	if n := f.ruleDecisions(t, f.a); n != 1 {
+		t.Fatalf("%d open rule decisions after a failed revise, want 1", n)
+	}
+	if notices := f.taskNotices(t, f.task3); !slices.ContainsFunc(notices, func(n string) bool {
+		return strings.HasPrefix(n, fmt.Sprintf("rule %d not revised: ", rule.ID))
+	}) {
+		t.Fatalf("the task's notices %q hold no failed revise", notices)
+	}
+}
+
+func TestRule_DiscardKeepsGoing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rule := f.answer(t, f.a, f.r4, map[string]any{"answer": "yes", "record": map[string]any{"form": "adr"}}).rule(t)
+	f.g.SetError(fakegithub.RouteUpdatePull, http.StatusInternalServerError, "pulls are failing")
+	f.decideRule(t, f.a, rule.ID, "discard", "")
+	if got := f.getRule(t, f.a, rule.ID); got.State != "discarded" {
+		t.Fatalf("the rule is %s after a discard whose change stayed open, want discarded", got.State)
+	}
+	if notices := f.taskNotices(t, f.task4); !slices.ContainsFunc(notices, func(n string) bool {
+		return strings.HasPrefix(n, fmt.Sprintf("rule %d discarded; change %d not closed: ", rule.ID, rule.Change.Number))
+	}) {
+		t.Fatalf("the task's notices %q do not say the change stayed open", notices)
+	}
+}
+
+func TestRule_ReviseSteeringOwnLine(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	line := "- Use tabs?: yes (a, " + f.today() + ")\n"
+	f.q.Commit(t, gitrepo.DefaultBranch, map[string]string{".specs/steering.md": "# Steering\n\n" + line}, "an earlier rule")
+	rule := f.answer(t, f.a, f.r, map[string]any{"answer": "yes", "record": map[string]any{"form": "steering"}}).rule(t)
+	f.decideRule(t, f.a, rule.ID, "revise", "Tabs only.")
+	want := "# Steering\n\n" + line + "- Tabs only. (a, " + f.today() + ")\n"
+	if got := show(t, f.q, "rule-"+strconv.FormatInt(rule.ID, 10), ".specs/steering.md"); got != want {
+		t.Fatalf("the revised steering file is %q, want %q", got, want)
+	}
 }

@@ -97,6 +97,18 @@ func (h *Handlers) land(ctx context.Context, id int64) (rule, error) {
 	lock := h.lockOf(r.workspaceID)
 	lock.Lock()
 	defer lock.Unlock()
+	// Read again under the lock: a landing that held it may have landed
+	// the rule already.
+	if r, err = load(ctx, h.DB.SqlDB, id); err != nil {
+		return rule{}, err
+	}
+	switch r.State {
+	case StateApproved:
+	case StateLanded:
+		return r, echo.NewHTTPError(http.StatusConflict, MsgLanded)
+	default:
+		return r, echo.NewHTTPError(http.StatusConflict, MsgNotApproved)
+	}
 	tg, err := h.open(ctx, r)
 	if err != nil {
 		return h.failed(ctx, r, "land failed: "+err.Error())
@@ -159,9 +171,9 @@ func (h *Handlers) landChange(ctx context.Context, tg target, r rule) (string, s
 	return landed.SHA, ""
 }
 
-// The exit codes of mergeScript beside 0 and git's own.
+// The exit codes of mergeScript beside 0, 10 (the clone or the fetch
+// failed) and git's own.
 const (
-	mergeSetup    = 10
 	mergeConflict = 11
 	mergePush     = 13
 )
@@ -260,30 +272,34 @@ func (h *Handlers) revise(ctx context.Context, id int64, title string, a decisio
 	defer lock.Unlock()
 	tg, err := h.targetOf(ctx, r.workspaceID, r.ID)
 	if err != nil {
-		return h.notRevised(ctx, r, err)
+		return h.notRevised(ctx, r, title, err)
 	}
 	b, err := h.openBox(ctx, tg)
 	if err != nil {
-		return h.notRevised(ctx, r, err)
+		return h.notRevised(ctx, r, title, err)
 	}
 	defer b.close()
 	if err := b.clone(ctx, tg, r.Branch); err != nil {
-		return h.notRevised(ctx, r, err)
+		return h.notRevised(ctx, r, title, err)
 	}
 	text := revised(r.Form, r.Text, a.Comment, usernameOf(ctx, h.DB.SqlDB, a.By), a.At)
 	content := text
 	if r.Form == asks.FormSteering {
 		old, _, err := b.read(ctx, r.Path)
 		if err != nil {
-			return h.notRevised(ctx, r, err)
+			return h.notRevised(ctx, r, title, err)
 		}
-		if content = strings.Replace(old, r.Text, text, 1); !strings.Contains(old, r.Text) {
+		// The rule's own line is the last of its text: an earlier rule may
+		// have written the same line.
+		if i := strings.LastIndex(old, r.Text); i >= 0 {
+			content = old[:i] + text + old[i+len(r.Text):]
+		} else {
 			content = steeringWith(old, true, text)
 		}
 	}
 	head, err := b.commit(ctx, r.Branch, r.Path, content, "docs: revise "+r.Form+" "+Slug(strings.TrimPrefix(title, "Record rule: ")))
 	if err != nil {
-		return h.notRevised(ctx, r, err)
+		return h.notRevised(ctx, r, title, err)
 	}
 	version := h.versionOf(ctx, tg, r.Change, head)
 	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
@@ -297,12 +313,21 @@ func (h *Handlers) revise(ctx context.Context, id int64, title string, a decisio
 	})
 }
 
-// notRevised records on the rule's task or item that it was not revised.
-func (h *Handlers) notRevised(ctx context.Context, r rule, err error) error {
+// notRevised records on the rule's task or item that it was not revised,
+// and asks the rule decision titled title again with the rule's text, so
+// that its author can answer once more.
+func (h *Handlers) notRevised(ctx context.Context, r rule, title string, err error) error {
 	if nerr := h.notice(ctx, taskOf(r), r.ItemRef, fmt.Sprintf("rule %d not revised: %v", r.ID, err)); nerr != nil {
 		h.log().Warn("rules: recording a notice", "rule", r.ID, "error", nerr)
 	}
-	return err
+	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+		d, err := decisions.Create(ctx, tx, decisions.New{Kind: decisions.KindRule, TaskNumber: taskOf(r), ItemRef: r.ItemRef,
+			Title: title, Body: decisionBody(r.Path, r.Text), To: r.Author.ID})
+		if err != nil {
+			return err
+		}
+		return store(ctx, tx, r.ID, map[string]any{"decision_id": d.ID, "state": StateProposed})
+	})
 }
 
 // taskOf is the rule's task number, 0 for an item's.
@@ -313,7 +338,10 @@ func taskOf(r rule) int64 {
 	return *r.TaskNumber
 }
 
-// discard drops rule id: its change abandoned where it has one.
+// discard drops rule id: its change abandoned where it has one. A change
+// the hub would not abandon leaves the notice "rule <id> discarded; change
+// <n> not closed: <reason>" on the rule's task or item, and the rule is
+// discarded all the same.
 func (h *Handlers) discard(ctx context.Context, id int64) error {
 	r, err := load(ctx, h.DB.SqlDB, id)
 	if err != nil {
@@ -321,11 +349,14 @@ func (h *Handlers) discard(ctx context.Context, id int64) error {
 	}
 	if r.Change != nil {
 		tg, err := h.open(ctx, r)
-		if err != nil {
-			return err
+		if err == nil {
+			err = tg.hub.AbandonChange(ctx, r.Change.Number)
 		}
-		if err := tg.hub.AbandonChange(ctx, r.Change.Number); err != nil {
-			return err
+		if err != nil {
+			text := fmt.Sprintf("rule %d discarded; change %d not closed: %v", r.ID, r.Change.Number, err)
+			if nerr := h.notice(ctx, taskOf(r), r.ItemRef, text); nerr != nil {
+				h.log().Warn("rules: recording a notice", "rule", r.ID, "error", nerr)
+			}
 		}
 	}
 	return h.set(ctx, id, map[string]any{"state": StateDiscarded, "reason": ""})

@@ -1,13 +1,16 @@
 package rules_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -154,6 +157,94 @@ func TestRecord_Writes(t *testing.T) {
 	}
 	if f.ruleDecisions(t, f.a) != 4 {
 		t.Fatalf("a holds %d rule decisions, want 4", f.ruleDecisions(t, f.a))
+	}
+}
+
+func TestRecord_KeepsEarlierRules(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	earlier := "docs/decisions/" + f.today() + "-use-tabs.md"
+	f.q.Commit(t, gitrepo.DefaultBranch, map[string]string{earlier: "# Use tabs?\n\nAnswer: no\n"}, "record an earlier decision")
+
+	// The same question answered the same day gets a file of its own, and
+	// so does the next one while the first is still open.
+	rule := f.answer(t, f.a, f.r, map[string]any{"answer": "yes", "record": map[string]any{"form": "decision"}}).rule(t)
+	if want := "docs/decisions/" + f.today() + "-use-tabs-2.md"; rule == nil || rule.Path != want {
+		t.Fatalf("the rule is %+v, want the path %s", rule, want)
+	}
+	if got := show(t, f.q, "rule-"+strconv.FormatInt(rule.ID, 10), earlier); got != "# Use tabs?\n\nAnswer: no\n" {
+		t.Fatalf("the rule's branch changed the earlier decision:\n%s", got)
+	}
+	again := f.answer(t, f.a, f.request(t, f.task3, "Use tabs?"), map[string]any{"answer": "no", "record": map[string]any{"form": "decision"}}).rule(t)
+	if want := "docs/decisions/" + f.today() + "-use-tabs-3.md"; again == nil || again.Path != want {
+		t.Fatalf("the second open rule is %+v, want the path %s", again, want)
+	}
+
+	// Two ADRs proposed before either lands take two numbers.
+	first := f.answer(t, f.a, f.request(t, f.task3, "Keep a changelog?"), map[string]any{"answer": "yes", "record": map[string]any{"form": "adr"}}).rule(t)
+	second := f.answer(t, f.a, f.request(t, f.task3, "Sign the commits?"), map[string]any{"answer": "yes", "record": map[string]any{"form": "adr"}}).rule(t)
+	if first == nil || second == nil || first.Path != "docs/adr/0004-keep-a-changelog.md" || second.Path != "docs/adr/0005-sign-the-commits.md" {
+		t.Fatalf("the two ADRs are %+v and %+v, want 0004 and 0005", first, second)
+	}
+}
+
+func TestRecord_CutsTheChangeTitle(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	long := strings.Repeat("Should the flags stay short ", 12) + "?"
+	rule := f.answer(t, f.a, f.request(t, f.task4, long), map[string]any{"answer": "yes", "record": map[string]any{"form": "adr"}}).rule(t)
+	if rule == nil {
+		t.Fatal("no rule for the long question")
+	}
+	for _, r := range f.g.RequestsTo(fakegithub.RouteCreatePull) {
+		var body struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(r.Body, &body)
+		if n := utf8.RuneCountInString(body.Title); n > 200 {
+			t.Fatalf("the change's title has %d characters, want at most 200", n)
+		}
+	}
+}
+
+func TestRecord_FailedChangeIsClosed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.g.SetError(fakegithub.RouteGraphQL, http.StatusInternalServerError, "graphql is down")
+	if rule := f.answer(t, f.a, f.r4, map[string]any{"answer": "yes", "record": map[string]any{"form": "adr"}}).rule(t); rule != nil {
+		t.Fatalf("a rule whose change could not be made ready: %+v", rule)
+	}
+	pulls := f.g.Pulls("acme/g")
+	if len(pulls) != 1 || !pulls[0].Closed {
+		t.Fatalf("the pull requests are %+v, want the one opened closed", pulls)
+	}
+}
+
+func TestRecord_OutlivesItsTask(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rule := f.answer(t, f.a, f.r, map[string]any{"answer": "yes", "record": map[string]any{"form": "decision"}}).rule(t)
+	did, _, _ := f.openRule(t, rule.ID)
+	if r := f.s.Do(t, http.MethodPost, path("tasks", f.task3, "archive"), f.a.Key, nil); r.Status/100 != 2 {
+		t.Fatalf("archiving task %d: %d %s", f.task3, r.Status, r.Body)
+	}
+	r := f.s.Do(t, http.MethodGet, "/api/v1/me/inbox", f.a.Key, nil)
+	var inbox struct {
+		NeedsYou []struct {
+			ID string `json:"id"`
+		} `json:"needs_you"`
+	}
+	r.JSON(t, &inbox)
+	var ids []string
+	for _, e := range inbox.NeedsYou {
+		ids = append(ids, e.ID)
+	}
+	if !slices.Contains(ids, did) {
+		t.Fatalf("the inbox %s does not hold the rule decision %s of the archived task", r.Body, did)
+	}
+	r = f.s.Do(t, http.MethodGet, "/api/v1/me/brief", f.a.Key, nil)
+	if !strings.Contains(string(r.Body), did) {
+		t.Fatalf("the brief %s does not wait on the rule decision %s", r.Body, did)
 	}
 }
 

@@ -66,9 +66,14 @@ func Instant(s Settings, now time.Time) (time.Time, bool) {
 }
 
 // Due reports whether the brief is due at now, the last sent at lastSent
-// (zero for never): at or after the instant of now's local day, and not
-// sent since it. A brief with no time is never due.
+// (zero for never): at or after the instant of now's local day, not sent
+// since it, and not sent earlier that local day, as after a change of the
+// time or the zone. A brief with no time is never due.
 func Due(s Settings, lastSent, now time.Time) bool {
 	at, ok := Instant(s, now)
-	return ok && !now.Before(at) && lastSent.Before(at)
+	if !ok || now.Before(at) || !lastSent.Before(at) {
+		return false
+	}
+	loc := s.location()
+	return lastSent.In(loc).Format(time.DateOnly) != now.In(loc).Format(time.DateOnly)
 }

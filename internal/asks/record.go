@@ -17,6 +17,11 @@ const (
 	FormDecision = "decision"
 )
 
+// Live holds, for the ask a, unless its task is archived; a rule
+// decision outlives its task, so it always holds for one.
+const Live = `(a.kind = '` + KindRule + `' OR NOT EXISTS
+	(SELECT 1 FROM outpost_tasks x WHERE x.number = a.task_number AND x.archived_at IS NOT NULL))`
+
 // KindRule is the kind of the decision that asks an answer's author to
 // approve the rule it was recorded as.
 const KindRule = "rule"

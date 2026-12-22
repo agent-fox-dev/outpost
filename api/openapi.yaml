@@ -1444,8 +1444,9 @@ paths:
 
         With `record` {form} the answer is written down as a rule after it
         took effect (see `GET /rules/{id}`), and the view carries it as
-        `rule`, null when it could not be written (the task's transcript
-        then holds "rule not written: <step> failed: <reason>"); 400
+        `rule`, null when it could not be written (the task's transcript,
+        or the item's notices for an item's request, then holds "rule not
+        written: <step> failed: <reason>"); 400
         "record form must be adr, steering or decision" refuses a record
         without one of those forms, before anything is stored.
       requestBody:
@@ -1577,10 +1578,14 @@ paths:
         summary "rule approved by <username>" and lands the change through
         the hub (on Parley then pushing the default branch to origin), or
         on plain Git merges rule-<id> into the default branch with a merge
-        commit and pushes it; it never lands while an item of the
-        workspace is landing. revise (400 "revise needs the new text as
-        its comment" without one) commits the comment as the new text and
-        asks again; discard abandons the change. A landing that fails
+        commit and pushes it; it is not landed when an item of the
+        workspace is landing as the landing starts. revise (400 "revise
+        needs the new text as its comment" without one) commits the
+        comment as the new text and asks again; a revise that fails leaves
+        "rule <id> not revised: <reason>" and asks again with the text as
+        it was. discard abandons the change and marks the rule discarded;
+        a change the hub keeps open leaves "rule <id> discarded; change <n>
+        not closed: <reason>". A landing that fails
         keeps the rule approved with its reason ("land failed: <error>",
         "push failed: <git's message>", "item <m> is landing", "change <n>
         has no version for <sha7>"), or landed with "landed; push to
@@ -4618,10 +4623,11 @@ components:
       type: object
       description: |
         Write the answer down as a rule: an ADR at
-        docs/adr/<NNNN>-<slug>.md, a line of .specs/steering.md, or
-        docs/decisions/<YYYY-MM-DD>-<slug>.md, on a branch rule-<id> from
-        the workspace's default branch, through a change its author
-        approves with a rule decision.
+        docs/adr/<NNNN>-<slug>.md (the next number neither the default
+        branch nor another open rule holds), a line of .specs/steering.md,
+        or docs/decisions/<YYYY-MM-DD>-<slug>.md (-2, -3 and on when that
+        file is taken), on a branch rule-<id> from the workspace's default
+        branch, through a change its author approves with a rule decision.
       required: [form]
       properties:
         form: { type: string, enum: [adr, steering, decision] }

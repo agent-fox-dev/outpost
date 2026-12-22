@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -412,17 +413,16 @@ const cloneScript = `mkdir -p "$HOME" && rm -rf repo && git clone --quiet --bran
 // file.
 const readScript = `[ -f "repo/$0" ] || exit 3; cat -- "repo/$0"`
 
-// The exit codes of commitScript beside 0.
-const (
-	commitWrite = 12
-	commitPush  = 13
-)
+// commitPush is commitScript's exit code for a failed push; 12 is a
+// failed write.
+const commitPush = 13
 
 // commitScript writes $2 to the file $1 of the clone on the branch $0,
-// commits it as $3 <$4> with the message $5 (exit 12 when any of that
-// fails), pushes the branch to origin (exit 13) and prints the commit.
+// commits it as $3 <$4> with the message $5 unless the file is unchanged
+// (exit 12 when any of that fails), pushes the branch to origin (exit 13)
+// and prints the head.
 const commitScript = `cd repo && git checkout --quiet -B "$0" && mkdir -p "$(dirname -- "$1")" && printf '%s' "$2" > "$1" &&
-git add -- "$1" && git -c user.name="$3" -c user.email="$4" commit --quiet -m "$5" || exit 12
+git add -- "$1" && { git diff --cached --quiet || git -c user.name="$3" -c user.email="$4" commit --quiet -m "$5"; } || exit 12
 git push --quiet origin "HEAD:refs/heads/$0" || exit 13
 git rev-parse HEAD`
 
@@ -545,6 +545,10 @@ func (h *Handlers) compose(ctx context.Context, workspaceID string, id int64, re
 	}
 	e := entryOf(rec, usernameOf(ctx, h.DB.SqlDB, rec.AnswererID))
 	slug := Slug(e.title)
+	taken, err := h.taken(ctx, workspaceID, id)
+	if err != nil {
+		return failedAt(stepWrite, err)
+	}
 	var file, text, content string
 	switch rec.Form {
 	case asks.FormADR:
@@ -552,7 +556,13 @@ func (h *Handlers) compose(ctx context.Context, workspaceID string, id int64, re
 		if err != nil {
 			return failedAt(stepWrite, err)
 		}
-		num := NextADR(strings.Fields(out))
+		names := strings.Fields(out)
+		for p := range taken {
+			if dir, name := path.Split(p); dir == adrDir+"/" {
+				names = append(names, name)
+			}
+		}
+		num := NextADR(names)
 		file, text = adrDir+"/"+num+"-"+slug+".md", e.adrText(num)
 		content = text
 	case asks.FormSteering:
@@ -563,7 +573,10 @@ func (h *Handlers) compose(ctx context.Context, workspaceID string, id int64, re
 		file, text = steeringPath, e.steeringLine()
 		content = steeringWith(old, exists, text)
 	default:
-		file, text = decisionDir+"/"+date(e.at)+"-"+slug+".md", e.decisionText()
+		if file, err = b.free(ctx, decisionDir+"/"+date(e.at)+"-"+slug, taken); err != nil {
+			return err
+		}
+		text = e.decisionText()
 		content = text
 	}
 	branch := "rule-" + strconv.FormatInt(id, 10)
@@ -571,12 +584,12 @@ func (h *Handlers) compose(ctx context.Context, workspaceID string, id int64, re
 	if err != nil {
 		return err
 	}
-	change, err := h.openChange(ctx, tg, branch, "Rule: "+e.title, text)
+	change, err := h.openChange(ctx, tg, branch, cut("Rule: "+e.title, maxTitleRunes), text)
 	if err != nil {
 		return failedAt(stepChange, err)
 	}
 	version := h.versionOf(ctx, tg, change, head)
-	return events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
+	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		d, err := decisions.Create(ctx, tx, decisions.New{
 			Kind: decisions.KindRule, TaskNumber: rec.Ask.TaskNumber, ItemRef: rec.Ask.ItemRef,
 			Title: cut("Record rule: "+e.title, maxTitleRunes), Body: decisionBody(file, text), To: rec.AnswererID,
@@ -587,6 +600,58 @@ func (h *Handlers) compose(ctx context.Context, workspaceID string, id int64, re
 		return store(ctx, tx, id, map[string]any{"path": file, "branch": branch, "change": changeJSON(change),
 			"text": text, "head_sha": head, "hub_version": version, "decision_id": d.ID})
 	})
+	if err != nil && change != nil {
+		h.dropChange(ctx, tg, change.Number)
+	}
+	return err
+}
+
+// taken answers the paths of the workspace's rules other than id that
+// are not discarded: an open rule holds its file as the default branch
+// holds a landed one's.
+func (h *Handlers) taken(ctx context.Context, workspaceID string, id int64) (map[string]bool, error) {
+	rows, err := h.DB.SqlDB.QueryContext(ctx, `SELECT COALESCE(path, '') FROM outpost_rules
+		WHERE workspace_id = ? AND id <> ? AND state <> ?`, workspaceID, id, StateDiscarded)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if p != "" {
+			out[p] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// free answers base.md, or base-2.md, base-3.md and on, the first that
+// neither the clone nor another rule holds.
+func (b *box) free(ctx context.Context, base string, taken map[string]bool) (string, error) {
+	for n := 1; ; n++ {
+		file := base + ".md"
+		if n > 1 {
+			file = fmt.Sprintf("%s-%d.md", base, n)
+		}
+		if taken[file] {
+			continue
+		}
+		if _, exists, err := b.read(ctx, file); err != nil || !exists {
+			return file, err
+		}
+	}
+}
+
+// dropChange abandons the change a rule that failed opened, logging a
+// failure: nothing else would ever close it.
+func (h *Handlers) dropChange(ctx context.Context, tg target, number int) {
+	if err := tg.hub.AbandonChange(context.WithoutCancel(ctx), number); err != nil {
+		h.log().Warn("rules: abandoning the change of a rule not written", "change", number, "error", err)
+	}
 }
 
 // decisionBody is a rule decision's body: the path, a blank line and the
@@ -614,6 +679,7 @@ func (h *Handlers) openChange(ctx context.Context, tg target, branch, title, bod
 		return nil, err
 	}
 	if err := tg.hub.MarkReady(ctx, c); err != nil {
+		h.dropChange(ctx, tg, c.Number)
 		return nil, err
 	}
 	return &Change{Number: c.Number, URL: c.URL, NodeID: c.NodeID}, nil

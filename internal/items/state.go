@@ -201,10 +201,24 @@ func Next(state, hold, event string) (string, string, error) {
 // before and after the event.
 type StateFunc func(ctx context.Context, n int64, from, to, event string)
 
+// StateTxFunc is told of every move of an item inside the moving
+// transaction: its writes commit or roll back with the move, and its
+// error rolls the move back.
+type StateTxFunc func(ctx context.Context, tx *sql.Tx, n int64, from, to, event string) error
+
 var subscribers = struct {
-	mu  sync.Mutex
-	fns []StateFunc
+	mu    sync.Mutex
+	fns   []StateFunc
+	txFns []StateTxFunc
 }{}
+
+// OnStateTx adds fn to the functions every move of an item calls in its
+// transaction, before those OnState added.
+func OnStateTx(fn StateTxFunc) {
+	subscribers.mu.Lock()
+	defer subscribers.mu.Unlock()
+	subscribers.txFns = append(subscribers.txFns, fn)
+}
 
 // OnState adds fn to the functions every move of an item calls, in the
 // order they were added.
@@ -269,7 +283,13 @@ func Move(ctx context.Context, tx *sql.Tx, n int64, event string) error {
 	}
 	subscribers.mu.Lock()
 	fns := append([]StateFunc(nil), subscribers.fns...)
+	txFns := append([]StateTxFunc(nil), subscribers.txFns...)
 	subscribers.mu.Unlock()
+	for _, fn := range txFns {
+		if err := fn(ctx, tx, n, state, to, event); err != nil {
+			return err
+		}
+	}
 	for _, fn := range fns {
 		fn(ctx, n, state, to, event)
 	}

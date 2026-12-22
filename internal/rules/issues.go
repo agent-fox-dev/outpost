@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/agent-fox-dev/outpost/internal/audit"
@@ -13,7 +12,6 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/items"
-	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/workspaces"
 )
 
@@ -39,14 +37,13 @@ const (
 )
 
 func init() {
-	items.OnState(issueMoved)
+	items.OnStateTx(issueMoved)
 }
 
-// issueMoved queues what the item's issue is told of a move: its plan
-// approved (planning -approved-> ready), done, reverted or abandoned. The
-// callback runs inside the moving transaction, so a goroutine queues it
-// once that commits. A move with no database in its context is not told.
-func issueMoved(ctx context.Context, n int64, from, to, event string) {
+// issueMoved queues, in the moving transaction, what the item's issue is
+// told of a move: its plan approved (planning -approved-> ready), done,
+// reverted or abandoned. A move rolled back tells nothing.
+func issueMoved(ctx context.Context, tx *sql.Tx, n int64, from, to, event string) error {
 	var what string
 	switch {
 	case from == items.StatePlanning && event == items.EventApproved && to == items.StateReady:
@@ -58,18 +55,9 @@ func issueMoved(ctx context.Context, n int64, from, to, event string) {
 	case to == items.StateAbandoned:
 		what = toldAbandoned
 	default:
-		return
+		return nil
 	}
-	db := tasks.DB(ctx)
-	if db == nil {
-		return
-	}
-	at := clock.From(ctx)().UTC()
-	go func() {
-		if err := queueIssue(context.WithoutCancel(ctx), db, n, what, at); err != nil {
-			slog.Warn("rules: queueing an issue update", "item", n, "error", err)
-		}
-	}()
+	return queueIssue(ctx, tx, n, what, clock.From(ctx)().UTC())
 }
 
 // told is an item as its issue is told of it.
@@ -81,67 +69,60 @@ type told struct {
 	abandonBy string
 }
 
-// queueIssue queues the update of item n's issue for what it was told at
-// at: none for an item without an issue or on plain Git, and the plan's
-// comment once per item. GitHub's done is a comment whose close is queued
-// once it is sent; Parley's is one close carrying the comment.
-func queueIssue(ctx context.Context, db *sql.DB, n int64, what string, at time.Time) error {
-	return events.WithTx(ctx, db, func(tx *sql.Tx) error {
-		// A write first: it waits for the moving transaction to commit, so
-		// the reads after it see the move.
-		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET abandoned_by = abandoned_by WHERE number = ?`, n); err != nil {
+// queueIssue queues in tx the update of item n's issue for what it was
+// told at at: none for an item without an issue or on plain Git, and the
+// plan's comment once per item. GitHub's done is a comment whose close is
+// queued once it is sent; Parley's is one close carrying the comment.
+func queueIssue(ctx context.Context, tx *sql.Tx, n int64, what string, at time.Time) error {
+	var it told
+	err := tx.QueryRowContext(ctx, `SELECT w.hub, i.issue, i.change, i.landed_sha, i.abandoned_by
+		FROM outpost_items i JOIN outpost_workspaces w ON w.id = i.workspace_id WHERE i.number = ?`, n).
+		Scan(&it.hub, &it.issue, &it.change, &it.landed, &it.abandonBy)
+	if err != nil || !it.issue.Valid || it.hub == hub.KindGit {
+		return err
+	}
+	var ref struct {
+		Number int64 `json:"number"`
+	}
+	if json.Unmarshal([]byte(it.issue.String), &ref) != nil || ref.Number == 0 {
+		return nil
+	}
+	var change struct {
+		Number int `json:"number"`
+	}
+	if it.change.Valid {
+		_ = json.Unmarshal([]byte(it.change.String), &change)
+	}
+	kind, thenClose := updateComment, false
+	var body string
+	switch what {
+	case toldPlans:
+		var sent int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM outpost_issue_updates WHERE item_number = ? AND told = ?`,
+			n, toldPlans).Scan(&sent); err != nil || sent > 0 {
 			return err
 		}
-		var it told
-		err := tx.QueryRowContext(ctx, `SELECT w.hub, i.issue, i.change, i.landed_sha, i.abandoned_by
-			FROM outpost_items i JOIN outpost_workspaces w ON w.id = i.workspace_id WHERE i.number = ?`, n).
-			Scan(&it.hub, &it.issue, &it.change, &it.landed, &it.abandonBy)
-		if err != nil || !it.issue.Valid || it.hub == hub.KindGit {
-			return err
+		body = fmt.Sprintf("Outpost item %d plans this", n)
+		if change.Number != 0 {
+			body += fmt.Sprintf(": change %d", change.Number)
 		}
-		var ref struct {
-			Number int64 `json:"number"`
+	case toldDone:
+		body = fmt.Sprintf("Done in change %d, commit %s", change.Number, short(it.landed))
+		if it.hub == hub.KindGitHub {
+			thenClose = true
+		} else {
+			kind = updateClose
 		}
-		if json.Unmarshal([]byte(it.issue.String), &ref) != nil || ref.Number == 0 {
-			return nil
+	case toldReverted:
+		body = "Reverted: the health check failed on " + short(it.landed)
+	case toldAbandoned:
+		by := "Outpost"
+		if it.abandonBy != "" {
+			by = usernameOf(ctx, tx, it.abandonBy)
 		}
-		var change struct {
-			Number int `json:"number"`
-		}
-		if it.change.Valid {
-			_ = json.Unmarshal([]byte(it.change.String), &change)
-		}
-		kind, thenClose := updateComment, false
-		var body string
-		switch what {
-		case toldPlans:
-			var sent int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM outpost_issue_updates WHERE item_number = ? AND told = ?`,
-				n, toldPlans).Scan(&sent); err != nil || sent > 0 {
-				return err
-			}
-			body = fmt.Sprintf("Outpost item %d plans this", n)
-			if change.Number != 0 {
-				body += fmt.Sprintf(": change %d", change.Number)
-			}
-		case toldDone:
-			body = fmt.Sprintf("Done in change %d, commit %s", change.Number, short(it.landed))
-			if it.hub == hub.KindGitHub {
-				thenClose = true
-			} else {
-				kind = updateClose
-			}
-		case toldReverted:
-			body = "Reverted: the health check failed on " + short(it.landed)
-		case toldAbandoned:
-			by := "Outpost"
-			if it.abandonBy != "" {
-				_ = tx.QueryRowContext(ctx, `SELECT username FROM users WHERE id = ?`, it.abandonBy).Scan(&by)
-			}
-			body = "Abandoned by " + by
-		}
-		return queueUpdate(ctx, tx, n, ref.Number, what, kind, body, thenClose, at)
-	})
+		body = "Abandoned by " + by
+	}
+	return queueUpdate(ctx, tx, n, ref.Number, what, kind, body, thenClose, at)
 }
 
 // queueUpdate queues one update of the issue, due at at.

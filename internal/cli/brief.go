@@ -80,18 +80,25 @@ func newStatsCmd() *cobra.Command {
 
 func printStats(w io.Writer, v any) {
 	m, _ := v.(map[string]any)
-	fmt.Fprintf(w, "tasks created: %s\ntasks finished: %s\n", field(m["tasks"], "created"), field(m["tasks"], "finished"))
-	fmt.Fprintf(w, "items created: %s\nitems done: %s\nitems abandoned: %s\nitems reverted: %s\n",
-		field(m["items"], "created"), field(m["items"], "done"), field(m["items"], "abandoned"), field(m["items"], "reverted"))
-	fmt.Fprintf(w, "landings: %s\n", field(v, "landings"))
-	fmt.Fprintf(w, "tokens: %s in, %s out\n", field(m["tokens"], "input"), field(m["tokens"], "output"))
+	fmt.Fprintf(w, "tasks created: %d\ntasks finished: %d\n", count(m["tasks"], "created"), count(m["tasks"], "finished"))
+	fmt.Fprintf(w, "items created: %d\nitems done: %d\nitems abandoned: %d\nitems reverted: %d\n",
+		count(m["items"], "created"), count(m["items"], "done"), count(m["items"], "abandoned"), count(m["items"], "reverted"))
+	fmt.Fprintf(w, "landings: %d\n", count(v, "landings"))
+	fmt.Fprintf(w, "tokens: %d in, %d out\n", count(m["tokens"], "input"), count(m["tokens"], "output"))
 	members, _ := m["by_member"].([]any)
 	for _, mem := range members {
-		tokens, _ := mem.(map[string]any)["tokens"].(map[string]any)
-		in, _ := tokens["input"].(float64)
-		out, _ := tokens["output"].(float64)
-		fmt.Fprintf(w, "%s: %d tokens\n", field(mem.(map[string]any)["user"], "username"), int64(in+out))
+		tokens := mem.(map[string]any)["tokens"]
+		fmt.Fprintf(w, "%s: %d tokens\n", field(mem.(map[string]any)["user"], "username"), count(tokens, "input")+count(tokens, "output"))
 	}
+}
+
+// count is the whole number at the key of the JSON object v, 0 for none:
+// JSON numbers decode as float64, which field would print in exponent
+// form from a million on.
+func count(v any, key string) int64 {
+	m, _ := v.(map[string]any)
+	n, _ := m[key].(float64)
+	return int64(n)
 }
 
 // newRulesCmd returns `outpost rules land <id>`, which lands an approved

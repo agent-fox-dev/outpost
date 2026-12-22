@@ -1195,9 +1195,12 @@ from an issue keeps that issue told.
   `steering` and `decision` (400 `record form must be adr, steering or
   decision`; 400 `record does not apply to a rule decision`). After the
   answer, Outpost writes the rule in a one-shot container of the
-  workspace's image: an ADR `docs/adr/<NNNN>-<slug>.md` (the next number,
-  `Status: accepted`, the question as its context, the answer as its
-  decision), a line of `.specs/steering.md`, or `docs/decisions/<date>-<slug>.md`.
+  workspace's image: an ADR `docs/adr/<NNNN>-<slug>.md` (the next number
+  that neither the default branch nor another open rule holds, `Status:
+  accepted`, the decision's body or the request's question as its
+  context, the answer as its decision), a line of `.specs/steering.md`, or
+  `docs/decisions/<date>-<slug>.md` (`-2`, `-3` and on when that file is
+  taken).
   It commits it as `Outpost <outpost@outpost.invalid>` with `docs: record
   <form> <slug>` on the branch `rule-<id>` (on Parley in the fork
   `<repo>--r<id>`), opens a change ready for review on Parley and GitHub,
@@ -1222,8 +1225,12 @@ from an issue keeps that issue told.
   leaves it `landed` with `landed; push to origin failed: <reason>`.
   `revise` needs the new text as its comment (400 `revise needs the new
   text as its comment`): Outpost commits the revised text on the same
-  branch and asks a new rule decision. `discard` abandons the change and
-  marks the rule `discarded`. `POST /api/v1/rules/{id}/land`, by the
+  branch and asks a new rule decision; a revise that fails leaves `rule
+  <id> not revised: <reason>` and asks again with the text as it was.
+  `discard` abandons the change and marks the rule `discarded`; a change
+  the hub keeps open leaves `rule <id> discarded; change <n> not closed:
+  <reason>`. A rule decision stays open when its task is archived, and
+  stays in its author's inbox and brief. `POST /api/v1/rules/{id}/land`, by the
   author, lands an `approved` rule again or retries a pending push of a
   landed one (409 `rule is landed`, 409 `rule is not approved`).
 - **The daily brief.** `PATCH /api/v1/me/brief` `{time, tz}` sets the
@@ -1253,8 +1260,8 @@ from an issue keeps that issue told.
   count in `tokens` only. 400 `days must be 1 to 90`, 404 `workspace not
   found`.
 - **Issues.** An item imported from an issue of Parley or GitHub tells it:
-  `Outpost item <n> plans this: change <c>` when its plan is approved (once
-  per item), `Done in change <c>, commit <sha7>` when it is done, closing
+  `Outpost item <n> plans this: change <c>` (without `: change <c>` for an
+  item with no change) when its plan is approved (once per item), `Done in change <c>, commit <sha7>` when it is done, closing
   the issue, `Reverted: the health check failed on <sha7>` when its
   landing is reverted, and `Abandoned by <username>` (`Outpost` for its own)
   when it is abandoned. The updates are queued and sent every 30 seconds;

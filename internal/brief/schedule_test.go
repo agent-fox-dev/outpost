@@ -34,11 +34,14 @@ func instant(y int, m time.Month, d, hh, mm int, loc *time.Location) time.Time {
 }
 
 // wantDue is the reference: the brief is due at now when now is at or
-// after the instant of now's local day and nothing was sent since it.
+// after the instant of now's local day and nothing was sent that local
+// day.
 func wantDue(hh, mm int, loc *time.Location, last, now time.Time) bool {
 	l := now.In(loc)
 	at := instant(l.Year(), l.Month(), l.Day(), hh, mm, loc)
-	return !now.Before(at) && last.Before(at)
+	ll := last.In(loc)
+	sameDay := ll.Year() == l.Year() && ll.Month() == l.Month() && ll.Day() == l.Day()
+	return !now.Before(at) && last.Before(at) && !sameDay
 }
 
 func TestBrief_Due(t *testing.T) {
@@ -93,5 +96,24 @@ func TestBrief_Due(t *testing.T) {
 	}
 	if brief.Due(brief.Settings{}, time.Time{}, utc("2026-10-25T12:00:00Z")) {
 		t.Fatal("a brief with no time is due")
+	}
+}
+
+func TestBrief_DueOncePerDay(t *testing.T) {
+	t.Parallel()
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Date(2026, 12, 22, 8, 30, 0, 0, berlin)
+	later := brief.Settings{Time: "20:00", TZ: "Europe/Berlin"}
+	if brief.Due(later, sent, time.Date(2026, 12, 22, 20, 0, 0, 0, berlin)) {
+		t.Fatal("a brief moved later in the day is sent a second time that day")
+	}
+	if !brief.Due(later, sent, time.Date(2026, 12, 23, 20, 0, 0, 0, berlin)) {
+		t.Fatal("a brief moved later is not sent the next day")
+	}
+	if brief.Due(brief.Settings{Time: "20:00", TZ: "Asia/Kolkata"}, sent, time.Date(2026, 12, 22, 20, 0, 0, 0, berlin)) {
+		t.Fatal("a brief moved to a later zone is sent a second time that local day")
 	}
 }

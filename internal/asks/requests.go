@@ -410,28 +410,8 @@ func (h *Handlers) answer(c echo.Context) error {
 		return err
 	}
 	ctx := c.Request().Context()
-	a, err := Load(ctx, h.DB.SqlDB, c.Param("id"))
-	if errors.Is(err, ErrNotFound) || (err == nil && a.Type != TypeRequest) {
-		return echo.NewHTTPError(http.StatusNotFound, MsgRequestNotFound)
-	}
+	a, err := h.answerable(ctx, c.Param("id"), me)
 	if err != nil {
-		return err
-	}
-	if a.ToID != me {
-		// A Driver of the task answers what is addressed to its owner,
-		// unless only the addressee may.
-		if addresseeOnly(a.Source) {
-			return echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
-		}
-		ok, err := tasks.AnswersFor(ctx, h.DB.SqlDB, a.TaskNumber, a.ToID, me)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
-		}
-	}
-	if err := refuseClosed(a.State); err != nil {
 		return err
 	}
 	fields, err := team.ReadObject(c)
@@ -502,6 +482,32 @@ func (h *Handlers) answer(c echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusOK, v)
+}
+
+// answerable loads the open request id that me may answer: its
+// addressee, or a Driver of its task answering for the owner unless only
+// the addressee may.
+func (h *Handlers) answerable(ctx context.Context, id, me string) (Ask, error) {
+	a, err := Load(ctx, h.DB.SqlDB, id)
+	if errors.Is(err, ErrNotFound) || (err == nil && a.Type != TypeRequest) {
+		return Ask{}, echo.NewHTTPError(http.StatusNotFound, MsgRequestNotFound)
+	}
+	if err != nil {
+		return Ask{}, err
+	}
+	if a.ToID != me {
+		if addresseeOnly(a.Source) {
+			return Ask{}, echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
+		}
+		ok, err := tasks.AnswersFor(ctx, h.DB.SqlDB, a.TaskNumber, a.ToID, me)
+		if err != nil {
+			return Ask{}, err
+		}
+		if !ok {
+			return Ask{}, echo.NewHTTPError(http.StatusForbidden, "this request is addressed to "+a.ToUsername)
+		}
+	}
+	return a, refuseClosed(a.State)
 }
 
 // AnswerHandler takes the answer to a request in place of the message to

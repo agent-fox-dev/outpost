@@ -302,9 +302,7 @@ func Build(ctx context.Context, db *sql.DB, userID string, now time.Time) (Brief
 	moves.Close()
 
 	open, err := db.QueryContext(ctx, `SELECT a.type, a.id, a.text FROM outpost_asks a
-		WHERE a.state = ? AND a.to_id = ? AND NOT EXISTS
-		(SELECT 1 FROM outpost_tasks x WHERE x.number = a.task_number AND x.archived_at IS NOT NULL)
-		ORDER BY a.created_at, a.rowid`, asks.StateOpen, userID)
+		WHERE a.state = ? AND a.to_id = ? AND `+asks.Live+` ORDER BY a.created_at, a.rowid`, asks.StateOpen, userID)
 	if err != nil {
 		return Brief{}, err
 	}

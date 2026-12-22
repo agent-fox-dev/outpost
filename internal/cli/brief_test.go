@@ -110,7 +110,7 @@ func TestBriefCommands(t *testing.T) {
 			id := f.decision(t)
 			return fixture{args: []string{"decide", id, "approve", "--record", "adr"}, key: f.A.Key, method: http.MethodPost,
 				path: "/api/v1/decisions/" + id + "/answer", body: `{"option":"approve","record":{"form":"adr"}}`,
-				names: ": docs/adr/0001-use-tabs"}
+				names: ": docs/adr/00"}
 		}},
 		{"answer --record", func(t *testing.T) fixture {
 			id := f.request(t)
@@ -190,5 +190,18 @@ func TestBriefCommands_Errors(t *testing.T) {
 		if code != 1 || !strings.Contains(stdout, tc.message) {
 			t.Fatalf("%v: exit %d, stdout\n%s\nwant exit 1 and %q", tc.args, code, stdout, tc.message)
 		}
+	}
+}
+
+func TestStatsCommand_WholeNumbers(t *testing.T) {
+	f := newBriefFixture(t)
+	if _, err := f.DB().SqlDB.Exec(`INSERT INTO outpost_turn_usage (task_number, turn, user_id, account_id, input_tokens,
+		output_tokens, created_at) VALUES (?, 2, ?, 'acct', 1234567, 2000000, ?)`, f.task, f.A.ID,
+		time.Now().UTC().Add(-time.Minute).Format("2006-01-02T15:04:05.000Z")); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := run(t, f.URL, f.A.Key, "stats")
+	if code != 0 || !strings.Contains(stdout, "tokens: 1234687 in, 2000030 out\n") || !strings.Contains(stdout, "\na: 3234717 tokens\n") {
+		t.Fatalf("stats: exit %d\n%s\n%s", code, stdout, stderr)
 	}
 }

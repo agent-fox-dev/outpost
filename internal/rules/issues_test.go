@@ -295,3 +295,27 @@ func TestIssues_Retry(t *testing.T) {
 		t.Fatalf("on g: %d comments, %d closes, notices %q; want 1, 4 and one notice", comments, closes, n)
 	}
 }
+
+func TestIssues_RolledBackMove(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	n := f.issued(t, "p", 7, items.StateImplementing)
+	tx, err := f.s.DB().SqlDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := items.Abandon(f.ctx(), tx, n, f.a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	f.settle(t)
+	f.runIssues(t)
+	if got := f.issueRequests("p"); len(got) != 0 {
+		t.Fatalf("a rolled-back abandon told the issue %+v", got)
+	}
+	if got := f.count(t, `SELECT COUNT(*) FROM outpost_item_moves WHERE item_number = ?`, n); got != 0 {
+		t.Fatalf("a rolled-back abandon left %d moves", got)
+	}
+}
