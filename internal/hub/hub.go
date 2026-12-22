@@ -203,6 +203,10 @@ type Policy struct {
 	Revision int
 	Default  Requirement
 	Rules    []Rule
+	// ItemsReason is why the hub allows no work items whatever the policy
+	// requires: on GitLab a project that does not merge with merge
+	// commits; "" on every other hub.
+	ItemsReason string
 }
 
 // Missing names the requirements that lack one of Outpost's checks: the

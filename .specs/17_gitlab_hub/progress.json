@@ -3,7 +3,7 @@
   "spec_id": "17",
   "spec_name": "gitlab_hub",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-22T03:44:48Z",
   "activation": {
     "profile": "full",
     "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
@@ -15,7 +15,51 @@
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/hub:TestGitLab_Reads",
+              "failed": {
+                "at": "2026-12-22T03:36:08Z",
+                "tree": "a17e0b6848148d17c21cb6edd6c78cb71d0332d7",
+                "commit": "406bb367e07dddd32387dc05e15358b7b3771278",
+                "patch": "1909e1fcf5156be874b6ac60d6476652edf5b31767fa753e26e1cdabf4fe0b78"
+              },
+              "passed": {
+                "at": "2026-12-22T03:44:47Z",
+                "tree": "3c54bddfb250a50ffc940483b6c246d5133960de"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/hub/gitlab_test.go",
+              "red": "6611a7467d49792fc5bf8d4315ac0e460ededcb79742e8907dae800d21b5b375"
+            },
+            {
+              "path": "internal/testutil/fakegitlab/fakegitlab.go",
+              "red": "8a24505722f7a449218078f6dd033ad09db4713035485ef18a2b1eb9e25f80d9"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/hub/gitlab.go",
+          "sha256": "213881a49a1a55fcc4bb1d6183b91c326add7473f1e7c6a8a1a31bb2215c0bed"
+        },
+        {
+          "path": "internal/hub/gitlab_test.go",
+          "sha256": "6611a7467d49792fc5bf8d4315ac0e460ededcb79742e8907dae800d21b5b375"
+        },
+        {
+          "path": "internal/testutil/fakegitlab/fakegitlab.go",
+          "sha256": "8a24505722f7a449218078f6dd033ad09db4713035485ef18a2b1eb9e25f80d9"
+        }
+      ]
     },
     {
       "id": 2,
