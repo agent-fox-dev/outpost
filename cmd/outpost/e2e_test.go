@@ -1468,7 +1468,7 @@ func itemServing(t *testing.T) (*joinedTeam, string, string) {
 	volumes := t.TempDir()
 	path := agenttest.Install(t) + string(os.PathListSeparator) + agenttest.InstallSpeca(t).Dir
 	j := startAndJoinWith(t, localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH="+path, "OUTPOST_LOCAL_VOLUME_ROOT="+volumes,
-		"OUTPOST_ITEM_TICK=50ms", "TMPDIR="+volumes)
+		"OUTPOST_ITEM_TICK=50ms", "OUTPOST_ISSUE_TICK=50ms", "TMPDIR="+volumes)
 	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
 	cliJSON(t, j, j.memberKey, "credential-mine\n", nil, "accounts", "add", "--agent", "claude-code", "--kind", "api_key", "--name", "mine")
 	return j, adminKey, volumes
@@ -1929,5 +1929,96 @@ func TestE2E_Spawn(t *testing.T) {
 	})
 	if n := results(); n != 1 {
 		t.Fatalf("task 1 holds %d results of task 2, want 1", n)
+	}
+}
+
+// parleyItems registers the Parley workspace web, holding the spec root
+// and requiring Outpost's checks, and answers its hub.
+func parleyItems(t *testing.T, j *joinedTeam, adminKey, health string) *fakeparley.Hub {
+	t.Helper()
+	p := fakeparley.New(t)
+	p.AddWorkspace(t, "web").Commit(t, gitrepo.DefaultBranch, e2eSpecRoot, "add the spec root")
+	p.SetPolicy("web", fakeparley.Policy{Revision: 1, Default: fakeparley.Requirement{Checks: outpostChecks, FreshChecks: true}})
+	var w workspaceView
+	cliJSON(t, j, adminKey, p.Token()+"\n", &w, "workspaces", "register", "web", "--hub", "parley", "--repo", "web",
+		"--hub-url", p.URL(), "--default-branch", "main", "--health", health, "--image", "outpost-test-git")
+	if !w.ItemsAllowed {
+		t.Fatalf("the workspace takes no items: %s", w.ItemsReason)
+	}
+	return p
+}
+
+func TestE2E_RecordRule(t *testing.T) {
+	j, adminKey, _ := itemServing(t)
+	p := parleyItems(t, j, adminKey, "test -f README.md")
+	text := filepath.Join(t.TempDir(), "item.md")
+	if err := os.WriteFile(text, []byte("Greet the reader by name.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliJSON(t, j, j.memberKey, "", nil, "items", "create", "web", "--kind", "feature", "--title", "Greet", "--text-file", text)
+	var plan []string
+	awaitStored(t, "the plan decision", func() bool { plan = inboxDecisions(t, j); return len(plan) == 1 })
+
+	// The answer, recorded as a decision rule, opens the rule decision.
+	code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", plan[0], "revise", "--comment", "keep it small", "--record", "decision")
+	if code != 0 || !strings.Contains(stdout, "rule 1: docs/decisions/") {
+		t.Fatalf("outpost decide --record: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	ruleDecision := storedQuery(t, j, `SELECT decision_id FROM outpost_rules WHERE id = 1`)
+	var inbox []string
+	awaitStored(t, "the rule decision in the inbox", func() bool {
+		inbox = inboxDecisions(t, j)
+		return slices.Contains(inbox, ruleDecision)
+	})
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", ruleDecision, "approve"); code != 0 {
+		t.Fatalf("outpost decide <rule> approve: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	awaitStored(t, "rule 1 landed", func() bool {
+		return storedQuery(t, j, `SELECT state FROM outpost_rules WHERE id = 1`) == "landed"
+	})
+	path := storedQuery(t, j, `SELECT path FROM outpost_rules WHERE id = 1`)
+	cmd := exec.Command("git", "-C", p.Repo("web").Dir, "show", "main:"+path)
+	cmd.Env = gitrepo.Env()
+	out, err := cmd.Output()
+	if err != nil || !strings.Contains(string(out), "Answer: revise") || !strings.Contains(string(out), "keep it small") {
+		t.Fatalf("main's %s: %v\n%s", path, err, out)
+	}
+	if !strings.HasPrefix(path, "docs/decisions/"+time.Now().UTC().Format("2006-01-02")+"-") {
+		t.Fatalf("the rule's path is %s", path)
+	}
+}
+
+func TestE2E_IssueFollows(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	p := parleyItems(t, j, adminKey, "test -f README.md")
+	p.AddIssue("web", fakeparley.Issue{Number: 7, Title: "Greet by name", Body: "The greeting names nobody."})
+	writeScripts(t, volumes, 1, map[string]any{
+		agenttest.AfImplFile: []agenttest.AfImpl{{Files: map[string]*string{"greeting.txt": agenttest.Text("hello\n")}, Done: true}},
+		agenttest.GateFile:   []agenttest.Gate{{Verdict: "pass"}},
+		agenttest.ReviewFile: []agenttest.ReviewAnswer{{Verdict: "agree"}},
+	})
+	var created itemView
+	cliJSON(t, j, j.memberKey, "", &created, "items", "import", "web", "7", "--kind", "defect")
+	var plan []string
+	awaitStored(t, "the plan decision", func() bool { plan = inboxDecisions(t, j); return len(plan) == 1 })
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", plan[0], "approve"); code != 0 {
+		t.Fatalf("outpost decide: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	waitItem(t, j, created.Number, "done")
+
+	change := storedQuery(t, j, `SELECT json_extract(change, '$.number') FROM outpost_items WHERE number = ?`, created.Number)
+	sha := p.Repo("web").Head("main")
+	var comments, closes []fakeparley.Request
+	awaitStored(t, "issue 7 commented on and closed", func() bool {
+		comments, closes = p.RequestsTo(fakeparley.RouteCommentIssue), p.RequestsTo(fakeparley.RouteCloseIssue)
+		return len(comments) == 1 && len(closes) == 1
+	})
+	if want := fmt.Sprintf(`{"body":"Outpost item %d plans this: change %s"}`, created.Number, change); string(comments[0].Body) != want ||
+		!strings.HasSuffix(comments[0].Path, "/issues/7/comments") {
+		t.Fatalf("the plan comment is %s %s, want %s", comments[0].Path, comments[0].Body, want)
+	}
+	if want := fmt.Sprintf(`{"comment":"Done in change %s, commit %s"}`, change, sha[:7]); string(closes[0].Body) != want ||
+		closes[0].Status != http.StatusOK || !strings.HasSuffix(closes[0].Path, "/issues/7/close") {
+		t.Fatalf("the close is %s %s (%d), want %s", closes[0].Path, closes[0].Body, closes[0].Status, want)
 	}
 }

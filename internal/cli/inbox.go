@@ -52,35 +52,46 @@ func printInbox(w io.Writer, v any) {
 // newAnswerCmd returns `outpost answer <id> <answer>`, which answers a
 // request.
 func newAnswerCmd() *cobra.Command {
-	return &cobra.Command{
+	var record string
+	cmd := &cobra.Command{
 		Use:   "answer <id> <answer>",
 		Short: "Answer a request a task asked you",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return call(cmd, http.MethodPost, "/requests/"+url.PathEscape(args[0])+"/answer", map[string]any{"answer": args[1]},
-				func(w io.Writer, v any) { fmt.Fprintf(w, "answered %s\n", field(v, "id")) })
+			body := recordBody(cmd, map[string]any{"answer": args[1]}, record)
+			return call(cmd, http.MethodPost, "/requests/"+url.PathEscape(args[0])+"/answer", body,
+				func(w io.Writer, v any) {
+					fmt.Fprintf(w, "answered %s\n", field(v, "id"))
+					printRule(w, v)
+				})
 		},
 	}
+	cmd.Flags().StringVar(&record, "record", "", "also record the answer as a rule: adr, steering or decision")
+	return cmd
 }
 
 // newDecideCmd returns `outpost decide <id> <option>`, which answers a
 // decision.
 func newDecideCmd() *cobra.Command {
-	var comment string
+	var comment, record string
 	cmd := &cobra.Command{
 		Use:   "decide <id> <option>",
 		Short: "Answer a decision with one of its options",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]any{"option": args[1]}
+			body := recordBody(cmd, map[string]any{"option": args[1]}, record)
 			if cmd.Flags().Changed("comment") {
 				body["comment"] = comment
 			}
 			return call(cmd, http.MethodPost, "/decisions/"+url.PathEscape(args[0])+"/answer", body,
-				func(w io.Writer, v any) { fmt.Fprintf(w, "decided %s: %s\n", field(v, "id"), field(v, "option")) })
+				func(w io.Writer, v any) {
+					fmt.Fprintf(w, "decided %s: %s\n", field(v, "id"), field(v, "option"))
+					printRule(w, v)
+				})
 		},
 	}
 	cmd.Flags().StringVar(&comment, "comment", "", "a comment, at most 2000 characters")
+	cmd.Flags().StringVar(&record, "record", "", "also record the answer as a rule: adr, steering or decision")
 	return cmd
 }
 

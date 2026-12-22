@@ -44,8 +44,9 @@ type Decision struct {
 }
 
 // New is a decision to create. To is a user id: the approver of an
-// approval, the addressee of an item's decision, and given for no other;
-// a task's other decisions go to the task's owner.
+// approval, the author of a rule, the addressee of an item's decision,
+// and given for no other; a task's other decisions go to the task's
+// owner.
 type New struct {
 	Kind       string
 	TaskNumber int64
@@ -92,6 +93,34 @@ func OnAnswer(kind string, h func(ctx context.Context, d Decision, a Answer) err
 		handlers.m[kind] = h
 	}
 	return prev
+}
+
+// Validator refuses an answer of its kind before it is stored, with the
+// message of a 400.
+type Validator func(a Answer) error
+
+var validators = struct {
+	mu sync.Mutex
+	m  map[string]Validator
+}{m: map[string]Validator{}}
+
+// OnValidate makes fn check every answer of the kind before it is
+// stored: its error refuses the answer with 400 and its message.
+func OnValidate(kind string, fn func(a Answer) error) {
+	validators.mu.Lock()
+	defer validators.mu.Unlock()
+	if fn == nil {
+		delete(validators.m, kind)
+	} else {
+		validators.m[kind] = fn
+	}
+}
+
+// validatorOf is the kind's validator, nil for none.
+func validatorOf(kind string) Validator {
+	validators.mu.Lock()
+	defer validators.mu.Unlock()
+	return validators.m[kind]
 }
 
 // handlerOf is the kind's handler, nil for none.
@@ -141,10 +170,10 @@ func Create(ctx context.Context, tx *sql.Tx, n New) (Decision, error) {
 		if err != nil {
 			return Decision{}, err
 		}
-		if n.To != "" && n.Kind != KindApproval {
+		if n.To != "" && !addressed(n.Kind) {
 			return Decision{}, errors.New("to applies to approval")
 		}
-		if n.Kind != KindApproval {
+		if !addressed(n.Kind) {
 			to = owner
 		}
 	}
@@ -180,12 +209,19 @@ func cut(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// checkAddressee checks the To of an approval or an item's decision.
+// addressed reports whether a task's decision of the kind goes to its To
+// rather than to the task's owner.
+func addressed(kind string) bool { return kind == KindApproval || kind == KindRule }
+
+// checkAddressee checks the To of an approval, a rule or an item's
+// decision.
 func checkAddressee(ctx context.Context, tx *sql.Tx, n New) error {
 	missing, stranger := "", ""
 	switch {
 	case n.Kind == KindApproval:
 		missing, stranger = "approval needs the member who approves", "approver is not a member"
+	case n.Kind == KindRule:
+		missing, stranger = "a rule decision needs its author", "author is not a member"
 	case n.ItemRef != "":
 		missing, stranger = "an item decision needs its addressee", "addressee is not a member"
 	default:

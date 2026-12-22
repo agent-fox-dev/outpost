@@ -49,6 +49,12 @@ const (
 	RouteMergePull = "PUT /repos/{owner}/{repo}/pulls/{number}/merge"
 	// RouteGetPull reads a pull request.
 	RouteGetPull = "GET /repos/{owner}/{repo}/pulls/{number}"
+	// RouteUpdatePull updates a pull request; {state: closed} closes it.
+	RouteUpdatePull = "PATCH /repos/{owner}/{repo}/pulls/{number}"
+	// RouteCommentIssue comments on an issue: {body}.
+	RouteCommentIssue = "POST /repos/{owner}/{repo}/issues/{number}/comments"
+	// RouteUpdateIssue updates an issue; {state: closed} closes it.
+	RouteUpdateIssue = "PATCH /repos/{owner}/{repo}/issues/{number}"
 )
 
 // DefaultToken is the credential a new API accepts.
@@ -133,6 +139,8 @@ type Pull struct {
 	URL    string
 	// Merged is whether the pull request was merged, into Base.
 	Merged bool
+	// Closed is whether the pull request was closed without a merge.
+	Closed bool
 	// MergeSHA is the merge commit of a merged pull request.
 	MergeSHA string
 }
@@ -298,6 +306,22 @@ func (h *Hub) SetError(route string, status int, message string) {
 	h.errors[route] = scripted{status: status, message: message}
 }
 
+// FailIssueClose makes every later issue update (the close) answer 500,
+// or they work again; comments are not affected.
+func (h *Hub) FailIssueClose(fail bool) {
+	status := 0
+	if fail {
+		status = http.StatusInternalServerError
+	}
+	h.SetError(RouteUpdateIssue, status, "issue updates are failing")
+}
+
+// FailPulls makes every later pull request's creation answer status,
+// or 0 to open them again.
+func (h *Hub) FailPulls(status int) {
+	h.SetError(RouteCreatePull, status, "pull requests are failing")
+}
+
 // SetDelay makes the API hold every later request of route for d before
 // answering it; 0 clears it.
 func (h *Hub) SetDelay(route string, d time.Duration) {
@@ -369,6 +393,9 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCreatePull, h.route(RouteCreatePull, h.createPull))
 	mux.HandleFunc(RouteMergePull, h.route(RouteMergePull, h.mergePull))
 	mux.HandleFunc(RouteGetPull, h.route(RouteGetPull, h.getPull))
+	mux.HandleFunc(RouteUpdatePull, h.route(RouteUpdatePull, h.updatePull))
+	mux.HandleFunc(RouteCommentIssue, h.route(RouteCommentIssue, h.commentIssue))
+	mux.HandleFunc(RouteUpdateIssue, h.route(RouteUpdateIssue, h.updateIssue))
 	mux.HandleFunc(RouteIssue, h.route(RouteIssue, h.getIssue))
 	mux.HandleFunc(RouteGraphQL, h.route(RouteGraphQL, h.graphQL))
 	mux.HandleFunc(RouteCreateStatus, h.route(RouteCreateStatus, h.createStatus))
@@ -976,6 +1003,94 @@ func (h *Hub) getPull(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Not Found")
 		return
 	}
+	answer(w, http.StatusOK, out)
+}
+
+// issueOf answers the issue of the path's number in the path's repository,
+// with the lock held; nil, the lock released and a 404 written, for none.
+func (h *Hub) issueOf(w http.ResponseWriter, r *http.Request) *Issue {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return nil
+	}
+	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.mu.Lock()
+	for i := range repo.issues {
+		if err == nil && repo.issues[i].Number == number {
+			return &repo.issues[i]
+		}
+	}
+	h.mu.Unlock()
+	fail(w, http.StatusNotFound, "Not Found")
+	return nil
+}
+
+// commentIssue takes {body}, a non-empty comment on an issue.
+func (h *Hub) commentIssue(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Body string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == "" {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	is := h.issueOf(w, r)
+	if is == nil {
+		return
+	}
+	n := is.Number
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, map[string]any{"id": 5000 + n, "body": body.Body})
+}
+
+// updateIssue takes {state: closed}, which closes the issue.
+func (h *Hub) updateIssue(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State != "closed" {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	is := h.issueOf(w, r)
+	if is == nil {
+		return
+	}
+	is.State = "closed"
+	n := is.Number
+	h.mu.Unlock()
+	answer(w, http.StatusOK, map[string]any{"number": n, "state": "closed"})
+}
+
+// updatePull takes {state: closed}, which closes the pull request.
+func (h *Hub) updatePull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State != "closed" {
+		fail(w, http.StatusUnprocessableEntity, "Validation Failed")
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var pull *Pull
+	for i := range repo.pulls {
+		if repo.pulls[i].Number == number {
+			pull = &repo.pulls[i]
+		}
+	}
+	if pull == nil {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	pull.Closed = true
+	out := map[string]any{"number": pull.Number, "state": "closed"}
+	h.mu.Unlock()
 	answer(w, http.StatusOK, out)
 }
 

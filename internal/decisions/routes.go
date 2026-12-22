@@ -31,7 +31,9 @@ const (
 	// MsgApprovalAddressee refuses a Driver an approval addressed to the
 	// task's owner.
 	MsgApprovalAddressee = "only the addressee can answer an approval"
-	maxCommentRunes      = 2000
+	// MsgRecordOnRule refuses a record on a rule decision's answer.
+	MsgRecordOnRule = "record does not apply to a rule decision"
+	maxCommentRunes = 2000
 )
 
 // The audit action and subject of an answered decision.
@@ -125,12 +127,15 @@ func (h *Handlers) show(c echo.Context) error {
 	return c.JSON(http.StatusOK, View(d))
 }
 
-// answer serves POST /decisions/:id/answer {option, comment} for the
-// decision's addressee, or a Driver of its task for a decision addressed
-// to the task's owner, except an approval, which only its addressee
-// answers: the decision is marked answered once, with the
-// audit entry decision.answer, and after the commit the kind's handler
-// runs; its error is logged and the answer stands.
+// answer serves POST /decisions/:id/answer {option, comment, record} for
+// the decision's addressee, or a Driver of its task for a decision
+// addressed to the task's owner, except an approval, which only its
+// addressee answers: the kind's validator may refuse it, then the
+// decision is marked answered once, with the audit entry
+// decision.answer, and after the commit the kind's handler runs; its
+// error is logged and the answer stands. With record {form} the answer
+// is then written down as a rule, and the view carries it as rule, null
+// when it could not be written; a rule decision takes no record.
 func (h *Handlers) answer(c echo.Context) error {
 	if info := apikit.GetAuthInfo(c); info != nil && info.CredentialType == "admin_token" {
 		return echo.NewHTTPError(http.StatusForbidden, MsgOnlyAPerson)
@@ -150,6 +155,10 @@ func (h *Handlers) answer(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if d.To.ID != me && d.Kind == KindRule {
+		// The rule lands under its author's name.
+		return echo.NewHTTPError(http.StatusForbidden, "only "+d.To.Username+" can answer this rule decision")
+	}
 	if d.To.ID != me {
 		drives, err := tasks.AnswersFor(ctx, h.DB.SqlDB, d.TaskNumber, d.To.ID, me)
 		switch {
@@ -162,8 +171,9 @@ func (h *Handlers) answer(c echo.Context) error {
 		}
 	}
 	var body struct {
-		Option  string `json:"option"`
-		Comment string `json:"comment"`
+		Option  string          `json:"option"`
+		Comment string          `json:"comment"`
+		Record  json.RawMessage `json:"record"`
 	}
 	if err := readBody(c, &body); err != nil {
 		return err
@@ -174,7 +184,19 @@ func (h *Handlers) answer(c echo.Context) error {
 	if utf8.RuneCountInString(body.Comment) > maxCommentRunes {
 		return echo.NewHTTPError(http.StatusBadRequest, MsgLongComment)
 	}
+	if d.Kind == KindRule && len(body.Record) > 0 && string(body.Record) != "null" {
+		return echo.NewHTTPError(http.StatusBadRequest, MsgRecordOnRule)
+	}
+	form, err := asks.RecordForm(body.Record)
+	if err != nil {
+		return err
+	}
 	a := Answer{Option: body.Option, Comment: body.Comment, By: me, At: clock.From(ctx)()}
+	if v := validatorOf(d.Kind); v != nil {
+		if err := v(a); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+	}
 	if err := h.record(c, d, a); err != nil {
 		return err
 	}
@@ -186,7 +208,22 @@ func (h *Handlers) answer(c echo.Context) error {
 			h.logger().Error(fmt.Sprintf("decision %s: handler failed: %v", d.ID, err))
 		}
 	}
-	return c.JSON(http.StatusOK, View(d))
+	if form == "" {
+		return c.JSON(http.StatusOK, View(d))
+	}
+	// The answer took effect; the rule is written after it, whatever
+	// becomes of it.
+	ask, err := asks.Load(ctx, h.DB.SqlDB, d.ID)
+	if err != nil {
+		return err
+	}
+	rule := asks.Record(context.WithoutCancel(ctx), asks.Recorded{Ask: ask, AnswererID: me, Answer: a.Option,
+		Comment: a.Comment, Form: form, At: a.At})
+	v, err := asks.WithRule(View(d), rule)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, v)
 }
 
 // record marks d answered with a, if it is still open, and records the

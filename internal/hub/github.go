@@ -135,6 +135,31 @@ func (g *gitHub) Land(ctx context.Context, l Land) (Landed, error) {
 	return Landed{SHA: res.SHA}, nil
 }
 
+// AbandonChange closes the pull request: PATCH .../pulls/{number}
+// {state: closed}.
+func (g *gitHub) AbandonChange(ctx context.Context, change int) error {
+	_, err := g.call.do(ctx, http.MethodPatch, g.url(fmt.Sprintf("/pulls/%d", change)), map[string]string{"state": "closed"}, nil)
+	return err
+}
+
+// CommentIssue posts {body} to the issue's comments.
+func (g *gitHub) CommentIssue(ctx context.Context, number int, body string) error {
+	_, err := g.call.do(ctx, http.MethodPost, g.url(fmt.Sprintf("/issues/%d/comments", number)), map[string]string{"body": body}, nil)
+	return err
+}
+
+// CloseIssue posts the comment, when there is one, then sets the issue's
+// state to closed.
+func (g *gitHub) CloseIssue(ctx context.Context, number int, comment string) error {
+	if comment != "" {
+		if err := g.CommentIssue(ctx, number, comment); err != nil {
+			return err
+		}
+	}
+	_, err := g.call.do(ctx, http.MethodPatch, g.url(fmt.Sprintf("/issues/%d", number)), map[string]string{"state": "closed"}, nil)
+	return err
+}
+
 // ChangeLanded reads the pull request: its merge commit once merged, ""
 // before.
 func (g *gitHub) ChangeLanded(ctx context.Context, change int) (string, error) {

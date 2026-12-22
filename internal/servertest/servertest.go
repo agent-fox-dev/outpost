@@ -29,11 +29,13 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/txsvc/apikit"
 
+	"github.com/agent-fox-dev/outpost/internal/brief"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/notify"
+	"github.com/agent-fox-dev/outpost/internal/rules"
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
@@ -379,6 +381,13 @@ func (s *Server) LocalEngine() *enginetest.Local {
 
 // Tasks is the server's runner of task sessions.
 func (s *Server) Tasks() *tasks.Runner { return s.srv.Tasks() }
+
+// Rules writes the rules and keeps issues told: tests run its
+// RunIssueUpdates.
+func (s *Server) Rules() *rules.Handlers { return s.srv.Rules() }
+
+// Brief sends the members' daily briefs: tests run its RunOnce.
+func (s *Server) Brief() *brief.Handlers { return s.srv.Brief() }
 
 // Items serves the server's work items and runs their sessions.
 func (s *Server) Items() *items.Handlers { return s.srv.Items() }

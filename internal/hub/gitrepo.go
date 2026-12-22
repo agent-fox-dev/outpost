@@ -190,6 +190,16 @@ func (g *git) Issues(context.Context) ([]Issue, error) {
 	return nil, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
 }
 
+// CommentIssue answers a *CapabilityError: plain Git has no issues.
+func (g *git) CommentIssue(context.Context, int, string) error {
+	return &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+}
+
+// CloseIssue answers a *CapabilityError: plain Git has no issues.
+func (g *git) CloseIssue(context.Context, int, string) error {
+	return &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
+}
+
 // Issue answers a *CapabilityError: plain Git has no issues.
 func (g *git) Issue(context.Context, int64) (Issue, error) {
 	return Issue{}, &CapabilityError{Name: CapIssues, Reason: ReasonNoIssues}
@@ -232,6 +242,9 @@ func (g *git) ReportCheck(context.Context, Check) error { return nil }
 
 // Revert answers ErrRevertHere: Outpost makes the revert commit itself.
 func (g *git) Revert(context.Context, int) (Change, error) { return Change{}, ErrRevertHere }
+
+// AbandonChange does nothing: Git has no changes.
+func (*git) AbandonChange(context.Context, int) error { return nil }
 
 // PushDefault answers PushNotNeeded: the repository is origin.
 func (*git) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }

@@ -673,6 +673,88 @@ var schema = []string{
 	count INTEGER NOT NULL,
 	PRIMARY KEY (team, day)
 )`,
+	// outpost_rules is an answer written down as a rule in a workspace's
+	// repository: the task (task_number) or item (item_ref) whose ask was
+	// answered, the form (adr, steering or decision), the file's path, the
+	// branch rule-<id> and the change opened from it (JSON {number, url,
+	// node_id}, NULL where the hub has none), the rule's text, its state
+	// (proposed while its author decides, approved, landed or discarded)
+	// and why it did not land (reason), the commit its landing made, the
+	// branch's head and, on Parley, the change's version of that head, the
+	// author, and the open rule decision.
+	`CREATE TABLE IF NOT EXISTS outpost_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL,
+	task_number INTEGER,
+	item_ref TEXT NOT NULL DEFAULT '',
+	form TEXT NOT NULL CHECK (form IN ('adr', 'steering', 'decision')),
+	path TEXT NOT NULL DEFAULT '',
+	branch TEXT NOT NULL DEFAULT '',
+	change TEXT,
+	text TEXT NOT NULL DEFAULT '',
+	state TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'landed', 'discarded')),
+	reason TEXT NOT NULL DEFAULT '',
+	commit_sha TEXT NOT NULL DEFAULT '',
+	head_sha TEXT NOT NULL DEFAULT '',
+	hub_version INTEGER,
+	author_id TEXT NOT NULL,
+	decision_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+)`,
+	// outpost_issue_updates is the queue of what items' issues are told:
+	// told is what of the item (plans, done, reverted, abandoned), kind a
+	// comment or a close (whose body, when not '', is its comment),
+	// then_close a comment whose close is queued once it is sent; a
+	// pending row is tried at next_at, again 2, 5 and 10 minutes after
+	// first_at, then failed with its reason.
+	`CREATE TABLE IF NOT EXISTS outpost_issue_updates (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	item_number INTEGER NOT NULL,
+	issue INTEGER NOT NULL,
+	told TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('comment', 'close')),
+	body TEXT NOT NULL,
+	then_close INTEGER NOT NULL DEFAULT 0,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	first_at TEXT,
+	next_at TEXT NOT NULL,
+	state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'failed')),
+	reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_issue_updates_due ON outpost_issue_updates (state, next_at)`,
+	// outpost_turn_usage is the usage a task's turn reported in its
+	// result: the turn's number, the account it ran on and the member who
+	// owns that account (NULL for a team key), and when it finished.
+	`CREATE TABLE IF NOT EXISTS outpost_turn_usage (
+	task_number INTEGER NOT NULL,
+	turn INTEGER NOT NULL,
+	user_id TEXT,
+	account_id TEXT NOT NULL,
+	input_tokens INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_turn_usage_at ON outpost_turn_usage (created_at)`,
+	// outpost_item_moves is every move of an item: its states before and
+	// after, the event and when.
+	`CREATE TABLE IF NOT EXISTS outpost_item_moves (
+	item_number INTEGER NOT NULL,
+	from_state TEXT NOT NULL,
+	to_state TEXT NOT NULL,
+	event TEXT NOT NULL,
+	at TEXT NOT NULL
+)`,
+	`CREATE INDEX IF NOT EXISTS outpost_item_moves_at ON outpost_item_moves (at)`,
+	// outpost_brief_settings is a member's daily brief: the local time
+	// HH:MM (NULL while it is off), the time zone, and when the last
+	// brief was sent.
+	`CREATE TABLE IF NOT EXISTS outpost_brief_settings (
+	user_id TEXT NOT NULL PRIMARY KEY,
+	time TEXT,
+	tz TEXT NOT NULL DEFAULT 'UTC',
+	last_sent_at TEXT
+)`,
 }
 
 // columns are the columns added to tables that released databases already
@@ -776,6 +858,9 @@ var columns = []struct{ table, column, decl string }{
 	// to be reverted, and revert_sha the commit that reverted it ('' for
 	// none), which a re-applied plan reverts in turn.
 	{"outpost_items", "health_output", `TEXT NOT NULL DEFAULT ''`},
+	// outpost_items.abandoned_by is the user who abandoned the item, ''
+	// for Outpost itself or an item not abandoned.
+	{"outpost_items", "abandoned_by", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_items", "revert_due", `INTEGER NOT NULL DEFAULT 0`},
 	{"outpost_items", "revert_sha", `TEXT NOT NULL DEFAULT ''`},
 	// outpost_item_sessions.input_tokens and output_tokens sum the usage

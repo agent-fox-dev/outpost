@@ -453,18 +453,19 @@ func onSessionFailed(ctx context.Context, d decisions.Decision, a decisions.Answ
 		})
 		h.Wake()
 	case "abandon":
-		err = h.abandon(ctx, n, by)
+		err = h.abandon(ctx, n, a.By)
 	case "take_over":
 		err = h.takeOver(ctx, n, by)
 	}
 	return err
 }
 
-// abandon abandons item n, cancelling its requests and decisions and
-// stopping its session.
-func (h *Handlers) abandon(ctx context.Context, n int64, by string) error {
+// abandon abandons item n for the user byID, cancelling its requests and
+// decisions and stopping its session.
+func (h *Handlers) abandon(ctx context.Context, n int64, byID string) error {
+	by := usernameOf(ctx, h.DB.SqlDB, byID)
 	err := events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
-		if err := Move(ctx, tx, n, EventAbandon); err != nil {
+		if err := Abandon(ctx, tx, n, byID); err != nil {
 			return err
 		}
 		if err := asks.CancelForItem(ctx, tx, Ref(n)); err != nil {

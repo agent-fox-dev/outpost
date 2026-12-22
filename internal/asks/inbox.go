@@ -85,8 +85,7 @@ func (h *Handlers) inbox(c echo.Context) error {
 		return err
 	}
 	ctx := c.Request().Context()
-	needs, err := query(ctx, h.DB.SqlDB, ` WHERE a.state = ? AND a.to_id = ? AND NOT EXISTS
-		(SELECT 1 FROM outpost_tasks x WHERE x.number = a.task_number AND x.archived_at IS NOT NULL)`, StateOpen, me)
+	needs, err := query(ctx, h.DB.SqlDB, ` WHERE a.state = ? AND a.to_id = ? AND `+Live, StateOpen, me)
 	if err != nil {
 		return err
 	}

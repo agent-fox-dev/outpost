@@ -72,6 +72,24 @@ func ArchiveOffered(ctx context.Context, n int64, notice string) error {
 	return r.Archive(ctx, n)
 }
 
+// Notice appends a notice holding text to task n's transcript, through
+// the runner ctx carries.
+func Notice(ctx context.Context, n int64, text string) error {
+	r := runnerOf(ctx)
+	if r == nil {
+		return errNoRunner
+	}
+	ctx = context.WithoutCancel(ctx)
+	unlock := r.lock(n)
+	defer unlock()
+	t, err := loadTask(ctx, r.db, n)
+	if err != nil {
+		return err
+	}
+	r.notice(ctx, t, text)
+	return nil
+}
+
 // admitWaiting admits the queued tasks to the places free under the awake
 // limit, the lowest number first; it is called whenever a task stops being
 // awake.

@@ -1441,6 +1441,14 @@ paths:
         already answered", "request cancelled"; 400 "answer must be one
         of: <options>", "answer must be yes or no", "answer must be 1 to
         10000 characters".
+
+        With `record` {form} the answer is written down as a rule after it
+        took effect (see `GET /rules/{id}`), and the view carries it as
+        `rule`, null when it could not be written (the task's transcript,
+        or the item's notices for an item's request, then holds "rule not
+        written: <step> failed: <reason>"); 400
+        "record form must be adr, steering or decision" refuses a record
+        without one of those forms, before anything is stored.
       requestBody:
         required: true
         content:
@@ -1450,13 +1458,20 @@ paths:
               required: [answer]
               properties:
                 answer: { type: string }
+                record: { $ref: "#/components/schemas/Record" }
       responses:
         "200":
-          description: The answered request
+          description: The answered request, with rule when record was given
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Request"
+                allOf:
+                  - $ref: "#/components/schemas/Request"
+                  - type: object
+                    properties:
+                      rule:
+                        nullable: true
+                        allOf: [{ $ref: "#/components/schemas/Rule" }]
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1506,6 +1521,14 @@ paths:
         must be one of: <options>", "comment must be at most 2000
         characters"; 409 "decision already answered: <option> by
         <username>", "decision cancelled" (its task was archived).
+
+        With `record` {form} the answer is written down as a rule after the
+        handler ran (see `GET /rules/{id}`), and the view carries it as
+        `rule`, null when it could not be written (the task's transcript or
+        the item's notices then hold "rule not written: <step> failed:
+        <reason>"). Refused before anything is stored: 400 "record form
+        must be adr, steering or decision", "record does not apply to a
+        rule decision".
       requestBody:
         required: true
         content:
@@ -1516,14 +1539,87 @@ paths:
               properties:
                 option: { type: string }
                 comment: { type: string, maxLength: 2000 }
+                record: { $ref: "#/components/schemas/Record" }
       responses:
         "200":
-          description: The answered decision
+          description: The answered decision, with rule when record was given
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Decision"
+                allOf:
+                  - $ref: "#/components/schemas/Decision"
+                  - type: object
+                    properties:
+                      rule:
+                        nullable: true
+                        allOf: [{ $ref: "#/components/schemas/Rule" }]
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /rules/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getRule
+      summary: Read a rule
+      description: |
+        A member reads a rule an answer was recorded as: its form, the file
+        it writes, the branch rule-<id> and the change opened from it
+        (null where the hub has none), its text, and its state: proposed
+        while its author decides, approved, landed or discarded, with the
+        reason it did not land. 404 "rule not found".
+
+        Only the rule's author answers its rule decision (403 "only
+        <username> can answer this rule decision"): approve reports
+        outpost-gate, outpost-review and outpost-release passed with the
+        summary "rule approved by <username>" and lands the change through
+        the hub (on Parley then pushing the default branch to origin), or
+        on plain Git merges rule-<id> into the default branch with a merge
+        commit and pushes it; it is not landed when an item of the
+        workspace is landing as the landing starts. revise (400 "revise
+        needs the new text as its comment" without one) commits the
+        comment as the new text and asks again; a revise that fails leaves
+        "rule <id> not revised: <reason>" and asks again with the text as
+        it was. discard abandons the change and marks the rule discarded;
+        a change the hub keeps open leaves "rule <id> discarded; change <n>
+        not closed: <reason>". A landing that fails
+        keeps the rule approved with its reason ("land failed: <error>",
+        "push failed: <git's message>", "item <m> is landing", "change <n>
+        has no version for <sha7>"), or landed with "landed; push to
+        origin failed: <error>", and notifies the author with rule_failed.
+      responses:
+        "200":
+          description: The rule
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /rules/{id}/land:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: landRule
+      summary: Land an approved rule again
+      description: |
+        The rule's author retries a landing that failed: an approved rule
+        is landed again; a landed rule whose push to origin failed is
+        pushed again, and nothing else. 403 "only <username> can land this
+        rule"; 404 "rule not found"; 409 "rule is landed" (nothing left to
+        do), "rule is not approved".
+      responses:
+        "200":
+          description: The rule after the attempt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -1591,6 +1687,108 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+
+  /me/brief/settings:
+    get:
+      operationId: getBriefSettings
+      summary: The caller's daily brief settings
+      description: |
+        `time` is the local HH:MM the brief is sent at, null while it is
+        off (the default); `tz` the time zone, UTC until set.
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BriefSettings"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /me/brief:
+    patch:
+      operationId: updateBriefSettings
+      summary: Set the caller's daily brief
+      description: |
+        `time` HH:MM, 00:00 to 23:59, or null to turn the brief off; `tz`
+        an IANA time zone. Checked in this order: 400 "time must be HH:MM",
+        then 400 "unknown time zone <tz>". A field left out keeps its
+        stored value. The brief is sent once per local day, at the first
+        tick (every minute) at or after the time: a time a daylight-saving
+        change skips is sent the gap later, a time it repeats at its first
+        occurrence. It is a notification of type brief, titled "Your brief
+        for <local date>", linking /me/brief, whose body is the brief's
+        text.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                time: { type: [string, "null"], pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+                tz: { type: string }
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BriefSettings"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: getBrief
+      summary: The caller's brief now, over the 24 hours before
+      description: |
+        `finished`: the caller's tasks that finished turns ("3 turns
+        finished"), and items moved to done, landed (verifying), reverted
+        (planning by a revert) or abandoned. `waiting`: the open asks
+        addressed to the caller, not of an archived task. `spent`: the
+        tokens of the turns run on the caller's accounts and of the
+        sessions of the caller's items. `text` is the notification's body:
+        "Finished:", a line per entry or "nothing", "Needs you: <n>",
+        "Spent: <n> tokens".
+      responses:
+        "200":
+          description: The brief
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Brief"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /stats:
+    get:
+      operationId: getStats
+      summary: The team's numbers over the last days
+      description: |
+        Members only. The window is [now - days x 24 h, now]. tasks.created
+        and items.created count rows created in it; tasks.finished counts
+        tasks archived in it; items done, abandoned and reverted count
+        moves into done, abandoned, and planning by a revert; landings
+        counts land attempts whose result is landed. tokens sums the turns'
+        usage and the item sessions'; by_member lists the members with
+        tokens above 0 (turns run on their accounts, sessions of their
+        items), most first, then by username. Turns on a team key count in
+        tokens only. Checked in this order: 400 "days must be 1 to 90",
+        then 404 "workspace not found".
+      parameters:
+        - { name: workspace, in: query, schema: { type: string }, description: A workspace's name }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 7 } }
+      responses:
+        "200":
+          description: The numbers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /me/inbox:
     get:
@@ -4421,6 +4619,123 @@ components:
         answered_by: { $ref: "#/components/schemas/Person" }
         answered_at: { type: string, format: date-time }
 
+    Record:
+      type: object
+      description: |
+        Write the answer down as a rule: an ADR at
+        docs/adr/<NNNN>-<slug>.md (the next number neither the default
+        branch nor another open rule holds), a line of .specs/steering.md,
+        or docs/decisions/<YYYY-MM-DD>-<slug>.md (-2, -3 and on when that
+        file is taken), on a branch rule-<id> from the workspace's default
+        branch, through a change its author approves with a rule decision.
+      required: [form]
+      properties:
+        form: { type: string, enum: [adr, steering, decision] }
+    Stats:
+      type: object
+      required: [from, to, days, tasks, items, landings, tokens, by_member]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        days: { type: integer }
+        tasks:
+          type: object
+          properties:
+            created: { type: integer }
+            finished: { type: integer }
+        items:
+          type: object
+          properties:
+            created: { type: integer }
+            done: { type: integer }
+            abandoned: { type: integer }
+            reverted: { type: integer }
+        landings: { type: integer }
+        tokens:
+          type: object
+          properties:
+            input: { type: integer }
+            output: { type: integer }
+        by_member:
+          type: array
+          items:
+            type: object
+            properties:
+              user:
+                type: object
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+              tokens:
+                type: object
+                properties:
+                  input: { type: integer }
+                  output: { type: integer }
+    BriefSettings:
+      type: object
+      required: [time, tz]
+      properties:
+        time: { type: [string, "null"] }
+        tz: { type: string }
+    Brief:
+      type: object
+      required: [from, to, text, finished, waiting, spent]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        text: { type: string }
+        finished:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [task, item] }
+              number: { type: integer }
+              what: { type: string }
+        waiting:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [request, decision] }
+              id: { type: string }
+              title: { type: string }
+        spent:
+          type: object
+          properties:
+            input_tokens: { type: integer }
+            output_tokens: { type: integer }
+            by:
+              type: array
+              items:
+                type: object
+                properties:
+                  kind: { type: string, enum: [task, item] }
+                  ref: { type: integer }
+                  tokens: { type: integer }
+    Rule:
+      type: object
+      required: [id, form, path, branch, change, state, reason, commit, text, task_number, author, created_at]
+      properties:
+        id: { type: integer }
+        form: { type: string, enum: [adr, steering, decision] }
+        path: { type: string }
+        branch: { type: string }
+        change:
+          type: object
+          nullable: true
+          properties:
+            number: { type: integer }
+            url: { type: string }
+            node_id: { type: string }
+        state: { type: string, enum: [proposed, approved, landed, discarded] }
+        reason: { type: string }
+        commit: { type: string }
+        text: { type: string }
+        task_number: { type: integer, nullable: true }
+        item_ref: { type: string }
+        author: { $ref: "#/components/schemas/Person" }
+        created_at: { type: string, format: date-time }
     Decision:
       type: object
       required: [id, kind, task_number, item_ref, title, body, options, to, state, created_at]
@@ -4428,7 +4743,7 @@ components:
         id: { type: string }
         kind:
           type: string
-          enum: [plan, blocked, review_disagreement, approval, conflict, policy, main_red, origin, session_failed, session_limit]
+          enum: [plan, blocked, review_disagreement, approval, conflict, policy, main_red, origin, session_failed, session_limit, rule]
         task_number: { type: [integer, "null"], description: "null for an item's decision." }
         item_ref: { type: [string, "null"], description: "null for a task's decision." }
         title: { type: string }
@@ -4458,7 +4773,7 @@ components:
 
     NotificationType:
       type: string
-      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done]
+      enum: [request, decision, answer, workspace_red, workspace_held, checkin_failed, mention, item_done, rule_failed, brief]
 
     NotificationSettings:
       type: object

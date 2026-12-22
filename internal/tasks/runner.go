@@ -1136,6 +1136,7 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 			last = text
 		}
 		if ev.Kind == agent.KindResult {
+			r.recordUsage(ctx, t.number, ev)
 			r.resultOf(ctx, t, r.setTurn(t.number, Message{}), ev)
 			r.turnEnded(ctx, t)
 			r.resulted(ctx, t.number, last)
@@ -1155,6 +1156,37 @@ func (r *Runner) follow(t *task, ar *agentRun) {
 		// The run ended on its own: the actions its session held end too.
 		r.ended(ctx, t.number, EndSession)
 		r.turnEnded(ctx, t)
+	}
+}
+
+// recordUsage records the usage of the result ev of task n's turn,
+// {input_tokens, output_tokens}, none counting as 0, against the account
+// the turn ran on (the account its last turn event names) and that
+// account's owner, none for a team key.
+func (r *Runner) recordUsage(ctx context.Context, n int64, ev agent.Event) {
+	u, _ := ev.Data["usage"].(map[string]any)
+	count := func(k string) int64 {
+		switch v := u[k].(type) {
+		case int64:
+			return v
+		case int:
+			return int64(v)
+		case float64:
+			return int64(v)
+		}
+		return 0
+	}
+	err := r.write(func() error {
+		_, err := r.db.ExecContext(ctx, `INSERT INTO outpost_turn_usage (task_number, turn, user_id, account_id,
+			input_tokens, output_tokens, created_at)
+			SELECT x.number, x.turn, NULLIF(a.owner_id, ''), COALESCE(a.id, ''), ?, ?, ? FROM outpost_tasks x
+			LEFT JOIN outpost_agent_accounts a ON a.id = (SELECT json_extract(e.data, '$.account.id') FROM outpost_transcript e
+				WHERE e.task_id = x.id AND e.kind = ? ORDER BY e.seq DESC LIMIT 1)
+			WHERE x.number = ?`, count("input_tokens"), count("output_tokens"), r.stamp(), KindTurn, n)
+		return err
+	})
+	if err != nil && !errors.Is(err, errStopping) {
+		r.log.Warn("recording a turn's usage", "task", n, "error", err)
 	}
 }
 

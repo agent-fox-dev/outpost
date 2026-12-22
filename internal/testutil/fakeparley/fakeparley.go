@@ -62,6 +62,12 @@ const (
 	RouteRevert = "POST /api/v1/workspaces/{slug}/changes/{number}/revert"
 	// RouteChange reads a change.
 	RouteChange = "GET /api/v1/workspaces/{slug}/changes/{number}"
+	// RouteAbandon abandons an open or draft change.
+	RouteAbandon = "POST /api/v1/workspaces/{slug}/changes/{number}/abandon"
+	// RouteCommentIssue comments on an issue: {body}.
+	RouteCommentIssue = "POST /api/v1/workspaces/{slug}/issues/{number}/comments"
+	// RouteCloseIssue closes an issue, with {comment} when one is given.
+	RouteCloseIssue = "POST /api/v1/workspaces/{slug}/issues/{number}/close"
 )
 
 // The answers QueueLand scripts for a land request.
@@ -195,7 +201,7 @@ type workspace struct {
 // workspace and branch it lands from) and current version with its head.
 type Change struct {
 	Number          int
-	State           string // draft, open or landed
+	State           string // draft, open, landed or abandoned
 	SourceWorkspace string
 	SourceBranch    string
 	Version         int
@@ -405,6 +411,26 @@ func (h *Hub) SetError(route string, status int, message string) {
 	h.errors[route] = scripted{status: status, message: message}
 }
 
+// FailIssues makes every later issue comment and close answer 500, or
+// they work again.
+func (h *Hub) FailIssues(fail bool) {
+	status := 0
+	if fail {
+		status = http.StatusInternalServerError
+	}
+	h.SetError(RouteCommentIssue, status, "issues are failing")
+	h.SetError(RouteCloseIssue, status, "issues are failing")
+}
+
+// FailForks makes every later fork answer 500, or forks work again.
+func (h *Hub) FailForks(fail bool) {
+	status := 0
+	if fail {
+		status = http.StatusInternalServerError
+	}
+	h.SetError(RouteForks, status, "forks are failing")
+}
+
 // SetDelay makes the hub hold every later request of route for d before
 // answering it; 0 clears it.
 func (h *Hub) SetDelay(route string, d time.Duration) {
@@ -500,6 +526,9 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteRevert, h.route(RouteRevert, h.revert))
 	mux.HandleFunc(RouteChange, h.route(RouteChange, h.getChange))
 	mux.HandleFunc(RoutePush, h.route(RoutePush, h.push))
+	mux.HandleFunc(RouteAbandon, h.route(RouteAbandon, h.abandonChange))
+	mux.HandleFunc(RouteCommentIssue, h.route(RouteCommentIssue, h.commentIssue))
+	mux.HandleFunc(RouteCloseIssue, h.route(RouteCloseIssue, h.closeIssue))
 	mux.HandleFunc("/git/", h.route(RouteGit, h.git))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.record(r, "", nil, http.StatusNotFound)
@@ -1256,6 +1285,87 @@ func (h *Hub) updateChange(w http.ResponseWriter, r *http.Request) {
 		c.State = "open"
 	}
 	out := map[string]any{"workspace_slug": ws.slug, "number": c.Number, "state": c.State, "version": c.Version, "head_sha": c.HeadSHA}
+	h.mu.Unlock()
+	answer(w, http.StatusOK, out)
+}
+
+// issueOf answers the issue of the path's number in the path's workspace,
+// with the lock held; nil, the lock released and a 404 written, for none.
+func (h *Hub) issueOf(w http.ResponseWriter, r *http.Request) *Issue {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return nil
+	}
+	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.mu.Lock()
+	for i := range ws.issues {
+		if err == nil && ws.issues[i].Number == number && !ws.issues[i].IsPR {
+			return &ws.issues[i]
+		}
+	}
+	h.mu.Unlock()
+	fail(w, http.StatusNotFound, "not_found", "issue not found")
+	return nil
+}
+
+// commentIssue takes {body}, a non-empty comment on an issue.
+func (h *Hub) commentIssue(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Body string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == "" {
+		fail(w, http.StatusBadRequest, "invalid_request", "body is required")
+		return
+	}
+	is := h.issueOf(w, r)
+	if is == nil {
+		return
+	}
+	n := is.Number
+	h.mu.Unlock()
+	answer(w, http.StatusCreated, map[string]any{"issue": n, "body": body.Body})
+}
+
+// closeIssue closes an issue, taking an optional {comment}.
+func (h *Hub) closeIssue(w http.ResponseWriter, r *http.Request) {
+	is := h.issueOf(w, r)
+	if is == nil {
+		return
+	}
+	is.State = "closed"
+	n := is.Number
+	h.mu.Unlock()
+	answer(w, http.StatusOK, map[string]any{"number": n, "state": "closed"})
+}
+
+// abandonChange abandons a change that has not landed: its state becomes
+// abandoned; 404 change_not_found for none, 409 conflict for a landed
+// one.
+func (h *Hub) abandonChange(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.found(w, r)
+	if !ok {
+		return
+	}
+	number, _ := strconv.Atoi(r.PathValue("number"))
+	h.mu.Lock()
+	var c *Change
+	for i := range ws.changes {
+		if ws.changes[i].Number == number {
+			c = &ws.changes[i]
+		}
+	}
+	switch {
+	case c == nil:
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "change_not_found", "change not found")
+		return
+	case c.State == "landed":
+		h.mu.Unlock()
+		fail(w, http.StatusConflict, "conflict", "the change has landed")
+		return
+	}
+	c.State = "abandoned"
+	out := map[string]any{"workspace_slug": ws.slug, "number": c.Number, "state": c.State}
 	h.mu.Unlock()
 	answer(w, http.StatusOK, out)
 }

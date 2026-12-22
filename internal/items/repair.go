@@ -32,7 +32,7 @@ func (h *Handlers) repaired(ctx context.Context, tx *sql.Tx, ws workspaces.Sessi
 		if err := workspaces.SetState(ctx, tx, ws.ID, workspaces.StateRed, healthFailed(it.LandedSHA, reason)); err != nil {
 			return err
 		}
-		if err := Move(ctx, tx, it.Number, EventAbandon); err != nil {
+		if err := Abandon(ctx, tx, it.Number, ""); err != nil {
 			return err
 		}
 		if err := asks.CancelForItem(ctx, tx, Ref(it.Number)); err != nil {

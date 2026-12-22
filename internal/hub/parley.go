@@ -202,6 +202,28 @@ func (p *parley) Land(ctx context.Context, l Land) (Landed, error) {
 	return Landed{}, fmt.Errorf("the landing ended %s: %s", st.State, st.Reason)
 }
 
+// AbandonChange abandons the change: POST .../changes/{number}/abandon.
+func (p *parley) AbandonChange(ctx context.Context, change int) error {
+	_, err := p.call.do(ctx, http.MethodPost, p.url(fmt.Sprintf("/changes/%d/abandon", change)), nil, nil)
+	return err
+}
+
+// CommentIssue posts {body} to the issue's comments.
+func (p *parley) CommentIssue(ctx context.Context, number int, body string) error {
+	_, err := p.call.do(ctx, http.MethodPost, p.url(fmt.Sprintf("/issues/%d/comments", number)), map[string]string{"body": body}, nil)
+	return err
+}
+
+// CloseIssue closes the issue, its comment carried by the close.
+func (p *parley) CloseIssue(ctx context.Context, number int, comment string) error {
+	body := map[string]string{}
+	if comment != "" {
+		body["comment"] = comment
+	}
+	_, err := p.call.do(ctx, http.MethodPost, p.url(fmt.Sprintf("/issues/%d/close", number)), body, nil)
+	return err
+}
+
 // ChangeLanded reads the change: the commit its landing made, "" while
 // it has not landed.
 func (p *parley) ChangeLanded(ctx context.Context, change int) (string, error) {

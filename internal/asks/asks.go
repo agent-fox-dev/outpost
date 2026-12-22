@@ -135,9 +135,10 @@ func usernameOf(ctx context.Context, q Querier, userID string) string {
 	return name
 }
 
-// cancelOpen cancels task n's open asks in tx; no handler runs.
+// cancelOpen cancels task n's open asks in tx but its rule decisions,
+// which outlive it; no handler runs.
 func cancelOpen(ctx context.Context, tx *sql.Tx, n int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE task_number = ? AND state = ?`,
-		StateCancelled, n, StateOpen)
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE task_number = ? AND state = ? AND kind <> ?`,
+		StateCancelled, n, StateOpen, KindRule)
 	return err
 }

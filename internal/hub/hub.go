@@ -377,6 +377,15 @@ type Hub interface {
 	// while it has not landed: Parley's change, GitHub's pull request; on
 	// Git, where Outpost merges itself, always "".
 	ChangeLanded(ctx context.Context, change int) (string, error)
+	// AbandonChange drops a change that has not landed: Parley's abandon,
+	// GitHub's pull request closed; Git has no changes and does nothing.
+	AbandonChange(ctx context.Context, change int) error
+	// CommentIssue comments on the issue of the number. A hub without
+	// issues answers a *CapabilityError.
+	CommentIssue(ctx context.Context, number int, body string) error
+	// CloseIssue closes the issue of the number, commenting first when
+	// comment is not "". A hub without issues answers a *CapabilityError.
+	CloseIssue(ctx context.Context, number int, comment string) error
 }
 
 // PushNotNeeded is PushDefault's result on a hub that is origin.
