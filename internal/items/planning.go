@@ -84,6 +84,11 @@ func (h *Handlers) plan(c echo.Context) error {
 		}
 		return conflict(problem)
 	}
+	if waits, err := offered(ctx, h.DB.SqlDB, it.Number); err != nil {
+		return err
+	} else if waits {
+		return conflict(MsgOffered)
+	}
 	if _, _, err := Next(it.State, it.Hold, EventPlan); err != nil {
 		return answer(err)
 	}

@@ -153,7 +153,15 @@ const (
 	// StateHeld is a task a person took over: no session runs, nothing
 	// wakes it, and its messages wait until it is resumed.
 	StateHeld = "held"
+	// StateOffered is a task created for another member: it is not
+	// admitted, and takes no message, until they accept it.
+	StateOffered = "offered"
 )
+
+// OfferFor offers task n, created by ownerID in tx, to the member named
+// by to (an id or a username); internal/delegation sets it. Its error
+// fails the create.
+var OfferFor func(ctx context.Context, tx *sql.Tx, n int64, title, ownerID, to string) error
 
 // The refusals of the task endpoints.
 const (
@@ -169,7 +177,12 @@ const (
 	MsgBadPermMode   = "mode must be auto or full"
 	MsgCodexAuto     = "auto mode needs claude-code; codex runs in full mode"
 	MsgSessionPatch  = "a session cannot change its task's settings"
+	MsgOffered       = "task is offered"
+	MsgBadFor        = "for must be a member's id or username"
 )
+
+// errOffered is the refusal of a message or resume of an offered task.
+var errOffered = errors.New(MsgOffered)
 
 // msgNoBranch is the refusal of a base branch the repository lacks.
 func msgNoBranch(branch string) string { return "base branch " + branch + " not found" }
@@ -434,6 +447,7 @@ func bad(message string) error { return echo.NewHTTPError(http.StatusBadRequest,
 // request is a create body, once checked.
 type request struct {
 	agent, model, prompt, title, baseBranch, mode string
+	forRef                                        string // the member it is created for
 	ws                                            workspaces.Session
 	account                                       accounts.Account
 }
@@ -485,6 +499,13 @@ func (h *Handlers) readRequest(c echo.Context, ownerID string) (*request, error)
 	}
 	if err := h.checkBranch(ctx, r.ws, r.baseBranch); err != nil {
 		return nil, err
+	}
+	if r.forRef, present, ok = text(fields, "for"); !ok || (present && r.forRef == "") {
+		return nil, bad(MsgBadFor)
+	}
+	if present {
+		// The receiver's account is resolved when the task starts.
+		return r, nil
 	}
 	r.account, err = accounts.Resolve(ctx, h.DB.SqlDB, ownerID, r.agent)
 	if errors.Is(err, accounts.ErrNoAccount) {
@@ -546,6 +567,13 @@ func (h *Handlers) create(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if r.forRef != "" {
+		t, err := loadTask(ctx, h.DB.SqlDB, n)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusCreated, h.viewFor(c, t))
+	}
 	state, err := h.Runner.Admit(ctx, n)
 	if err != nil {
 		return err
@@ -561,7 +589,9 @@ func (h *Handlers) create(c echo.Context) error {
 }
 
 // insert stores the task queued, with the number after the last task's,
-// taken in the insert's transaction, and returns the number.
+// taken in the insert's transaction, and returns the number. A task for
+// another member is stored offered, and offered to them in that
+// transaction.
 func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int64, error) {
 	tx, err := h.DB.SqlDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -580,14 +610,26 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 	if _, err := rand.Read(secret); err != nil {
 		return 0, err
 	}
+	state := StateQueued
+	if r.forRef != "" {
+		state = StateOffered
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
 		   owner_id, account_id, state, created_at, last_client_at, mode, proxy_secret)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uuid.NewString(), n, title, r.ws.ID, r.baseBranch, Branch(n), r.agent, r.model, r.prompt,
-		ownerID, r.account.ID, StateQueued, time.Now().UTC().Format(audit.TimeLayout), h.Runner.stamp(),
+		ownerID, r.account.ID, state, time.Now().UTC().Format(audit.TimeLayout), h.Runner.stamp(),
 		r.mode, hex.EncodeToString(secret)); err != nil {
 		return 0, fmt.Errorf("storing the task: %w", err)
+	}
+	if r.forRef != "" {
+		if OfferFor == nil {
+			return 0, errors.New("no offers: internal/delegation is not linked")
+		}
+		if err := OfferFor(ctx, tx, n, title, ownerID, r.forRef); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := events.Publish(ctx, tx, events.Task(events.TaskCreated, n, ownerID, map[string]any{
 		"number": n, "title": title, "workspace": map[string]string{"id": r.ws.ID, "name": r.ws.Name},

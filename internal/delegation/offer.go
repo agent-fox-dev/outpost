@@ -206,7 +206,7 @@ func (h *Handlers) offer(c echo.Context, me string, w work) error {
 		return refusal(http.StatusBadRequest, MsgBadTo)
 	}
 	ctx := c.Request().Context()
-	receiver, err := h.member(ctx, to)
+	receiver, err := member(ctx, h.DB.SqlDB, h.TeamID, to)
 	if err != nil {
 		return err
 	}
@@ -225,12 +225,13 @@ func (h *Handlers) offer(c echo.Context, me string, w work) error {
 	return c.JSON(http.StatusCreated, o)
 }
 
-// member is the team's member named by id or username.
-func (h *Handlers) member(ctx context.Context, ref string) (Person, error) {
+// member is the team's member named by id or username; teamID "" takes
+// the team of the server's database, which holds one.
+func member(ctx context.Context, q querier, teamID, ref string) (Person, error) {
 	var p Person
-	err := h.DB.SqlDB.QueryRowContext(ctx, `SELECT u.id, u.username FROM users u
-		JOIN org_members m ON m.user_id = u.id AND m.org_id = ?
-		WHERE u.id = ? OR u.username = ? ORDER BY u.id = ? DESC LIMIT 1`, h.TeamID, ref, ref, ref).Scan(&p.ID, &p.Username)
+	err := q.QueryRowContext(ctx, `SELECT u.id, u.username FROM users u
+		JOIN org_members m ON m.user_id = u.id AND (m.org_id = ? OR ? = '')
+		WHERE u.id = ? OR u.username = ? ORDER BY u.id = ? DESC LIMIT 1`, teamID, teamID, ref, ref, ref).Scan(&p.ID, &p.Username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Person{}, refusal(http.StatusBadRequest, MsgMemberMissing)
 	}
@@ -378,9 +379,15 @@ func (h *Handlers) withdraw(c echo.Context) error {
 			}
 			return refusal(http.StatusConflict, "offer is "+state)
 		}
-		return asks.Cancel(ctx, tx, o.requestID)
+		if err := asks.Cancel(ctx, tx, o.requestID); err != nil {
+			return err
+		}
+		return refused(ctx, tx, o)
 	})
 	if err != nil {
+		return err
+	}
+	if err := archiveRefused(ctx, o, "offer withdrawn by "+usernameOf(ctx, h.DB.SqlDB, me)); err != nil {
 		return err
 	}
 	if o, err = load(ctx, h.DB.SqlDB, o.ID); err != nil {
@@ -413,8 +420,10 @@ func cancelled(ctx context.Context, tx *sql.Tx, a asks.Ask) error {
 	if err != nil || !open {
 		return err
 	}
-	_, err = decide(ctx, tx, o, StateWithdrawn, ActionOfferWithdraw, audit.Actor{Kind: audit.ActorMember, ID: o.From.ID})
-	return err
+	if _, err = decide(ctx, tx, o, StateWithdrawn, ActionOfferWithdraw, audit.Actor{Kind: audit.ActorMember, ID: o.From.ID}); err != nil {
+		return err
+	}
+	return refused(ctx, tx, o)
 }
 
 // answered handles the receiver's answer to an offer's request: no
@@ -427,13 +436,20 @@ func answered(ctx context.Context, db *sql.DB, a asks.Ask, answerer, answer stri
 	}
 	actor := audit.Actor{Kind: audit.ActorMember, ID: answerer}
 	if answer != "yes" {
-		return events.WithTx(ctx, db, func(tx *sql.Tx) error {
-			_, err := decide(ctx, tx, o, StateDeclined, ActionOfferDecline, actor)
+		if err := events.WithTx(ctx, db, func(tx *sql.Tx) error {
+			if _, err := decide(ctx, tx, o, StateDeclined, ActionOfferDecline, actor); err != nil {
+				return err
+			}
+			return refused(ctx, tx, o)
+		}); err != nil {
 			return err
-		})
+		}
+		return archiveRefused(ctx, o, "declined by "+usernameOf(ctx, db, answerer))
 	}
 	err = events.WithTx(ctx, db, func(tx *sql.Tx) error { return accept(ctx, tx, o, actor) })
 	if err == nil {
+		// A task created for the receiver starts now.
+		tasks.AdmitQueued(ctx)
 		return nil
 	}
 	if rerr := events.WithTx(ctx, db, func(tx *sql.Tx) error {
@@ -470,6 +486,9 @@ func accept(ctx context.Context, tx *sql.Tx, o Offer, actor audit.Actor) error {
 			to, o.Ref, from, asks.StateOpen); err != nil {
 			return err
 		}
+		if _, err := tasks.Unoffer(ctx, tx, o.Ref); err != nil {
+			return err
+		}
 	case KindItem:
 		_, stamp := now(ctx)
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET owner_id = ?, updated_at = ? WHERE number = ?`, to, stamp, o.Ref); err != nil {
@@ -477,6 +496,9 @@ func accept(ctx context.Context, tx *sql.Tx, o Offer, actor audit.Actor) error {
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET to_id = ? WHERE item_ref = ? AND to_id = ? AND state = ?`,
 			to, items.Ref(o.Ref), from, asks.StateOpen); err != nil {
+			return err
+		}
+		if err := items.OfferDecided(ctx, tx, o.Ref, true); err != nil {
 			return err
 		}
 	}

@@ -57,6 +57,8 @@ const (
 	MsgSessionRunning    = "a session is running"
 	MsgFullModeOnly      = "items run in full mode"
 	MsgBadOwner          = "owner must be a member"
+	MsgOffered           = "item is offered"
+	MsgBadFor            = "for must be a member's id or username"
 )
 
 // msgBadFlag refuses a flag that is not a boolean.
@@ -429,6 +431,42 @@ type newItem struct {
 	// made of; 0 and "" for an item of text.
 	issueNumber int64
 	packageRef  string
+	// forRef is the member the item is created for, "" for none.
+	forRef string
+}
+
+// OfferFor offers item n, created by ownerID in tx, to the member named
+// by to (an id or a username) and answers the offer's id;
+// internal/delegation sets it. Its error fails the create.
+var OfferFor func(ctx context.Context, tx *sql.Tx, n int64, title, ownerID, to string) (string, error)
+
+// OfferDecided ends in tx the offer that item n was created with, when it
+// has one: accepted, the item plans when its create asked it to; else it
+// stays new with its creator.
+func OfferDecided(ctx context.Context, tx *sql.Tx, n int64, accepted bool) error {
+	var offer string
+	var plan bool
+	if err := tx.QueryRowContext(ctx, `SELECT offer_id, offer_plan FROM outpost_items WHERE number = ?`, n).Scan(&offer, &plan); err != nil {
+		return err
+	}
+	if offer == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET offer_id = '', offer_plan = 0 WHERE number = ?`, n); err != nil {
+		return err
+	}
+	if accepted && plan {
+		return startPlanning(ctx, tx, n)
+	}
+	return nil
+}
+
+// offered reports whether item n waits for the member it was created
+// for.
+func offered(ctx context.Context, q Querier, n int64) (bool, error) {
+	var offer string
+	err := q.QueryRowContext(ctx, `SELECT offer_id FROM outpost_items WHERE number = ?`, n).Scan(&offer)
+	return offer != "", err
 }
 
 // validKind reports whether kind is an item's kind.
@@ -489,9 +527,24 @@ func (h *Handlers) create(c echo.Context) error {
 		return err
 	}
 	var n int64
+	// An item for another member plans, when asked, once they accept it.
+	plan := ni.plan
+	if ni.forRef != "" {
+		ni.plan = false
+	}
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		var err error
-		n, err = insert(ctx, tx, ni, me.ID, "created by "+me.Username)
+		if n, err = insert(ctx, tx, ni, me.ID, "created by "+me.Username); err != nil || ni.forRef == "" {
+			return err
+		}
+		if OfferFor == nil {
+			return errors.New("no offers: internal/delegation is not linked")
+		}
+		offer, err := OfferFor(ctx, tx, n, ni.title, me.ID, ni.forRef)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE outpost_items SET offer_id = ?, offer_plan = ? WHERE number = ?`, offer, plan, n)
 		return err
 	})
 	if err != nil {
@@ -524,6 +577,10 @@ func (h *Handlers) readNewItem(f map[string]json.RawMessage) (newItem, error) {
 	}
 	if ni.planApproval, err = flag(f, "plan_approval", true); err != nil {
 		return ni, err
+	}
+	var present bool
+	if ni.forRef, present, ok = text(f, "for"); !ok || (present && ni.forRef == "") {
+		return ni, bad(MsgBadFor)
 	}
 	return ni, nil
 }

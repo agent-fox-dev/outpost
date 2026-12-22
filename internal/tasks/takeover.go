@@ -117,7 +117,7 @@ func (h *Handlers) resume(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	switch err := h.Runner.Resume(ctx, t.number, me); {
-	case errors.Is(err, errArchived), errors.Is(err, errNotHeld):
+	case errors.Is(err, errArchived), errors.Is(err, errNotHeld), errors.Is(err, errOffered):
 		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	case err != nil:
 		return err
@@ -305,6 +305,9 @@ func (r *Runner) Resume(ctx context.Context, n int64, member string) error {
 	case t.archivedAt.Valid:
 		unlock()
 		return errArchived
+	case t.state == StateOffered:
+		unlock()
+		return errOffered
 	case t.state != StateHeld:
 		unlock()
 		return errNotHeld

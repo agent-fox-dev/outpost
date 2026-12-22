@@ -784,6 +784,10 @@ var columns = []struct{ table, column, decl string }{
 	// agent is restarted on the new owner's account and secrets before
 	// its next turn.
 	{"outpost_tasks", "restart_due", `INTEGER NOT NULL DEFAULT 0`},
+	// outpost_items.offer_id is the offer an item created for another
+	// member waits on, and offer_plan whether it plans once accepted.
+	{"outpost_items", "offer_id", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "offer_plan", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds
