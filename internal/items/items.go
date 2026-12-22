@@ -58,7 +58,9 @@ const (
 	MsgFullModeOnly      = "items run in full mode"
 	MsgBadOwner          = "owner must be a member"
 	MsgOffered           = "item is offered"
-	MsgBadFor            = "for must be a member's id or username"
+	// ActionReassign is the audited action of an Admin's reassign.
+	ActionReassign = "item.reassign"
+	MsgBadFor      = "for must be a member's id or username"
 )
 
 // msgBadFlag refuses a flag that is not a boolean.
@@ -858,6 +860,10 @@ func (h *Handlers) patch(c echo.Context) error {
 		if err != nil {
 			return err
 		}
+		var from string
+		if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM outpost_items WHERE number = ?`, n).Scan(&from); err != nil {
+			return err
+		}
 		var running bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_item_sessions WHERE item_number = ? AND state = 'running')`, n).
 			Scan(&running); err != nil {
@@ -873,6 +879,12 @@ func (h *Handlers) patch(c echo.Context) error {
 		if _, err := events.Publish(ctx, tx, events.Event{Type: EventTypeReassigned, Data: marshal(map[string]any{
 			"number": n, "owner": Person{ID: id, Username: username},
 		})}); err != nil {
+			return err
+		}
+		if err := audit.Record(ctx, tx, audit.Entry{
+			At: clock.From(ctx)(), Actor: audit.ActorFrom(c), Action: ActionReassign, SubjectKind: "item", SubjectID: Ref(n),
+			Details: map[string]any{"from": from, "to": id},
+		}); err != nil {
 			return err
 		}
 		return addNotice(ctx, tx, n, "reassigned to "+username+" by "+me.Username)

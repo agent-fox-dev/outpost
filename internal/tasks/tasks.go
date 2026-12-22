@@ -179,6 +179,7 @@ const (
 	MsgSessionPatch  = "a session cannot change its task's settings"
 	MsgOffered       = "task is offered"
 	MsgBadFor        = "for must be a member's id or username"
+	MsgBadOwner      = "owner must be a member's id or username"
 )
 
 // errOffered is the refusal of a message or resume of an offered task.

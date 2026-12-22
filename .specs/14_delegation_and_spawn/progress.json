@@ -3,7 +3,7 @@
   "spec_id": "14",
   "spec_name": "delegation_and_spawn",
   "schema_version": 3,
-  "updated_at": "2026-12-22T00:19:51Z",
+  "updated_at": "2026-12-22T00:24:52Z",
   "activation": {
     "profile": "full",
     "intent_hash": "0e3fbc10e9ead6b6c452a426a0fa3cfd1aa484bd022a9f15a5837f9fc6e97813",
@@ -284,7 +284,75 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestReassign",
+              "failed": {
+                "at": "2026-12-22T00:20:53Z",
+                "tree": "79167e6cc3ebc75eb5af8c299705350006c88955",
+                "commit": "ca61ffe3e40141b8d3a87bc823c98bc43e74d189",
+                "patch": "7e29d0c0fa72fefa5f2d63204a16f6b5bbabaf4db7ea11cdb303263b64448b28"
+              },
+              "passed": {
+                "at": "2026-12-22T00:24:47Z",
+                "tree": "10c990404265cd6642e14555093c31df6f3ab59d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/reassign_test.go",
+              "red": "10b27fe15d28dee6d96443d1abf6d5fb31b6c89471035e88a7f0fd5c9fcf1c92"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestReassign_Rejects",
+              "failed": {
+                "at": "2026-12-22T00:20:53Z",
+                "tree": "79167e6cc3ebc75eb5af8c299705350006c88955",
+                "commit": "ca61ffe3e40141b8d3a87bc823c98bc43e74d189",
+                "patch": "7e29d0c0fa72fefa5f2d63204a16f6b5bbabaf4db7ea11cdb303263b64448b28"
+              },
+              "passed": {
+                "at": "2026-12-22T00:24:47Z",
+                "tree": "10c990404265cd6642e14555093c31df6f3ab59d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/reassign_test.go",
+              "red": "10b27fe15d28dee6d96443d1abf6d5fb31b6c89471035e88a7f0fd5c9fcf1c92"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/delegation/reassign.go",
+          "absent": true
+        },
+        {
+          "path": "internal/delegation/reassign_test.go",
+          "sha256": "10b27fe15d28dee6d96443d1abf6d5fb31b6c89471035e88a7f0fd5c9fcf1c92"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "919841e06d6b6e9dd0934f99848f2cebd0514d89bd76ec5e355809695f9d6d45"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "2cc38ea2dad2f74c1182d7da1c3989f1132cad45a7040a3e64cfcfbb359b4cbf"
+        }
+      ]
     },
     {
       "id": 4,
