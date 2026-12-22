@@ -3,7 +3,7 @@
   "spec_id": "17",
   "spec_name": "gitlab_hub",
   "schema_version": 3,
-  "updated_at": "2026-12-22T04:22:48Z",
+  "updated_at": "2026-12-22T04:36:11Z",
   "activation": {
     "profile": "full",
     "intent_hash": "ec72fb6c08cbaf6098b0d5487c91c858db02246567cfca3145b0113224b4ab65",
@@ -578,7 +578,47 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke check exercises tasks 1 to 5 end to end and was written after them, in task 5; it passed on its first run once the agent's push ran in full mode",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_GitLabTask",
+              "passed": {
+                "at": "2026-12-22T04:36:02Z",
+                "tree": "867ec7d01e0216d353692b714ade7841c27ef734"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "01e52a333a082102bb1fb3b594fb273cac5f7286c871de0b6340d7af3b806f5e"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke check exercises tasks 1 to 5 end to end and was written after them, in task 5; it passed on its first run",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_GitLabItem",
+              "passed": {
+                "at": "2026-12-22T04:36:02Z",
+                "tree": "867ec7d01e0216d353692b714ade7841c27ef734"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "01e52a333a082102bb1fb3b594fb273cac5f7286c871de0b6340d7af3b806f5e"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
