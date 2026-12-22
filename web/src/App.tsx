@@ -8,6 +8,13 @@ import { Inbox } from './pages/Inbox';
 import { Invite } from './pages/Invite';
 import { ItemView, Items } from './pages/Items';
 import { SignIn } from './pages/SignIn';
+import {
+  AccountSettings,
+  AuditLog,
+  TeamSettings,
+  WorkspaceList,
+  WorkspaceSettings,
+} from './pages/Settings';
 import { Tasks } from './pages/Tasks';
 import { Terminal } from './pages/Terminal';
 import { TaskView } from './pages/TaskView';
@@ -49,7 +56,11 @@ const ROUTES: [string, Page][] = [
   ['/ui/items', (_, search) => <Items search={search} />],
   ['/ui/items/:n', (p) => <ItemView key={p.n} n={Number(p.n)} />],
   ['/ui/inbox', () => <Inbox />],
-  ['/ui/settings', () => <Blank title="Settings" />],
+  ['/ui/settings', () => <AccountSettings />],
+  ['/ui/settings/workspaces', () => <WorkspaceList />],
+  ['/ui/settings/workspaces/:name', (p) => <WorkspaceSettings key={p.name} name={p.name ?? ''} />],
+  ['/ui/settings/team', () => <TeamSettings />],
+  ['/ui/settings/audit', () => <AuditLog />],
 ];
 
 /** The parameters of path under pattern, or undefined when it does not match. */

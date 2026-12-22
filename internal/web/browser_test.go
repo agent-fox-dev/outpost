@@ -1339,3 +1339,303 @@ func TestPreviewAndTerminal(t *testing.T) {
 		t.Errorf("the body is %v in both schemes", darkBody)
 	}
 }
+
+// fill sets the input to the value as a person typing it would, so that
+// React sees the change.
+func fill(t *testing.T, b *webtest.B, selector, value string) {
+	t.Helper()
+	var ok bool
+	b.Eval(fmt.Sprintf(`(() => {
+		const e = document.querySelector(%q);
+		if (!e) return false;
+		const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+		Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, %q);
+		e.dispatchEvent(new Event('input', {bubbles: true}));
+		return e.value === %q;
+	})()`, selector, value, value), &ok)
+	if !ok {
+		t.Fatalf("could not fill %s with %q", selector, value)
+	}
+}
+
+// count is the number of elements the selector matches.
+func count(b *webtest.B, selector string) int {
+	var n int
+	b.Eval(fmt.Sprintf(`document.querySelectorAll(%q).length`, selector), &n)
+	return n
+}
+
+// textOf is the text of the first element the selector matches.
+func textOf(b *webtest.B, selector string) string {
+	var s string
+	b.Eval(fmt.Sprintf(`document.querySelector(%q)?.innerText ?? ''`, selector), &s)
+	return s
+}
+
+func TestConfirm(t *testing.T) {
+	s := newShared(t)
+	bobID, bobKey := s.MakeAdmin(t, "bob")
+	_ = bobID
+	task := s.CreateTask(t, s.A.Key, "sleep 60")
+	s.WaitState(t, task, "working")
+	invite := s.CreateInvite(t, bobKey, "member")
+	item := s.item(t, s.A.ID, "tidy the docs", "reviewing")
+
+	for _, c := range []struct {
+		name, key, page, button, action, method, path string
+	}{
+		{"stop a task", s.A.Key, fmt.Sprintf("/ui/tasks/%d", task), "button", "Stop", http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/stop", task)},
+		{"remove an agent account", s.A.Key, "/ui/settings", fmt.Sprintf(`[data-account=%q] button`, s.A.Account.ID), "Remove", http.MethodDelete, "/api/v1/me/accounts/" + s.A.Account.ID},
+		{"revoke an invite", bobKey, "/ui/settings/team", fmt.Sprintf(`[data-invite=%q] button`, invite.ID), "Revoke", http.MethodDelete, "/api/v1/team/invites/" + invite.ID},
+		{"remove a member", bobKey, "/ui/settings/team", fmt.Sprintf(`[data-member=%q] button`, s.B.ID), "Remove", http.MethodDelete, "/api/v1/team/members/" + s.B.ID},
+		{"discard an item", s.A.Key, fmt.Sprintf("/ui/items/%d", item), "button", "Discard", http.MethodPost, fmt.Sprintf("/api/v1/items/%d/abandon", item)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := s.browser(t, c.key)
+			b.Open(c.page)
+			b.ClickText(c.button, c.action)
+			b.Until(`document.querySelectorAll('[role=alertdialog]').length === 1`)
+			if dialog := textOf(b, "[role=alertdialog]"); !strings.Contains(dialog, c.action) {
+				t.Fatalf("the dialog does not name the action %s:\n%s", c.action, dialog)
+			}
+			b.ClickText("[role=alertdialog] button", "Cancel")
+			gone(b, "[role=alertdialog]")
+			time.Sleep(500 * time.Millisecond)
+			if got := sent(b, c.method, c.path); len(got) != 0 {
+				t.Fatalf("Cancel sent %s %s", c.method, c.path)
+			}
+			b.ClickText(c.button, c.action)
+			b.Until(`document.querySelectorAll('[role=alertdialog]').length === 1`)
+			b.ClickText("[role=alertdialog] button", c.action)
+			waitSent(t, b, c.method, c.path)
+			b.Until(`document.querySelector('[data-sonner-toast]') !== null`)
+			time.Sleep(500 * time.Millisecond)
+			if got := sent(b, c.method, c.path); len(got) != 1 {
+				t.Fatalf("confirming sent %s %s %d times", c.method, c.path, len(got))
+			}
+		})
+	}
+}
+
+// saved submits the form of the field and answers the request it sent.
+func saved(t *testing.T, b *webtest.B, field, button, method, path string) map[string]any {
+	t.Helper()
+	before := len(sent(b, method, path))
+	b.ClickText(fmt.Sprintf(`[data-field=%q] button`, field), button)
+	deadline := time.Now().Add(webtest.Wait)
+	for {
+		if rs := sent(b, method, path); len(rs) > before {
+			r := rs[len(rs)-1]
+			if r.Body == "" {
+				return nil
+			}
+			return body(t, r)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("saving %s sent no %s %s", field, method, path)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	s := newShared(t)
+	_, bobKey := s.MakeAdmin(t, "bob")
+	ws := "/api/v1/workspaces/" + s.Workspace
+	bob := s.browser(t, bobKey)
+	bob.Open("/ui/settings/workspaces/" + s.Workspace)
+	bob.WaitText("Allowed hosts")
+
+	for _, c := range []struct {
+		field, input, value string
+		want                func(map[string]any) bool
+	}{
+		{"allowed_hosts", "allowed_hosts", "pypi.org", func(m map[string]any) bool { return fmt.Sprint(m["allowed_hosts"]) == "[pypi.org]" }},
+		{"models.planner", "model", "opus", func(m map[string]any) bool { return fmt.Sprint(m["models"]) == "map[planner:map[model:opus]]" }},
+		{"health_command", "health_command", "test -d .", func(m map[string]any) bool { return m["health_command"] == "test -d ." }},
+		{"health_timeout_s", "health_timeout_s", "120", func(m map[string]any) bool { return m["health_timeout_s"] == float64(120) }},
+		{"image", "image", "registry.test/outpost/app:2", func(m map[string]any) bool { return m["image"] == "registry.test/outpost/app:2" }},
+	} {
+		fill(t, bob, fmt.Sprintf(`[data-field=%q] input[name=%q]`, c.field, c.input), c.value)
+		got := saved(t, bob, c.field, "Save", http.MethodPatch, ws)
+		if !c.want(got) || len(got) != 1 {
+			t.Errorf("saving %s sent %v", c.field, got)
+		}
+		bob.Until(fmt.Sprintf(`[...document.querySelectorAll('[data-sonner-toast]')].some(e => e.innerText.includes('Saved'))`))
+	}
+	if got := saved(t, bob, "paused", "Pause", http.MethodPatch, ws); got["paused"] != true || len(got) != 1 {
+		t.Errorf("Pause sent %v", got)
+	}
+	bob.Until(`[...document.querySelectorAll('[data-field="paused"] button')].some(e => e.innerText.includes('Resume'))`)
+	fill(t, bob, `[data-field="protected"] input[name=glob]`, "docs/**")
+	choose(t, bob, `[data-field="protected"] select[name=approver]`, s.B.ID)
+	if got := saved(t, bob, "protected", "Protect", http.MethodPost, ws+"/protected"); got["glob"] != "docs/**" || got["approver"] != s.B.ID {
+		t.Errorf("protecting sent %v", got)
+	}
+	bob.Until(`document.querySelector('[data-rule="docs/**"]') !== null`)
+
+	// The team.
+	bob.Open("/ui/settings/team")
+	bob.WaitText("Members")
+	if got := saved(t, bob, "invite", "Create invite", http.MethodPost, "/api/v1/team/invites"); got["role"] != "member" {
+		t.Errorf("creating an invite sent %v", got)
+	}
+	bob.Until(`document.querySelector('[data-field="invite"]').innerText.includes('/join/')`)
+	choose(t, bob, fmt.Sprintf(`[data-member=%q] select[name=role]`, s.B.ID), "admin")
+	r := waitSent(t, bob, http.MethodPatch, "/api/v1/team/members/"+s.B.ID)
+	if got := body(t, r); got["role"] != "admin" {
+		t.Errorf("changing B's role sent %v", got)
+	}
+	bob.Until(`[...document.querySelectorAll('[data-sonner-toast]')].some(e => e.innerText.includes('admin'))`)
+	bob.Open("/ui/settings/team")
+	bob.WaitText("Members")
+	if strings.Contains(textOf(bob, ".page"), "/join/") {
+		t.Error("the invite's link shows again after a reload")
+	}
+
+	// The audit log, with more entries than a page holds.
+	for range 105 {
+		s.CreateInvite(t, bobKey, "member")
+	}
+	bob.Open("/ui/settings/audit")
+	bob.WaitText("Audit")
+	fill(t, bob, `[data-field="audit"] input[name=action]`, "task.reassign")
+	saved(t, bob, "audit", "Filter", http.MethodGet, "/api/v1/team/audit?action=task.reassign")
+	fill(t, bob, `[data-field="audit"] input[name=action]`, "")
+	choose(t, bob, `[data-field="audit"] select[name=actor]`, s.B.ID)
+	fill(t, bob, `[data-field="audit"] input[name=since]`, "2026-01-01T00:00")
+	fill(t, bob, `[data-field="audit"] input[name=until]`, "2099-01-01T00:00")
+	before := len(sent(bob, http.MethodGet, "/api/v1/team/audit"))
+	bob.ClickText(`[data-field="audit"] button`, "Filter")
+	deadline := time.Now().Add(webtest.Wait)
+	for len(sent(bob, http.MethodGet, "/api/v1/team/audit")) == before {
+		if time.Now().After(deadline) {
+			t.Fatal("filtering by actor and range sent nothing")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	all := sent(bob, http.MethodGet, "/api/v1/team/audit")
+	q := queryOf(t, all[len(all)-1])
+	if q.Get("actor") != s.B.ID || q.Has("action") || !rfc3339(q.Get("since")) || !rfc3339(q.Get("until")) {
+		t.Errorf("filtering by actor and range asked %v", q)
+	}
+	// More: everything, then the page after the first.
+	fill(t, bob, `[data-field="audit"] input[name=since]`, "")
+	fill(t, bob, `[data-field="audit"] input[name=until]`, "")
+	choose(t, bob, `[data-field="audit"] select[name=actor]`, "")
+	saved(t, bob, "audit", "Filter", http.MethodGet, "/api/v1/team/audit")
+	var first struct {
+		NextBefore *int64 `json:"next_before"`
+	}
+	s.Do(t, http.MethodGet, "/api/v1/team/audit", bobKey, nil).JSON(t, &first)
+	if first.NextBefore == nil {
+		t.Fatal("the audit log fits one page")
+	}
+	bob.ClickText("button", "More")
+	waitSent(t, bob, http.MethodGet, fmt.Sprintf("/api/v1/team/audit?before=%d", *first.NextBefore))
+
+	// The account: an agent account, a secret, the brief.
+	a := s.browser(t, s.A.Key)
+	a.Open("/ui/settings")
+	a.WaitText("Agent accounts")
+	choose(t, a, `[data-field="account"] select[name=agent]`, "codex")
+	choose(t, a, `[data-field="account"] select[name=kind]`, "api_key")
+	fill(t, a, `[data-field="account"] input[name=name]`, "spare")
+	fill(t, a, `[data-field="account"] input[name=credential]`, "sk-spare")
+	if got := saved(t, a, "account", "Connect", http.MethodPost, "/api/v1/me/accounts"); got["agent"] != "codex" || got["kind"] != "api_key" || got["name"] != "spare" || got["credential"] != "sk-spare" {
+		t.Errorf("connecting an account sent %v", got)
+	}
+	a.Until(`[...document.querySelectorAll('[data-account]')].some(e => e.innerText.includes('spare'))`)
+	fill(t, a, `[data-field="secret"] input[name=name]`, "MY_TOKEN")
+	fill(t, a, `[data-field="secret"] input[name=value]`, "s3cret")
+	if got := saved(t, a, "secret", "Set", http.MethodPut, "/api/v1/me/secrets/MY_TOKEN"); got["value"] != "s3cret" {
+		t.Errorf("setting a secret sent %v", got)
+	}
+	a.Until(`document.querySelector('[data-secret="MY_TOKEN"]') !== null`)
+	if strings.Contains(textOf(a, ".page"), "s3cret") || strings.Contains(textOf(a, ".page"), "sk-spare") {
+		t.Error("the page shows a credential or a secret's value")
+	}
+	a.ClickText(fmt.Sprintf(`[data-account=%q] button`, s.A.Account.ID), "Remove")
+	a.ClickText("[role=alertdialog] button", "Remove")
+	waitSent(t, a, http.MethodDelete, "/api/v1/me/accounts/"+s.A.Account.ID)
+	gone(a, fmt.Sprintf(`[data-account=%q]`, s.A.Account.ID))
+	fill(t, a, `[data-field="brief"] input[name=time]`, "08:30")
+	fill(t, a, `[data-field="brief"] input[name=tz]`, "Europe/Berlin")
+	if got := saved(t, a, "brief", "Save", http.MethodPatch, "/api/v1/me/brief"); got["time"] != "08:30" || got["tz"] != "Europe/Berlin" {
+		t.Errorf("setting the brief sent %v", got)
+	}
+	a.Until(`[...document.querySelectorAll('[data-sonner-toast]')].some(e => e.innerText.includes('Saved'))`)
+
+	// A member reads the workspace's settings and sees no audit or roles.
+	a.Open("/ui/settings/workspaces/" + s.Workspace)
+	a.WaitText("pypi.org")
+	if n := count(a, ".page input, .page select, .page textarea, .page form button"); n != 0 {
+		t.Errorf("a member's workspace settings hold %d controls", n)
+	}
+	a.Open("/ui/settings/team")
+	a.WaitText("Members")
+	if n := count(a, "select[name=role]"); n != 0 {
+		t.Errorf("a member's team page holds %d role controls", n)
+	}
+	a.Open("/ui/settings")
+	a.WaitText("Agent accounts")
+	if strings.Contains(textOf(a, ".page"), "Audit") {
+		t.Error("a member's settings offer the audit log")
+	}
+}
+
+func queryOf(t *testing.T, r webtest.Request) url.Values {
+	t.Helper()
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query()
+}
+
+func rfc3339(s string) bool {
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
+func TestSettings_Errors(t *testing.T) {
+	s := newShared(t)
+	_, bobKey := s.MakeAdmin(t, "bob")
+	ws := "/api/v1/workspaces/" + s.Workspace
+	bob := s.browser(t, bobKey)
+	page := "/ui/settings/workspaces/" + s.Workspace
+
+	bob.Open(page)
+	bob.WaitText("Allowed hosts")
+	hosts := `[data-field="allowed_hosts"] input[name=allowed_hosts]`
+	fill(t, bob, hosts, "bad host")
+	if got := saved(t, bob, "allowed_hosts", "Save", http.MethodPatch, ws); len(got) != 1 {
+		t.Errorf("saving the allowed hosts sent %v", got)
+	}
+	bob.Until(`document.querySelector('[data-field="allowed_hosts"] .notice')?.innerText.includes('allowed host bad host must be a host name or *.domain')`)
+	var invalid, kept string
+	bob.Eval(fmt.Sprintf(`document.querySelector(%q).getAttribute('aria-invalid')`, hosts), &invalid)
+	bob.Eval(fmt.Sprintf(`document.querySelector(%q).value`, hosts), &kept)
+	if invalid != "true" || kept != "bad host" {
+		t.Errorf("after the refusal the field has aria-invalid %q and the value %q", invalid, kept)
+	}
+	if n := count(bob, ".notice"); n != 1 {
+		t.Errorf("%d messages show, want the allowed hosts' alone", n)
+	}
+
+	bob.Open(page)
+	bob.WaitText("Allowed hosts")
+	timeout := `[data-field="health_timeout_s"] input[name=health_timeout_s]`
+	fill(t, bob, timeout, "0")
+	if got := saved(t, bob, "health_timeout_s", "Save", http.MethodPatch, ws); len(got) != 1 || got["health_timeout_s"] != float64(0) {
+		t.Errorf("saving the health timeout sent %v", got)
+	}
+	bob.Until(`document.querySelector('[data-field="health_timeout_s"] .notice')?.innerText.includes('health_timeout_s must be 1 to 3600')`)
+	if n := count(bob, `[data-field="allowed_hosts"] .notice`); n != 0 {
+		t.Error("a message shows under the allowed hosts")
+	}
+	bob.Eval(fmt.Sprintf(`document.querySelector(%q).value`, timeout), &kept)
+	if kept != "0" {
+		t.Errorf("the health timeout reads %q after the refusal, want 0", kept)
+	}
+}

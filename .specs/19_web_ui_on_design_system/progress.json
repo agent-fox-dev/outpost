@@ -3,7 +3,7 @@
   "spec_id": "19",
   "spec_name": "web_ui_on_design_system",
   "schema_version": 3,
-  "updated_at": "2026-12-22T07:25:14Z",
+  "updated_at": "2026-12-22T07:56:53Z",
   "activation": {
     "profile": "full",
     "intent_hash": "93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d",
@@ -946,7 +946,115 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./internal/web:TestConfirm",
+              "failed": {
+                "at": "2026-12-22T07:30:24Z",
+                "tree": "e6f9e2e3f3081961a46379daaf049fa7296a7731",
+                "commit": "3f32e7a359f8aaec57405fbdccb53dd82acaebfa",
+                "patch": "4f1b4ec938b21e0125ac4967bde04d476de09d662fab6354e6b34166de796811"
+              },
+              "passed": {
+                "at": "2026-12-22T07:56:35Z",
+                "tree": "d92eed2f71ec43ed14ab572fb866d24ac62b2b8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "1601de4b37c3537aab3872c8fbb9c4900ba24d07287356fd885b348ddd75b680"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/web:TestSettings",
+              "failed": {
+                "at": "2026-12-22T07:30:24Z",
+                "tree": "e6f9e2e3f3081961a46379daaf049fa7296a7731",
+                "commit": "3f32e7a359f8aaec57405fbdccb53dd82acaebfa",
+                "patch": "4f1b4ec938b21e0125ac4967bde04d476de09d662fab6354e6b34166de796811"
+              },
+              "passed": {
+                "at": "2026-12-22T07:56:35Z",
+                "tree": "d92eed2f71ec43ed14ab572fb866d24ac62b2b8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "1601de4b37c3537aab3872c8fbb9c4900ba24d07287356fd885b348ddd75b680"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/web:TestSettings_Errors",
+              "failed": {
+                "at": "2026-12-22T07:30:24Z",
+                "tree": "e6f9e2e3f3081961a46379daaf049fa7296a7731",
+                "commit": "3f32e7a359f8aaec57405fbdccb53dd82acaebfa",
+                "patch": "4f1b4ec938b21e0125ac4967bde04d476de09d662fab6354e6b34166de796811"
+              },
+              "passed": {
+                "at": "2026-12-22T07:56:35Z",
+                "tree": "d92eed2f71ec43ed14ab572fb866d24ac62b2b8c"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/web/browser_test.go",
+              "red": "1601de4b37c3537aab3872c8fbb9c4900ba24d07287356fd885b348ddd75b680"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "cmd/outpost/e2e_test.go",
+          "sha256": "6662bb4dcf391379c86d818947ebb7fdd379dcc51480e721b4ec37b915fbe923"
+        },
+        {
+          "path": "internal/web/browser_test.go",
+          "sha256": "1601de4b37c3537aab3872c8fbb9c4900ba24d07287356fd885b348ddd75b680"
+        },
+        {
+          "path": "internal/web/dist/assets/index-CPjylkvR.js",
+          "sha256": "10ec7008b57edb688cfa889399d1347e934988b6ec7bad572fc18741de7f20fe"
+        },
+        {
+          "path": "internal/web/dist/assets/index-DdfXMb2a.css",
+          "sha256": "76eaadb44a2b2efaf24f687cd77c3df50893685bfbb13648f39d23ac04569c82"
+        },
+        {
+          "path": "internal/web/dist/favicon.svg",
+          "sha256": "7537148a99e15cd67a1b31aedc74397978af50e6fc77f230c4a47c70c309517c"
+        },
+        {
+          "path": "internal/web/dist/index.html",
+          "sha256": "1622d0f81e0d12b5e6b83b1ddce1dedfdd51e075dd95421c2f230e02e21b181d"
+        },
+        {
+          "path": "web/src/App.tsx",
+          "sha256": "baa5377d3affdfe85a126ff1fceb804661cebfa9cffe9cf80c1df0aef47434ea"
+        },
+        {
+          "path": "web/src/pages/Settings.tsx",
+          "absent": true
+        }
+      ]
     },
     {
       "id": 7,

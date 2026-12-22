@@ -26,6 +26,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+	"github.com/agent-fox-dev/outpost/internal/web/webtest"
 )
 
 const e2eAdminEmail = "admin@example.com"
@@ -136,11 +137,18 @@ func startAndJoinServing(t *testing.T, args []string, extraEnv ...string) *joine
 // free one.
 func startAndJoinOn(t *testing.T, port int, args []string, extraEnv ...string) *joinedTeam {
 	t.Helper()
+	return startAndJoinAt(t, port, "http://outpost.test", args, extraEnv...)
+}
+
+// startAndJoinAt is startAndJoinOn with the external URL, the server's
+// own address where a browser signs in through the provider.
+func startAndJoinAt(t *testing.T, port int, externalURL string, args []string, extraEnv ...string) *joinedTeam {
+	t.Helper()
 	j := &joinedTeam{d: newInstallDirs(t), oauth: testutil.NewFakeOAuth(t)}
 	writeConfig(t, j.d, fmt.Sprintf(`[server]
 port = %d
 bind = "127.0.0.1"
-external_url = "http://outpost.test"
+external_url = %q
 
 [[oauth.providers]]
 name = "github"
@@ -149,7 +157,7 @@ client_secret = "outpost-e2e-secret"
 authorize_url = %q
 token_url = %q
 userinfo_url = %q
-`, port, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
+`, port, externalURL, j.oauth.AuthorizeURL(), j.oauth.TokenURL(), j.oauth.UserinfoURL()))
 	j.s = startServe(t, j.d, append([]string{"--admin-email", e2eAdminEmail}, args...), extraEnv...)
 	tokens := adminTokenPattern.FindAllString(j.s.stdout.String(), -1)
 	if len(tokens) != 1 {
@@ -582,9 +590,15 @@ func taskServingWith(t *testing.T, args []string, extraEnv ...string) (*joinedTe
 // one.
 func taskServingOn(t *testing.T, port int, args []string, extraEnv ...string) (*joinedTeam, string) {
 	t.Helper()
+	return taskServingAt(t, port, "http://outpost.test", args, extraEnv...)
+}
+
+// taskServingAt is taskServingOn with the external URL.
+func taskServingAt(t *testing.T, port int, externalURL string, args []string, extraEnv ...string) (*joinedTeam, string) {
+	t.Helper()
 	volumes := t.TempDir()
 	env := append([]string{localEngineEnv, "OUTPOST_LOCAL_ENGINE_PATH=" + agenttest.Install(t), "TMPDIR=" + volumes}, extraEnv...)
-	j := startAndJoinOn(t, port, args, env...)
+	j := startAndJoinAt(t, port, externalURL, args, env...)
 	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
 
 	repo := gitrepo.New(t)
@@ -1524,7 +1538,11 @@ func headMessage(t *testing.T, repo *gitrepo.Repo, branch string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestE2E_ItemPlanned(t *testing.T) {
+// itemAwaitingPlan creates item 1, a feature of the git workspace w over a
+// spec root, and waits until its plan decision is in the member's inbox;
+// it returns the team, the workspace's repository and the decision's id.
+func itemAwaitingPlan(t *testing.T) (*joinedTeam, *gitrepo.Repo, string) {
+	t.Helper()
 	j, adminKey, volumes := itemServing(t)
 	repo := gitrepo.New(t)
 	repo.Commit(t, "main", e2eSpecRoot, "add the spec root")
@@ -1553,7 +1571,12 @@ func TestE2E_ItemPlanned(t *testing.T) {
 	}
 	var decisions []string
 	awaitStored(t, "the plan decision", func() bool { decisions = inboxDecisions(t, j); return len(decisions) == 1 })
-	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", decisions[0], "approve"); code != 0 {
+	return j, repo, decisions[0]
+}
+
+func TestE2E_ItemPlanned(t *testing.T) {
+	j, repo, decision := itemAwaitingPlan(t)
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", decision, "approve"); code != 0 {
 		t.Fatalf("outpost decide: exit %d\n%s\n%s", code, stdout, stderr)
 	}
 	ready := waitItem(t, j, 1, "ready")
@@ -1563,6 +1586,41 @@ func TestE2E_ItemPlanned(t *testing.T) {
 	if msg := headMessage(t, repo, "item-1"); msg != "chore: activate package 02_greeting" {
 		t.Fatalf("the head of item-1 is %q, want the activation commit", msg)
 	}
+}
+
+func TestE2E_WebTask(t *testing.T) {
+	port := freePort(t)
+	j, _ := taskServingAt(t, port, fmt.Sprintf("http://127.0.0.1:%d", port), nil)
+	var created taskView
+	cliJSON(t, j, j.memberKey, "", &created, "tasks", "create", "--workspace", "web",
+		"--agent", "claude-code", "--model", "sonnet", "--prompt", "start")
+	waitTask(t, j, j.memberKey, created.Number, "idle")
+
+	b := webtest.Browser(t, j.s.url)
+	j.oauth.Next("mia", "mia@example.com")
+	b.Open("/ui/")
+	b.ClickText("button", "Sign in with github")
+	b.Until(`location.pathname === '/ui/tasks'`)
+	var key string
+	b.Eval(`localStorage.getItem('outpost.key') ?? ''`, &key)
+	if key == "" {
+		t.Fatal("signing in left no API key in localStorage")
+	}
+	b.Open(fmt.Sprintf("/ui/tasks/%d", created.Number))
+	b.WaitText("echo: start")
+	b.Type("textarea[name=message]", "hi")
+	b.ClickText("button", "Send")
+	b.WaitText("echo: hi")
+}
+
+func TestE2E_WebDecision(t *testing.T) {
+	j, _, _ := itemAwaitingPlan(t)
+	b := webtest.Browser(t, j.s.url)
+	b.SignIn(j.memberKey)
+	b.Open("/ui/inbox")
+	b.ClickText("[data-option]", "approve")
+	waitItem(t, j, 1, "ready")
+	b.WaitText("Nothing needs you")
 }
 
 func TestE2E_IssueReady(t *testing.T) {
