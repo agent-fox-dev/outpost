@@ -168,8 +168,9 @@ func TestSpawn_Child(t *testing.T) {
 		t.Fatalf("task 3 is %q, want %q", row, want)
 	}
 	got := f.auditOf(t, "task.spawn")
-	if len(got) != 1 || got[0].actorID != f.a.ID || !strings.Contains(got[0].details, `"parent":1`) {
-		t.Fatalf("audit holds %+v, want task.spawn of task 1 by a", got)
+	if len(got) != 1 || got[0].actorID != f.a.ID || got[0].subjectKind != "task" || got[0].subjectID != "3" ||
+		!strings.Contains(got[0].details, `"parent":{"kind":"task","number":1}`) {
+		t.Fatalf("audit holds %+v, want task.spawn of task 3 from task 1 by a", got)
 	}
 
 	// Task 2, on s with a spec root, spawns an item from its pushed head.

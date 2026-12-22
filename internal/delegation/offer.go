@@ -49,7 +49,6 @@ const (
 	ActionOfferAccept   = "offer.accept"
 	ActionOfferDecline  = "offer.decline"
 	ActionOfferWithdraw = "offer.withdraw"
-	ActionTaskGrant     = "task.grant"
 	SubjectOffer        = "offer"
 	SubjectTask         = "task"
 )
@@ -287,7 +286,7 @@ func create(ctx context.Context, tx *sql.Tx, w work, to string, actor audit.Acto
 	}
 	if err := audit.Record(ctx, tx, audit.Entry{
 		At: at, Actor: actor, Action: ActionOfferCreate, SubjectKind: SubjectOffer, SubjectID: id,
-		Details: map[string]any{"kind": w.kind, "ref": w.ref, "from": w.ownerID, "to": to},
+		Details: map[string]any{"kind": w.kind, "ref": w.ref, "to": to},
 	}); err != nil {
 		return Offer{}, err
 	}
@@ -342,7 +341,7 @@ func decide(ctx context.Context, tx *sql.Tx, o Offer, state, action string, acto
 	}
 	return true, audit.Record(ctx, tx, audit.Entry{
 		At: at, Actor: actor, Action: action, SubjectKind: SubjectOffer, SubjectID: o.ID,
-		Details: map[string]any{"kind": o.Kind, "ref": o.Ref, "from": o.From.ID, "to": o.To.ID},
+		Details: map[string]any{"kind": o.Kind, "ref": o.Ref, "to": o.To.ID},
 	})
 }
 
@@ -470,20 +469,13 @@ func answered(ctx context.Context, db *sql.DB, a asks.Ask, answerer, answer stri
 // open child of the work the previous owner holds, with no open offer, is
 // offered to the receiver.
 func accept(ctx context.Context, tx *sql.Tx, o Offer, actor audit.Actor) error {
-	at, _ := now(ctx)
 	from, to := o.From.ID, o.To.ID
 	switch o.Kind {
 	case KindTask:
 		if err := tasks.HandOver(ctx, tx, o.Ref, to); err != nil {
 			return err
 		}
-		if err := tasks.Grant(ctx, tx, o.Ref, from, "driver"); err != nil {
-			return err
-		}
-		if err := audit.Record(ctx, tx, audit.Entry{
-			At: at, Actor: actor, Action: ActionTaskGrant, SubjectKind: SubjectTask, SubjectID: strconv.FormatInt(o.Ref, 10),
-			Details: map[string]any{"user_id": from, "role": "driver"},
-		}); err != nil {
+		if err := tasks.Grant(ctx, tx, o.Ref, from, "driver", actor); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET to_id = ? WHERE task_number = ? AND to_id = ? AND state = ?`,

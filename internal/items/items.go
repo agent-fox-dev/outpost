@@ -60,6 +60,10 @@ const (
 	MsgOffered           = "item is offered"
 	// ActionReassign is the audited action of an Admin's reassign.
 	ActionReassign = "item.reassign"
+	// ActionTakeover and ActionGiveBack are the audit actions of an item
+	// taken over and given back.
+	ActionTakeover = "item.takeover"
+	ActionGiveBack = "item.give_back"
 	MsgBadFor      = "for must be a member's id or username"
 )
 
@@ -464,6 +468,14 @@ func OfferDecided(ctx context.Context, tx *sql.Tx, n int64, accepted bool) error
 	return nil
 }
 
+// recordOn records the actor's action on item n, with no details, in tx.
+func recordOn(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor, action string) error {
+	return audit.Record(ctx, tx, audit.Entry{
+		At: clock.From(ctx)(), Actor: actor, Action: action, SubjectKind: "item", SubjectID: Ref(n),
+		Details: map[string]any{},
+	})
+}
+
 // CreateSpec is an item Create makes: a change of Title and Text in
 // Workspace (its id), owned by Owner, planning at once, a child of the
 // task Parent starting at BaseSHA.
@@ -823,6 +835,9 @@ func (h *Handlers) act(event, did string) echo.HandlerFunc {
 			}
 			if event == EventGiveBack {
 				if err := h.givenBack(ctx, tx, it); err != nil {
+					return err
+				}
+				if err := recordOn(ctx, tx, it.Number, audit.ActorFrom(c), ActionGiveBack); err != nil {
 					return err
 				}
 			}

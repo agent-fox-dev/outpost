@@ -244,7 +244,7 @@ func deliver(ctx context.Context, tx *sql.Tx, id string) error {
 // answer takes the owner's answer to a request to grant a mentioned member
 // watch access: yes grants watcher and delivers the mention, no refuses
 // it. The agent is sent nothing.
-func answer(ctx context.Context, db *sql.DB, a asks.Ask, _, ans string) error {
+func answer(ctx context.Context, db *sql.DB, a asks.Ask, answererID, ans string) error {
 	_, id, _ := strings.Cut(a.Source, ":")
 	return events.WithTx(ctx, db, func(tx *sql.Tx) error {
 		var n int64
@@ -260,7 +260,7 @@ func answer(ctx context.Context, db *sql.DB, a asks.Ask, _, ans string) error {
 			_, err := tx.ExecContext(ctx, `UPDATE outpost_task_mentions SET state = ? WHERE id = ?`, StateRefused, id)
 			return err
 		}
-		if err := tasks.GrantWatch(ctx, tx, n, userID); err != nil {
+		if err := tasks.GrantWatch(ctx, tx, n, userID, audit.Actor{Kind: audit.ActorMember, ID: answererID}); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_task_mentions SET state = ? WHERE id = ?`, StateDelivered, id); err != nil {

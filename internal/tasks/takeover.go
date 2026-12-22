@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/agent-fox-dev/outpost/internal/agent"
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/events"
 	"github.com/agent-fox-dev/outpost/internal/hub"
@@ -263,8 +264,10 @@ func (r *Runner) hold(ctx context.Context, t *task, member string) error {
 			if _, err := setState(ctx, tx, t.number, StateHeld, "", t.state); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET held_by = ?, container_id = '' WHERE number = ?`, member, t.number)
-			return err
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET held_by = ?, container_id = '' WHERE number = ?`, member, t.number); err != nil {
+				return err
+			}
+			return recordOn(ctx, tx, t.number, audit.Actor{Kind: audit.ActorMember, ID: member}, ActionTakeover, nil)
 		})
 	})
 }
@@ -317,8 +320,10 @@ func (r *Runner) Resume(ctx context.Context, n int64, member string) error {
 			if _, err := setState(ctx, tx, n, StateQueued, "", StateHeld); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET held_by = '', resume_by = ? WHERE number = ?`, member, n)
-			return err
+			if _, err := tx.ExecContext(ctx, `UPDATE outpost_tasks SET held_by = '', resume_by = ? WHERE number = ?`, member, n); err != nil {
+				return err
+			}
+			return recordOn(ctx, tx, n, audit.Actor{Kind: audit.ActorMember, ID: member}, ActionResume, nil)
 		})
 	})
 	unlock()

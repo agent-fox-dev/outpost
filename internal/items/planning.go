@@ -17,6 +17,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/accounts"
 	"github.com/agent-fox-dev/outpost/internal/agent"
 	"github.com/agent-fox-dev/outpost/internal/asks"
+	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/clock"
 	"github.com/agent-fox-dev/outpost/internal/decisions"
 	"github.com/agent-fox-dev/outpost/internal/engine"
@@ -499,6 +500,13 @@ func (h *Handlers) handOver(ctx context.Context, n int64, by string) (string, st
 	}
 	err = events.WithTx(ctx, h.DB.SqlDB, func(tx *sql.Tx) error {
 		if err := Move(ctx, tx, n, EventTakeOver); err != nil {
+			return err
+		}
+		var byID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, by).Scan(&byID); err != nil {
+			return err
+		}
+		if err := recordOn(ctx, tx, n, audit.Actor{Kind: audit.ActorMember, ID: byID}, ActionTakeover); err != nil {
 			return err
 		}
 		// What the item asked is answered again, if at all, from what the

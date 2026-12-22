@@ -3,7 +3,7 @@
   "spec_id": "14",
   "spec_name": "delegation_and_spawn",
   "schema_version": 3,
-  "updated_at": "2026-12-22T00:39:24Z",
+  "updated_at": "2026-12-22T00:52:25Z",
   "activation": {
     "profile": "full",
     "intent_hash": "0e3fbc10e9ead6b6c452a426a0fa3cfd1aa484bd022a9f15a5837f9fc6e97813",
@@ -576,7 +576,85 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestAudit_Actions",
+              "failed": {
+                "at": "2026-12-22T00:44:21Z",
+                "tree": "86c3d9409c456e51f425bb0951552f7e01052baa",
+                "commit": "8ba412944b177e2641fbce4e3eaa75ac93ddf6cb",
+                "patch": "28a601ce19c767c06e54a117356ea2a51bfd7ff07a1148fd976bf4a8637174ee"
+              },
+              "passed": {
+                "at": "2026-12-22T00:52:18Z",
+                "tree": "84f35e02579c0eee0704e93f567dabd589f0eb81"
+              }
+            },
+            {
+              "test": "./internal/delegation:TestAudit_EveryAction",
+              "failed": {
+                "at": "2026-12-22T00:44:21Z",
+                "tree": "86c3d9409c456e51f425bb0951552f7e01052baa",
+                "commit": "8ba412944b177e2641fbce4e3eaa75ac93ddf6cb",
+                "patch": "28a601ce19c767c06e54a117356ea2a51bfd7ff07a1148fd976bf4a8637174ee"
+              },
+              "passed": {
+                "at": "2026-12-22T00:52:18Z",
+                "tree": "84f35e02579c0eee0704e93f567dabd589f0eb81"
+              }
+            },
+            {
+              "test": "./internal/delegation:TestAudit_SharedTransaction",
+              "failed": {
+                "at": "2026-12-22T00:44:21Z",
+                "tree": "86c3d9409c456e51f425bb0951552f7e01052baa",
+                "commit": "8ba412944b177e2641fbce4e3eaa75ac93ddf6cb",
+                "patch": "28a601ce19c767c06e54a117356ea2a51bfd7ff07a1148fd976bf4a8637174ee"
+              },
+              "passed": {
+                "at": "2026-12-22T00:52:18Z",
+                "tree": "84f35e02579c0eee0704e93f567dabd589f0eb81"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/audit_test.go",
+              "red": "ad7975d0a92505c24c1071737fe77362ea8cfaeca9ae32afbeb99f6f42e3f858"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "internal/delegation/audit_test.go",
+          "sha256": "ad7975d0a92505c24c1071737fe77362ea8cfaeca9ae32afbeb99f6f42e3f858"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "sha256": "608a7ab2cbe0085b6a1c55a843f3a1e424ef0444d10d7319a236d88861c08339"
+        },
+        {
+          "path": "internal/items/takeover.go",
+          "sha256": "680cbe5e2e205ee5d48dda684c487d78b34a4c92fb54c7176e5a0d9a0f72e79c"
+        },
+        {
+          "path": "internal/mentions/mentions.go",
+          "sha256": "0c8015c8225bd9a1ce0c62b19df15ca9c91e1e26dd0cf8ed121b53dd0400489d"
+        },
+        {
+          "path": "internal/tasks/access.go",
+          "sha256": "8b63b80d4947d662904a1ea369c7e32bd795a33a6ae648bf14713dc7a5511942"
+        },
+        {
+          "path": "internal/tasks/takeover.go",
+          "sha256": "7b8859b025361d9be572b5acd59081372393d347a759eaa1eff917935aec1109"
+        }
+      ]
     },
     {
       "id": 6,

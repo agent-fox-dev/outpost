@@ -226,8 +226,8 @@ func (h *Handlers) spawn(c echo.Context) error {
 		}
 		at, _ := now(ctx)
 		return audit.Record(ctx, tx, audit.Entry{
-			At: at, Actor: actor, Action: ActionSpawn, SubjectKind: SubjectTask, SubjectID: strconv.FormatInt(n, 10),
-			Details: map[string]any{"parent": n, "child": map[string]any{"kind": kind, "number": m}},
+			At: at, Actor: actor, Action: ActionSpawn, SubjectKind: kind, SubjectID: strconv.FormatInt(m, 10),
+			Details: map[string]any{"parent": map[string]any{"kind": KindTask, "number": n}, "child": map[string]any{"kind": kind, "number": m}},
 		})
 	}
 	if kind == childTask {
