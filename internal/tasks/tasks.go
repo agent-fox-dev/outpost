@@ -315,6 +315,16 @@ type View struct {
 	// HeldBy is the id of the member who took the held task over; null
 	// for a task that is not held.
 	HeldBy *string `json:"held_by"`
+	// Parent is the task that spawned this one, absent for a task created
+	// by a person; BaseSHA is the commit it started from.
+	Parent  *ParentRef `json:"parent,omitempty"`
+	BaseSHA string     `json:"base_sha,omitempty"`
+}
+
+// ParentRef names the task that spawned a child.
+type ParentRef struct {
+	Kind   string `json:"kind"`
+	Number int64  `json:"number"`
 }
 
 // task is a stored task.
@@ -411,6 +421,9 @@ func (t *task) view() View {
 	}
 	if t.state == StateHeld && t.heldBy != "" {
 		v.HeldBy = &t.heldBy
+	}
+	if t.parentKind != "" {
+		v.Parent, v.BaseSHA = &ParentRef{Kind: t.parentKind, Number: t.parent}, t.baseSHA
 	}
 	if t.failure.Valid {
 		v.Failure = &t.failure.String

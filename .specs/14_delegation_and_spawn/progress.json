@@ -3,7 +3,7 @@
   "spec_id": "14",
   "spec_name": "delegation_and_spawn",
   "schema_version": 3,
-  "updated_at": "2026-12-22T01:02:42Z",
+  "updated_at": "2026-12-22T01:22:31Z",
   "activation": {
     "profile": "full",
     "intent_hash": "0e3fbc10e9ead6b6c452a426a0fa3cfd1aa484bd022a9f15a5837f9fc6e97813",
@@ -742,7 +742,46 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_Spawn",
+              "passed": {
+                "at": "2026-12-22T01:22:27Z",
+                "tree": "071d92cc1e23b9e94b09b0787526c42dbf98ee6d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "41ff258e79e5c87909e80263573d4ea9a2c9716a9063ff8a5196e17913e217c2"
+            }
+          ]
+        },
+        {
+          "covers": "PATH-1",
+          "no_red": "the path is built by tasks 1 and 2, landed before this smoke check; it drives them end to end through the binary and passes on its first run",
+          "tests": [
+            {
+              "test": "./cmd/outpost:TestE2E_HandOver",
+              "passed": {
+                "at": "2026-12-22T01:22:27Z",
+                "tree": "071d92cc1e23b9e94b09b0787526c42dbf98ee6d"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "cmd/outpost/e2e_test.go",
+              "red": "41ff258e79e5c87909e80263573d4ea9a2c9716a9063ff8a5196e17913e217c2"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

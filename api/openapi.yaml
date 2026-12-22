@@ -4186,6 +4186,16 @@ components:
         held_by:
           type: [string, "null"]
           description: The user id of the member who took the held task over; null unless held.
+        parent:
+          type: object
+          description: The task that spawned this one; absent for a task a person created.
+          required: [kind, number]
+          properties:
+            kind: { type: string, enum: [task] }
+            number: { type: integer }
+        base_sha:
+          type: string
+          description: The commit a spawned task started from; absent with parent.
 
     Mention:
       type: object
