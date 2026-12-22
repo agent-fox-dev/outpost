@@ -4,7 +4,7 @@
 
 - **Spec:** `10_sharing_driving_and_take_over` (id `10`, name `sharing_driving_and_take_over`)
 - **Title:** Share tasks with watchers and drivers, take notes and comments, and take over a task
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:51:11Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

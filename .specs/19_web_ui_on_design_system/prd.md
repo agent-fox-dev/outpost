@@ -2,7 +2,7 @@
 spec_id: "19"
 spec_name: "web_ui_on_design_system"
 title: "Web UI on the design system"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T19:54:55Z"
 intent_hash: "93ebfcee59afe9f0240f161f44694cb53a01ad34b9d3798a66bed1907f8bc23d"
 contract_hash:

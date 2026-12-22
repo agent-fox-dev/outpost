@@ -2,7 +2,7 @@
 spec_id: "12"
 spec_name: "implementation_gate_and_review"
 title: "Implementation, gate and review"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T18:09:41Z"
 intent_hash: "4f0b82139f737aa3d49497c36acdea0c8b3e4406b15300ee58404651e6e50966"
 contract_hash:

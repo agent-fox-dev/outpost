@@ -2,7 +2,7 @@
 spec_id: "14"
 spec_name: "delegation_and_spawn"
 title: "Delegation and spawn"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T18:14:34Z"
 intent_hash: "0e3fbc10e9ead6b6c452a426a0fa3cfd1aa484bd022a9f15a5837f9fc6e97813"
 contract_hash:

@@ -2,7 +2,7 @@
 spec_id: "02"
 spec_name: "server_team_and_sign_in"
 title: "Start an Outpost server and admit its team"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T12:34:19Z"
 intent_hash: "9d2f4067733778152a4388058c9f97a4854f583f130fdfc69855db4e9b036624"
 contract_hash:

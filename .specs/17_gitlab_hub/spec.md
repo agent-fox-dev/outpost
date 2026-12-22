@@ -4,7 +4,7 @@
 
 - **Spec:** `17_gitlab_hub` (id `17`, name `gitlab_hub`)
 - **Title:** GitLab hub
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:38:47Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

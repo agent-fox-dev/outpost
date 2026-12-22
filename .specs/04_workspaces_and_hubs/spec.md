@@ -4,7 +4,7 @@
 
 - **Spec:** `04_workspaces_and_hubs` (id `04`, name `workspaces_and_hubs`)
 - **Title:** Register workspaces on their hubs and show what each guarantees
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:03:50Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

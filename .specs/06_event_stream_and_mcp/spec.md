@@ -4,7 +4,7 @@
 
 - **Spec:** `06_event_stream_and_mcp` (id `06`, name `event_stream_and_mcp`)
 - **Title:** Stream every change to clients and offer Outpost's operations to agents over MCP
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T17:21:53Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

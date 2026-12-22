@@ -2,7 +2,7 @@
 spec_id: "15"
 spec_name: "rules_brief_and_issues"
 title: "Rules, brief and issues"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T18:26:55Z"
 intent_hash: "2e9d4a3272ffb36155b0ba83d23cfce24f74f6de2e14138d5c4ff3a94a1868ba"
 contract_hash:

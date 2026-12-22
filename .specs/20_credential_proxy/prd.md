@@ -2,7 +2,7 @@
 spec_id: "20"
 spec_name: "credential_proxy"
 title: "Keep agent and provider credentials out of the task container"
-status: "active"
+status: "sealed"
 created_at: "2026-12-20T12:33:17Z"
 intent_hash: "3c4240b72aa3a7b58c4a8a31fc378b817f977b0aa5bc0c9b9e2e6c1438cc6856"
 contract_hash:

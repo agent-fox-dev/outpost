@@ -4,7 +4,7 @@
 
 - **Spec:** `12_implementation_gate_and_review` (id `12`, name `implementation_gate_and_review`)
 - **Title:** Implementation, gate and review
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:09:41Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

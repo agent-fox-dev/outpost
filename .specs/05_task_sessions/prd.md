@@ -2,7 +2,7 @@
 spec_id: "05"
 spec_name: "task_sessions"
 title: "Run a member's agent task in its own container"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:09:32Z"
 intent_hash: "4b6c8621bc4498f2a805bacca235d7b691a0a170d0612730105196d06348c484"
 contract_hash:

@@ -4,7 +4,7 @@
 
 - **Spec:** `02_server_team_and_sign_in` (id `02`, name `server_team_and_sign_in`)
 - **Title:** Start an Outpost server and admit its team
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T12:34:19Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

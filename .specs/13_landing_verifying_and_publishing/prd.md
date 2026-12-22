@@ -2,7 +2,7 @@
 spec_id: "13"
 spec_name: "landing_verifying_and_publishing"
 title: "Landing, verifying and publishing"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T18:11:41Z"
 intent_hash: "bc840de24852bfb109e7c9dbe56d8bce7003e5f3c5b1bad8850ca2f9351ae013"
 contract_hash:

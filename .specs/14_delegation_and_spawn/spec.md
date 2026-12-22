@@ -4,7 +4,7 @@
 
 - **Spec:** `14_delegation_and_spawn` (id `14`, name `delegation_and_spawn`)
 - **Title:** Delegation and spawn
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:14:34Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md

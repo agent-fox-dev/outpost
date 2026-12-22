@@ -2,7 +2,7 @@
 spec_id: "09"
 spec_name: "permission_modes"
 title: "Check an agent's risky actions with a reviewer and a person in auto mode"
-status: "active"
+status: "sealed"
 created_at: "2026-12-19T17:43:43Z"
 intent_hash: "fc2cf764beb683a4a261db55772fbb8b108c55b021dc94eadbfda5b36172557e"
 contract_hash:

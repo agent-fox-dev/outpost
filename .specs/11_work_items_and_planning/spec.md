@@ -4,7 +4,7 @@
 
 - **Spec:** `11_work_items_and_planning` (id `11`, name `work_items_and_planning`)
 - **Title:** Work items and planning
-- **Status:** active
+- **Status:** sealed
 - **Schema version:** 3
 - **Created:** 2026-12-19T18:03:18Z
 - **Source:** .specs/prd/01-run-share-and-land-coding-agent-work.md
