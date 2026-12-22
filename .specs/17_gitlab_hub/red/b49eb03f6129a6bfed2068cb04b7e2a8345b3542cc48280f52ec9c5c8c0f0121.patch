@@ -1,0 +1,294 @@
+diff --git a/internal/hub/gitlab.go b/internal/hub/gitlab.go
+index c7bcbe7..4f67069 100644
+--- a/internal/hub/gitlab.go
++++ b/internal/hub/gitlab.go
+@@ -584,3 +584,8 @@ func (g *GitLab) Sync(ctx context.Context, branch string) (SyncResult, error) {
+ 
+ // PushDefault answers PushNotNeeded: the project is origin.
+ func (*GitLab) PushDefault(context.Context, string) (string, error) { return PushNotNeeded, nil }
++
++func (g *GitLab) CommentIssue(context.Context, int, string) error {
++	return errors.New("not implemented")
++}
++func (g *GitLab) CloseIssue(context.Context, int, string) error { return errors.New("not implemented") }
+diff --git a/internal/hub/gitlab_test.go b/internal/hub/gitlab_test.go
+index 3cb686a..0180bb7 100644
+--- a/internal/hub/gitlab_test.go
++++ b/internal/hub/gitlab_test.go
+@@ -3,11 +3,17 @@ package hub_test
+ import (
+ 	"encoding/json"
+ 	"errors"
++	goflag "flag"
+ 	"fmt"
++	"net/url"
++	"slices"
++	"strconv"
+ 	"strings"
+ 	"testing"
+ 	"time"
+ 
++	"pgregory.net/rapid"
++
+ 	"github.com/agent-fox-dev/outpost/internal/hub"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
+ 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
+@@ -348,3 +354,258 @@ func TestGitLab_Land(t *testing.T) {
+ 		}
+ 	})
+ }
++
++func TestGitLab_Issues(t *testing.T) {
++	f, _, gl := gitlabFixture(t)
++	f.AddIssue("grp/app", fakegitlab.Issue{IID: 7, Title: "Fix the thing"})
++	if err := gl.CommentIssue(ctx(), 7, "Outpost item 1 plans this: change 3"); err != nil {
++		t.Fatal(err)
++	}
++	r := f.RequestsTo(fakegitlab.RouteCreateNote)
++	if len(r) != 1 || r[0].Path != "/api/v4/projects/grp%2Fapp/issues/7/notes" || string(r[0].Body) != `{"body":"Outpost item 1 plans this: change 3"}` {
++		t.Fatalf("notes %+v", r)
++	}
++
++	n := len(f.Requests())
++	if err := gl.CloseIssue(ctx(), 7, "Done in change 3, commit abc1234"); err != nil {
++		t.Fatal(err)
++	}
++	sent := f.Requests()[n:]
++	if len(sent) != 2 || sent[0].Route != fakegitlab.RouteCreateNote || string(sent[0].Body) != `{"body":"Done in change 3, commit abc1234"}` ||
++		sent[1].Route != fakegitlab.RouteUpdateIssue || sent[1].Path != "/api/v4/projects/grp%2Fapp/issues/7" || string(sent[1].Body) != `{"state_event":"close"}` {
++		t.Fatalf("CloseIssue sent %+v, want the note and then the close", sent)
++	}
++	if is, _ := f.Issue("grp/app", 7); is.State != "closed" || len(is.Notes) != 2 {
++		t.Fatalf("issue 7 after the close %+v", is)
++	}
++
++	n = len(f.Requests())
++	if err := gl.CloseIssue(ctx(), 7, ""); err != nil {
++		t.Fatal(err)
++	}
++	if sent := f.Requests()[n:]; len(sent) != 1 || sent[0].Route != fakegitlab.RouteUpdateIssue {
++		t.Fatalf("CloseIssue without a comment sent %+v, want the close alone", sent)
++	}
++
++	f.AddIssue("grp/app", fakegitlab.Issue{IID: 8, Title: "Another"})
++	f.SetError(fakegitlab.RouteUpdateIssue, 500, "boom")
++	if err := gl.CloseIssue(ctx(), 8, "Done"); err == nil || err.Error() != "hub answered 500: boom" {
++		t.Fatalf("CloseIssue of a failing close = %v", err)
++	}
++	if is, _ := f.Issue("grp/app", 8); len(is.Notes) != 1 || is.State != "opened" {
++		t.Fatalf("issue 8 after a failed close %+v, want its note and still opened", is)
++	}
++}
++
++func TestGitLab_Errors(t *testing.T) {
++	type call struct {
++		name string
++		do   func(*testing.T, *fakegitlab.Hub, *gitrepo.Repo, *hub.GitLab) error
++		// route is the call's request the rows act on.
++		route string
++	}
++	calls := []call{
++		{"Reachable", func(_ *testing.T, _ *fakegitlab.Hub, _ *gitrepo.Repo, gl *hub.GitLab) error {
++			return gl.Reachable(ctx())
++		}, fakegitlab.RouteProject},
++		{"Land", nil, fakegitlab.RouteMergeMR},
++	}
++	// Land runs on a ready merge request, opened before the row's answer
++	// is set.
++	land := func(t *testing.T, f *fakegitlab.Hub, repo *gitrepo.Repo, gl *hub.GitLab) (func() error, error) {
++		c, head := openMR(t, f, repo, gl, "item-1")
++		if err := gl.MarkReady(ctx(), c); err != nil {
++			return nil, err
++		}
++		return func() error { _, err := gl.Land(ctx(), hub.Land{Change: c.Number, SHA: head}); return err }, nil
++	}
++
++	type row struct {
++		name    string
++		setup   func(f *fakegitlab.Hub, route string)
++		want    string // the error's text; "" for success
++		unreach bool
++		blocked bool // through Land also ErrPolicyBlocked
++		within  time.Duration
++	}
++	rows := []row{
++		{name: "stopped", setup: func(f *fakegitlab.Hub, _ string) { f.Stop() }, unreach: true},
++		{name: "past the deadline", setup: func(f *fakegitlab.Hub, route string) { f.SetDelay(route, 10300*time.Millisecond) },
++			unreach: true, within: 10400 * time.Millisecond},
++		{name: "under the deadline", setup: func(f *fakegitlab.Hub, route string) { f.SetDelay(route, 9800*time.Millisecond) }},
++		{name: "500", setup: func(f *fakegitlab.Hub, route string) {
++			f.SetAnswer(route, 500, `{"message":"boom"}`, "application/json")
++		},
++			want: "hub answered 500: boom"},
++		{name: "object message", setup: func(f *fakegitlab.Hub, route string) {
++			f.SetAnswer(route, 403, `{"message":{"title":["is too long","is invalid"],"base":["denied"]}}`, "application/json")
++		}, want: "hub answered 403: base: denied; title: is too long, is invalid", blocked: true},
++		{name: "array message", setup: func(f *fakegitlab.Hub, route string) {
++			f.SetAnswer(route, 400, `{"message":["a","b"]}`, "application/json")
++		}, want: "hub answered 400: a; b"},
++		{name: "oauth error_description", setup: func(f *fakegitlab.Hub, route string) {
++			f.SetAnswer(route, 400, `{"error":"invalid_token","error_description":"Token was revoked"}`, "application/json")
++		}, want: "hub answered 400: Token was revoked"},
++		{name: "oauth error", setup: func(f *fakegitlab.Hub, route string) {
++			f.SetAnswer(route, 400, `{"error":"invalid_token"}`, "application/json")
++		}, want: "hub answered 400: invalid_token"},
++		{name: "html", setup: func(f *fakegitlab.Hub, route string) {
++			f.SetAnswer(route, 502, "  <html><body><h1>502 Bad Gateway</h1></body></html>\n", "text/html")
++		}, want: "hub answered 502: <html><body><h1>502 Bad Gateway</h1></body></html>"},
++		{name: "empty", setup: func(f *fakegitlab.Hub, route string) { f.SetAnswer(route, 503, "", "") },
++			want: "hub answered 503: Service Unavailable"},
++	}
++	for _, c := range calls {
++		for _, r := range rows {
++			t.Run(c.name+" "+r.name, func(t *testing.T) {
++				t.Parallel()
++				f, repo, gl := gitlabFixture(t)
++				do := func() error { return c.do(t, f, repo, gl) }
++				if c.name == "Land" {
++					var err error
++					if do, err = land(t, f, repo, gl); err != nil {
++						t.Fatal(err)
++					}
++				}
++				r.setup(f, c.route)
++				start := time.Now()
++				err := do()
++				took := time.Since(start)
++				switch {
++				case r.unreach:
++					if !errors.Is(err, hub.ErrUnreachable) {
++						t.Fatalf("error %v, want ErrUnreachable", err)
++					}
++					if r.within > 0 && took > r.within {
++						t.Fatalf("ErrUnreachable after %s, want within %s", took, r.within)
++					}
++				case r.want == "":
++					if err != nil {
++						t.Fatalf("a call answered under the deadline failed: %v", err)
++					}
++				default:
++					if err == nil || err.Error() != r.want {
++						t.Fatalf("error %v, want %q", err, r.want)
++					}
++					if r.blocked && c.name == "Land" && !errors.Is(err, hub.ErrPolicyBlocked) {
++						t.Fatalf("Land's %v does not wrap ErrPolicyBlocked", err)
++					}
++				}
++			})
++		}
++	}
++}
++
++// fewChecks lowers rapid's number of checks to n for the test, which must
++// not run in parallel with another property: every check makes a project.
++func fewChecks(t *testing.T, n int) {
++	t.Helper()
++	fl := goflag.Lookup("rapid.checks")
++	if fl == nil {
++		return
++	}
++	old := fl.Value.String()
++	if cur, err := strconv.Atoi(old); err == nil && cur <= n {
++		return
++	}
++	if err := fl.Value.Set(strconv.Itoa(n)); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = fl.Value.Set(old) })
++}
++
++func TestGitLab_ProjectPathAndPages(t *testing.T) {
++	fewChecks(t, 20)
++	segment := rapid.StringMatching(`[a-z][a-z0-9._-]{0,10}`)
++	rapid.Check(t, func(rt *rapid.T) {
++		f := fakegitlab.New(t)
++		defer f.Stop()
++		parts := rapid.SliceOfN(segment, 2, 4).Draw(rt, "segments")
++		path := strings.Join(parts, "/")
++		open := rapid.IntRange(0, 500).Draw(rt, "open")
++		closed := rapid.IntRange(0, 30).Draw(rt, "closed")
++		iids := rapid.Permutation(func() []int64 {
++			out := make([]int64, open+closed)
++			for i := range out {
++				out[i] = int64(i + 1)
++			}
++			return out
++		}()).Draw(rt, "iids")
++
++		repo := f.AddProject(t, path)
++		repo.Commit(t, "main", map[string]string{"README.md": "# x\n"}, "readme")
++		head := repo.Commit(t, "outpost/1", map[string]string{"a.txt": "a\n"}, "a")
++		var want []hub.Issue
++		for i, iid := range iids {
++			is := fakegitlab.Issue{IID: iid, Title: fmt.Sprintf("issue %d", iid)}
++			if i >= open {
++				is.State = "closed"
++			} else {
++				want = append(want, hub.Issue{Number: iid, Title: is.Title, URL: fmt.Sprintf("https://gitlab.example/%s/-/issues/%d", path, iid)})
++			}
++			f.AddIssue(path, is)
++		}
++		slices.SortFunc(want, func(a, b hub.Issue) int { return int(a.Number - b.Number) })
++		first := len(f.Requests())
++		gl := gitlabHub(f, path)
++
++		must := func(what string, err error) {
++			if err != nil {
++				rt.Fatalf("%s on %s: %v", what, path, err)
++			}
++		}
++		must("Reachable", gl.Reachable(ctx()))
++		_, err := gl.Policy(ctx())
++		must("Policy", err)
++		must("FollowsOrigin(main)", gl.FollowsOrigin(ctx(), "main"))
++		got, err := gl.Issues(ctx())
++		must("Issues", err)
++		if fmt.Sprint(got) != fmt.Sprint(want) {
++			rt.Fatalf("Issues of %d open and %d closed answered %d issues, want the %d open in iid order", open, closed, len(got), len(want))
++		}
++		if open > 0 {
++			_, err = gl.Issue(ctx(), want[0].Number)
++			must("Issue", err)
++		}
++		_, err = gl.HasBranch(ctx(), "outpost/1")
++		must("HasBranch", err)
++		if err := gl.FollowsOrigin(ctx(), "release/1"); err == nil || err.Error() != "branch release/1 not found" {
++			rt.Fatalf("FollowsOrigin(release/1) = %v", err)
++		}
++		_, err = gl.ResolveRef(ctx(), "", "outpost/1")
++		must("ResolveRef", err)
++		_, err = gl.CIStatus(ctx(), hub.CIRef{Ref: "outpost/1", SHA: head})
++		must("CIStatus", err)
++		c, err := gl.OpenDraftChange(ctx(), hub.DraftChange{Branch: "outpost/1", Base: "main", Title: "x"})
++		must("OpenDraftChange", err)
++		must("MarkReady", gl.MarkReady(ctx(), c))
++		must("ReportCheck", gl.ReportCheck(ctx(), hub.Check{SHA: head, Name: "outpost-gate", Status: hub.CheckPassed}))
++		_, err = gl.Land(ctx(), hub.Land{Change: c.Number, SHA: head})
++		must("Land", err)
++		must("AbandonChange", gl.AbandonChange(ctx(), c.Number))
++		if open > 0 {
++			must("CommentIssue", gl.CommentIssue(ctx(), int(want[0].Number), "note"))
++			must("CloseIssue", gl.CloseIssue(ctx(), int(want[0].Number), "done"))
++		}
++
++		prefix := "/api/v4/projects/" + strings.ReplaceAll(path, "/", "%2F")
++		pages := 0
++		for _, r := range f.Requests()[first:] {
++			if !strings.HasPrefix(r.Path, prefix+"/") && r.Path != prefix {
++				rt.Fatalf("request %s %s does not address %s as one segment %s", r.Method, r.Path, path, prefix)
++			}
++			if strings.Contains(r.Path, "/outpost/1") || strings.Contains(r.Path, "/release/1") {
++				rt.Fatalf("request %s left a branch's slash unencoded", r.Path)
++			}
++			if r.Route == fakegitlab.RouteIssues {
++				pages++
++				if q, _ := url.ParseQuery(r.Query); q.Get("state") != "opened" {
++					rt.Fatalf("Issues asked %q, want state=opened", r.Query)
++				}
++			}
++		}
++		if wantPages := max(1, (open+99)/100); pages != wantPages {
++			rt.Fatalf("Issues read %d pages of %d open issues, want %d", pages, open, wantPages)
++		}
++	})
++}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -141,6 +142,18 @@ func (f *fixture) githubG(t *testing.T, checks []string, weak bool) (*fakegithub
 		body["accept_weak_policy"] = true
 	}
 	return g, repo, f.registerWith(t, body), h
+}
+
+// gitlabL registers the GitLab workspace l, project grp/l, with the weak
+// policy accepted and a health command that passes.
+func (f *fixture) gitlabL(t *testing.T) (*fakegitlab.Hub, *gitrepo.Repo, string) {
+	t.Helper()
+	l := fakegitlab.New(t)
+	repo := l.AddProject(t, "grp/l")
+	return l, repo, f.registerWith(t, map[string]any{
+		"name": "l", "hub": "gitlab", "repo": "grp/l", "hub_url": l.APIURL(), "credential": l.Token(),
+		"default_branch": "main", "health_command": "true", "image": "registry.test/outpost/l:1", "accept_weak_policy": true,
+	})
 }
 
 // gitQ registers the Git workspace q served by gitrepo, with a scripted

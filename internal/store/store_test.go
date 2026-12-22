@@ -175,6 +175,91 @@ func TestMigrate_TranscriptTakesGuardEvents(t *testing.T) {
 	}
 }
 
+// releasedWorkspaces is outpost_workspaces as databases held it before
+// GitLab hubs, before the columns added later.
+const releasedWorkspaces = `CREATE TABLE outpost_workspaces (
+	id TEXT NOT NULL PRIMARY KEY,
+	name TEXT NOT NULL UNIQUE,
+	hub TEXT NOT NULL CHECK (hub IN ('parley', 'github', 'git')),
+	repo TEXT NOT NULL,
+	hub_url TEXT NOT NULL,
+	credential_user TEXT NOT NULL,
+	default_branch TEXT NOT NULL,
+	health_command TEXT NOT NULL,
+	health_timeout_s INTEGER NOT NULL,
+	image TEXT NOT NULL,
+	credential BLOB,
+	items_allowed INTEGER NOT NULL,
+	items_reason TEXT NOT NULL,
+	weak_policy INTEGER NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('green', 'red', 'held')),
+	state_reason TEXT NOT NULL,
+	models TEXT NOT NULL DEFAULT '{}',
+	paused INTEGER NOT NULL DEFAULT 0,
+	hub_rules TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL,
+	created_by TEXT REFERENCES users(id) ON DELETE SET NULL
+)`
+
+func TestMigrate_WorkspacesTakeGitLab(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := store.Migrate(ctx, db.SqlDB); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	// The released table, holding a workspace that a protected path (whose
+	// reference cascades) and a task (whose reference does not) name.
+	for _, stmt := range []string{
+		`DROP TABLE outpost_workspaces`,
+		releasedWorkspaces,
+		`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command, health_timeout_s,
+			image, items_allowed, items_reason, weak_policy, state, state_reason, created_at)
+			VALUES ('w1', 'app', 'git', 'r', '', '', 'main', 'true', 60, 'i', 1, '', 0, 'green', '', '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO outpost_protected_paths (id, workspace_id, glob, approver_id, block, created_at)
+			VALUES ('p1', 'w1', 'docs/**', NULL, 1, '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt, owner_id, account_id,
+			state, created_at) VALUES ('t1', 1, 't', 'w1', 'main', 'outpost/1', 'claude-code', 'm', 'p', 'u', 'a', 'idle',
+			'2026-01-01T00:00:00.000Z')`,
+	} {
+		if _, err := db.SqlDB.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	for range 2 {
+		if err := store.Migrate(ctx, db.SqlDB); err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+	}
+	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command,
+		health_timeout_s, image, items_allowed, items_reason, weak_policy, state, state_reason, created_at, allowed_hosts)
+		VALUES ('w2', 'lab', 'gitlab', 'grp/app', 'https://gitlab.com/api/v4', '', 'main', 'true', 60, 'i', 0, '', 0, 'green', '',
+		'2026-01-01T00:00:00.000Z', '["x"]')`); err != nil {
+		t.Fatalf("a GitLab workspace: %v", err)
+	}
+	if _, err := db.SqlDB.Exec(`UPDATE outpost_workspaces SET hub = 'svn' WHERE id = 'w2'`); err == nil {
+		t.Fatal("the widened check took the hub svn")
+	}
+	var name, hosts string
+	if err := db.SqlDB.QueryRow(`SELECT name, allowed_hosts FROM outpost_workspaces WHERE id = 'w1'`).Scan(&name, &hosts); err != nil ||
+		name != "app" || hosts != "[]" {
+		t.Fatalf("the workspace before the migration: %v %q %q", err, name, hosts)
+	}
+	for _, q := range []string{
+		`SELECT COUNT(*) FROM outpost_protected_paths WHERE id = 'p1' AND workspace_id = 'w1'`,
+		`SELECT COUNT(*) FROM outpost_tasks WHERE id = 't1' AND workspace_id = 'w1'`,
+	} {
+		var n int
+		if err := db.SqlDB.QueryRow(q).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (%v), want the row kept", q, n, err)
+		}
+	}
+	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
+		owner_id, account_id, state, created_at) VALUES ('t2', 2, 't', 'nope', 'main', 'outpost/2', 'claude-code', 'm', 'p', 'u', 'a',
+		'idle', '2026-01-01T00:00:00.000Z')`); err == nil {
+		t.Fatal("a task of no workspace was stored: foreign keys are off after the migration")
+	}
+}
+
 func TestMigrate_GivesOlderTasksAProxySecret(t *testing.T) {
 	ctx := context.Background()
 	db := openDatabase(t)

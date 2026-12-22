@@ -20,7 +20,7 @@ import (
 // viewFields are the fields of a workspace as the API answers it.
 var viewFields = []string{
 	"allowed_hosts", "capabilities", "default_branch", "guarantee", "health_command", "health_timeout_s", "hub", "hub_url",
-	"id", "image", "items_allowed", "items_reason", "models", "name", "paused", "protected_paths", "repo",
+	"id", "image", "items_allowed", "items_reason", "models", "name", "paused", "policy_advice", "protected_paths", "repo",
 	"required_checks", "spec", "state", "state_reason", "warnings", "weak_policy",
 }
 
@@ -92,7 +92,7 @@ func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
 				"name": name, "hub": reg.body["hub"], "repo": reg.body["repo"], "hub_url": reg.hubURL,
 				"default_branch": "main", "health_command": "test -f README.md", "health_timeout_s": 600.0,
 				"image": imageOf(name), "state": "green", "state_reason": "", "guarantee": reg.guarantee,
-				"items_allowed": true, "items_reason": "", "weak_policy": false, "paused": false,
+				"items_allowed": true, "items_reason": "", "weak_policy": false, "paused": false, "policy_advice": "",
 			}
 			for k, w := range want {
 				if v[k] != w {
@@ -215,8 +215,7 @@ func TestRegister_RejectsBadFields(t *testing.T) {
 		{"empty name", "bad-name-2", "parley", func(b map[string]any) { b["name"] = "" }, "name must match ^[a-z0-9][a-z0-9-]{0,62}$"},
 		{"name starting with a dash", "bad-name-3", "parley", func(b map[string]any) { b["name"] = "-web" }, "name must match ^[a-z0-9][a-z0-9-]{0,62}$"},
 		{"name of 64 characters", "bad-name-4", "parley", func(b map[string]any) { b["name"] = strings.Repeat("a", 64) }, "name must match ^[a-z0-9][a-z0-9-]{0,62}$"},
-		{"hub gitlab", "bad-hub-1", "parley", func(b map[string]any) { b["hub"] = "gitlab" }, "hub must be parley, github or git"},
-		{"hub svn", "bad-hub-2", "parley", func(b map[string]any) { b["hub"] = "svn" }, "hub must be parley, github or git"},
+		{"hub svn", "bad-hub-2", "parley", func(b map[string]any) { b["hub"] = "svn" }, "hub must be parley, github, gitlab or git"},
 		{"empty repo", "bad-repo", "parley", func(b map[string]any) { b["repo"] = "" }, "repo is required"},
 		{"empty default_branch", "bad-branch", "parley", func(b map[string]any) { b["default_branch"] = "" }, "default_branch is required"},
 		{"empty health_command", "bad-health", "parley", func(b map[string]any) { b["health_command"] = "" }, "health_command is required"},
@@ -278,7 +277,7 @@ func TestRegister_RejectsBadFields(t *testing.T) {
 		silent := gitrepo.SilentListener(t, "127.0.0.1:0")
 		b := baseBody("bad-git-hub-url", "git", silent.URL()+"/repo.git")
 		b["hub_url"] = "http://hub.example"
-		wantError(t, f.register(t, b), http.StatusBadRequest, "hub_url applies to parley and github")
+		wantError(t, f.register(t, b), http.StatusBadRequest, "hub_url applies to parley, github and gitlab")
 		if silent.Connections() != 0 || len(f.runs(imageOf("bad-git-hub-url"))) != 0 || f.rows(t, "bad-git-hub-url") != 0 {
 			t.Errorf("a refused registration called the hub or the engine, or stored the workspace")
 		}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/agent/agenttest"
 	"github.com/agent-fox-dev/outpost/internal/testutil"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -2020,5 +2022,121 @@ func TestE2E_IssueFollows(t *testing.T) {
 	if want := fmt.Sprintf(`{"comment":"Done in change %s, commit %s"}`, change, sha[:7]); string(closes[0].Body) != want ||
 		closes[0].Status != http.StatusOK || !strings.HasSuffix(closes[0].Path, "/issues/7/close") {
 		t.Fatalf("the close is %s %s (%d), want %s", closes[0].Path, closes[0].Body, closes[0].Status, want)
+	}
+}
+
+// registerGitLab registers the fake's project grp/app as the workspace gl,
+// the weak policy accepted, with the health command.
+func registerGitLab(t *testing.T, j *joinedTeam, adminKey string, f *fakegitlab.Hub, health string) workspaceView {
+	t.Helper()
+	var w workspaceView
+	cliJSON(t, j, adminKey, f.Token()+"\n", &w, "workspaces", "register", "gl", "--hub", "gitlab", "--repo", "grp/app",
+		"--hub-url", f.APIURL(), "--default-branch", "main", "--health", health, "--image", "outpost-test-git", "--accept-weak-policy")
+	if w.State != "green" || !w.ItemsAllowed || w.Guarantee != "people with admin rights can bypass it" {
+		t.Fatalf("the GitLab workspace answered %+v, want green with items allowed", w)
+	}
+	return w
+}
+
+func TestE2E_GitLabTask(t *testing.T) {
+	f := fakegitlab.New(t)
+	repo := f.AddProject(t, "grp/app")
+	port := freePort(t)
+	j, _ := taskServingOn(t, port, []string{"--session-url", fmt.Sprintf("http://127.0.0.1:%d", port)},
+		"OUTPOST_LOCAL_VOLUME_ROOT="+t.TempDir(), "OUTPOST_CI_POLL_EVERY=50ms", "OUTPOST_SLEEP_CHECK_EVERY=50ms", "OUTPOST_IDLE_SCALE=0.001")
+	_, adminKey := signIn(t, j, "admin", e2eAdminEmail)
+	registerGitLab(t, j, adminKey, f, "true")
+
+	// The agent commits and pushes its branch with the project's token, as
+	// a git credential of its own would; in full mode, since auto mode
+	// holds a push for a reviewer the workspace does not name.
+	auth := base64.StdEncoding.EncodeToString([]byte("oauth2:" + f.Token()))
+	push := "GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com " +
+		"git commit -q --allow-empty -m work && git config http.extraHeader 'Authorization: Basic " + auth + "' && git push -q origin outpost/1"
+	prompt, _ := json.Marshal(map[string]string{"command": push})
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "create", "--workspace", "gl", "--agent", "claude-code", "--model", "sonnet",
+		"--mode", "full", "--prompt", "tool Bash "+string(prompt))
+	var sha string
+	awaitStored(t, "outpost/1 on the fake", func() bool {
+		cmd := exec.Command("git", "-C", repo.Dir, "rev-parse", "--verify", "-q", "refs/heads/outpost/1")
+		cmd.Env = gitrepo.Env()
+		out, err := cmd.Output()
+		sha = strings.TrimSpace(string(out))
+		return err == nil && sha != ""
+	})
+	if headMessage(t, repo, "outpost/1") != "work" {
+		t.Fatalf("outpost/1's head is %q, want the agent's commit", headMessage(t, repo, "outpost/1"))
+	}
+	waitTask(t, j, j.memberKey, 1, "idle")
+
+	cliJSON(t, j, j.memberKey, "", nil, "tasks", "send", "1", `mcp wait_for_ci {"number":1,"ref":"outpost/1"}`)
+	awaitStored(t, "the wait", func() bool {
+		return storedQuery(t, j, `SELECT state FROM outpost_ci_waits WHERE task_number = 1 AND sha = ?`, sha) == "waiting"
+	})
+	f.AddStatus("grp/app", sha, fakegitlab.Status{Name: "test", Status: "success"})
+	want := "CI for outpost/1 at " + sha[:7] + ": passed"
+	awaitStored(t, "the CI result delivered", func() bool {
+		return storedQuery(t, j, `SELECT data FROM outpost_transcript WHERE task_id = (SELECT id FROM outpost_tasks WHERE number = 1)
+			AND kind = 'user' AND data LIKE ? LIMIT 1`, "%"+want+"%") != ""
+	})
+	if got := storedQuery(t, j, `SELECT state FROM outpost_ci_waits WHERE task_number = 1 AND sha = ?`, sha); got != "passed" {
+		t.Fatalf("the wait is %q, want passed", got)
+	}
+	for _, r := range f.Requests() {
+		if r.Route != fakegitlab.RouteGit && r.Header.Get("Private-Token") != f.Token() {
+			t.Fatalf("an API call without the token: %s %s", r.Method, r.Path)
+		}
+	}
+}
+
+func TestE2E_GitLabItem(t *testing.T) {
+	j, adminKey, volumes := itemServing(t)
+	f := fakegitlab.New(t)
+	f.AddProject(t, "grp/app").Commit(t, gitrepo.DefaultBranch, e2eSpecRoot, "add the spec root")
+	f.AddIssue("grp/app", fakegitlab.Issue{IID: 7, Title: "Greet by name", Description: "The greeting names nobody."})
+	registerGitLab(t, j, adminKey, f, healthScript(t, "unused"))
+	writeScripts(t, volumes, 1, map[string]any{
+		agenttest.AfImplFile: []agenttest.AfImpl{{Files: map[string]*string{"greeting.txt": agenttest.Text("hello\n")}, Done: true}},
+		agenttest.GateFile:   []agenttest.Gate{{Verdict: "pass"}},
+		agenttest.ReviewFile: []agenttest.ReviewAnswer{{Verdict: "agree"}},
+	})
+	var created itemView
+	cliJSON(t, j, j.memberKey, "", &created, "items", "import", "gl", "7", "--kind", "defect")
+	var plan []string
+	awaitStored(t, "the plan decision", func() bool { plan = inboxDecisions(t, j); return len(plan) == 1 })
+	if code, stdout, stderr := runCLI(t, j, j.memberKey, "decide", plan[0], "approve"); code != 0 {
+		t.Fatalf("outpost decide: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	waitItem(t, j, created.Number, "done")
+
+	versions := itemVersions(t, j, created.Number)
+	sha := versions[len(versions)-1].SHA
+	var got []string
+	for _, s := range f.Statuses("grp/app", sha) {
+		if s.Status == "success" {
+			got = append(got, s.Name)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"outpost-gate", "outpost-release", "outpost-review"}) {
+		t.Fatalf("the passed version %s has the successful statuses %v, want Outpost's three", sha, got)
+	}
+	merges := f.RequestsTo(fakegitlab.RouteMergeMR)
+	if len(merges) != 1 || merges[0].Status != http.StatusOK || !strings.Contains(string(merges[0].Body), `"sha":"`+sha+`"`) {
+		t.Fatalf("fakegitlab's merges %+v, want one at %s", merges, sha)
+	}
+	mrs := f.MergeRequests("grp/app")
+	if len(mrs) != 1 || mrs[0].State != "merged" || strings.HasPrefix(mrs[0].Title, "Draft: ") {
+		t.Fatalf("the merge requests %+v, want one merged and ready", mrs)
+	}
+	var issue fakegitlab.Issue
+	awaitStored(t, "issue 7 closed", func() bool { issue, _ = f.Issue("grp/app", 7); return issue.State == "closed" })
+	change := strconv.Itoa(mrs[0].IID)
+	want := []string{
+		fmt.Sprintf("Outpost item %d plans this: change %s", created.Number, change),
+		fmt.Sprintf("Done in change %s, commit %s", change, mrs[0].MergeCommitSHA[:7]),
+	}
+	if !slices.Equal(issue.Notes, want) {
+		t.Fatalf("issue 7's notes %q, want %q", issue.Notes, want)
 	}
 }

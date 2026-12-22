@@ -6,7 +6,7 @@ team and admits its people: sign-in through an OAuth provider, invites, roles
 and personal access tokens. It keeps the agent accounts and secrets a
 member's sessions run with, encrypted, and records who changed the team's
 access and secrets in an audit log. It registers the team's repositories as
-workspaces on their hubs (Parley, GitHub or plain Git), after checking each
+workspaces on their hubs (Parley, GitHub, GitLab or plain Git), after checking each
 one in a container, and shows what each hub guarantees. A member hands work
 to Claude Code or Codex as a task: each runs on its own branch in a container
 of its own, with the member's account and secrets, and keeps a transcript of
@@ -211,10 +211,15 @@ rechecking and protecting need the Admin role and, of a token,
     `workspace <name> exists`);
   - `hub` is `parley` (`repo` a Parley workspace's slug; `hub_url` and a
     `credential` token required), `github` (`repo` `owner/name`; a token
-    required; `hub_url` the API base URL, default `https://api.github.com`)
-    or `git` (`repo` a clone URL; the credential optional, sent as HTTP
-    Basic with `credential_user`, default `git`). `gitlab` and anything else
-    answer 400 `hub must be parley, github or git`;
+    required; `hub_url` the API base URL, default `https://api.github.com`),
+    `gitlab` (`repo` the project path, `group/project` or deeper; a personal,
+    project or group access token required, sent as `PRIVATE-TOKEN` and to
+    git as Basic `oauth2:<token>`; `hub_url` the instance's `/api/v4`,
+    default `https://gitlab.com/api/v4`) or `git` (`repo` a clone URL; the
+    credential optional, sent as HTTP Basic with `credential_user`, default
+    `git`). Anything else answers 400 `hub must be parley, github, gitlab or
+    git`; `hub_url` on git answers `hub_url applies to parley, github and
+    gitlab`;
   - `health_timeout_s` is 1 to 3600, default 600; `image` must hold `git`
     and `sh`;
   - neither `hub_url` nor a `repo` URL may hold a credential (400 `<field>
@@ -225,7 +230,10 @@ rechecking and protecting need the Admin role and, of a token,
   failed: <reason>` and stores nothing:
   1. `reachable`: the credential reads the repository (`hub answered
      <status>: <message>`, or for plain Git `git ls-remote exited <n>:
-     <last line>`);
+     <last line>`). A GitLab project's clone URL is `hub_url` without
+     `/api/v4`, plus `/<repo>.git`; a project whose `http_url_to_repo`
+     differs answers 400 `GitLab clone URL <http_url_to_repo> differs from
+     <clone URL>; set hub_url to the instance's /api/v4`;
   2. `default_branch`: the branch exists and follows origin (`branch <b> not
      found`; on Parley a sync answering `diverged` or `name_conflict` gives
      `<b> diverged from origin` or `<b> has a name conflict on the hub`);
@@ -244,8 +252,11 @@ rechecking and protecting need the Admin role and, of a token,
   health command, at most its timeout.
 - **The workspace.** `{id, name, hub, repo, hub_url, default_branch,
   health_command, health_timeout_s, image, state, state_reason, guarantee,
-  items_allowed, items_reason, weak_policy, required_checks, capabilities,
-  protected_paths, models, paused, warnings}`. `GET /api/v1/workspaces`
+  items_allowed, items_reason, weak_policy, required_checks, policy_advice,
+  capabilities, protected_paths, models, paused, warnings}`.
+  `policy_advice` is what to set on the hub's side: on GitLab `turn on
+  'Pipelines must succeed' in the project's merge request settings`, else
+  empty. `GET /api/v1/workspaces`
   answers `{workspaces: [...]}` by name and `GET /api/v1/workspaces/{ref}`
   one (404 `workspace not found`); both answer from Outpost's database
   alone. `warnings` is `["every change lands without a person: no path is
@@ -264,12 +275,17 @@ rechecking and protecting need the Admin role and, of a token,
   registers with `accept_weak_policy`, which is recorded as the audit entry
   `workspace.accept_weak_policy` and shown as `weak_policy`. A protection
   GitHub refuses to show is treated the same way, its `items_reason`
-  `branch protection could not be read: <hub's answer>`. On plain Git
-  the policy is Outpost's own. The `guarantee` says who can land without
-  Outpost's checks: Parley `nobody can bypass the policy`, GitHub `people
-  with admin rights can bypass it`, plain Git `anyone with push rights can
-  bypass it`. `adopt_policy` applies to parley and `accept_weak_policy` to
-  github only.
+  `branch protection could not be read: <hub's answer>`. On GitLab the
+  policy is always weak, since Outpost cannot read whether a pipeline
+  must pass: the workspace is stored for tasks only (`required_checks`
+  the three) unless the Admin accepts the weak policy, and a project that
+  does not merge with merge commits (`merge_method` other than `merge`)
+  takes no items even then (`items_reason` `GitLab project must use merge
+  commits`). On plain Git the policy is Outpost's own. The `guarantee`
+  says who can land without Outpost's checks: Parley `nobody can bypass
+  the policy`, GitHub and GitLab `people with admin rights can bypass it`,
+  plain Git `anyone with push rights can bypass it`. `adopt_policy`
+  applies to parley and `accept_weak_policy` to github and gitlab only.
 - **Protected paths.** `POST /api/v1/workspaces/{ref}/protected` with
   `{glob, approver}` (a member's id) or `{glob, block: true}` answers 201
   `{id, glob, approver_id, block, origin: "outpost"}`. `**` matches across
@@ -287,13 +303,14 @@ rechecking and protecting need the Admin role and, of a token,
   four checks again, never adopting a policy: `red` with the failing
   check's message when `reachable`, `default_branch` or `health` fails,
   `held` when a Parley policy no longer requires the checks, else `green`.
-  On GitHub it recomputes `items_allowed` from the branch protection,
-  keeping an accepted weak policy; a GitHub workspace is never `held`. A
+  On GitHub it recomputes `items_allowed` from the branch protection, and
+  on GitLab from the accepted weak policy and the merge method, keeping an
+  accepted weak policy; a GitHub or GitLab workspace is never `held`. A
   recheck whose settings were changed while it ran answers 409 `workspace
   changed during the recheck; recheck it again` and stores nothing.
 - **Capabilities and issues.** `capabilities` maps `issues`, `ci` and
-  `forks` to `{available, reason}`: everything on Parley; on GitHub forks
-  are unavailable (`this hub has no forks; task branches are used`); on
+  `forks` to `{available, reason}`: everything on Parley; on GitHub and
+  GitLab forks are unavailable (`this hub has no forks; task branches are used`); on
   plain Git all three (`plain Git has no issues`, `plain Git reports no
   CI`). `GET /api/v1/workspaces/{ref}/issues` answers the hub's open issues
   `{issues: [{number, title, url}]}` by number, pull requests left out, or
@@ -648,8 +665,9 @@ task's mode decides is whether its **risky actions** wait for a check.
   the directory each `cd` leads to, and a path or `cd` that is not a
   literal counts as a write outside). A host the task may reach is
   `api.anthropic.com`, `api.openai.com`, the host of the workspace's clone
-  URL, for Parley and GitHub the host of its hub URL (so a GitHub workspace
-  allows `github.com` and `api.github.com`), the host of the session URL,
+  URL, for Parley, GitHub and GitLab the host of its hub URL (so a GitHub
+  workspace allows `github.com` and `api.github.com`; a GitLab one its
+  instance's host, which is also its clone URL's), the host of the session URL,
   the workspace's `allowed_hosts`, and each host allowed for the task
   since.
 - **The guard.** Each Claude Code tool call first runs `outpost guard`,
@@ -873,7 +891,8 @@ found.
   the item has no `plan_approval`, the package is activated at once.
   Otherwise the owner gets the decision `plan` (`Plan for item <n>:
   <title>`), whose body names the package, the branch, the draft change on
-  the hub (a Parley change or a GitHub pull request; none on plain Git),
+  the hub (a Parley change, a GitHub pull request or a GitLab merge request
+  titled `Draft: <title>`; none on plain Git),
   the files it touches, the protected paths among them, the reviewer's
   verdict and the findings left. `approve` activates the package; `revise`
   sends the comment to the planner as a finding; `abandon` abandons the
@@ -934,8 +953,8 @@ found.
   `pending` with `gate running`, then `passed` with `gate passed`, or
   `failed` with the failing command's tail, `timed out: <tail>` or `gate
   did not run: <reason>`, the last 2000 characters. On Parley it goes on
-  the change's version, on GitHub as a commit status on the head (its
-  description the summary's last 140 characters); plain Git takes none. A
+  the change's version, on GitHub and GitLab as a commit status on the head
+  (its description the summary's last 140 characters); plain Git takes none. A
   hub that refuses a report leaves the notice `could not report <check>:
   <reason>`.
 - **Review.** A reviewer session then reads the package and the diff from
@@ -976,7 +995,9 @@ first, then by when they moved into landing).
 - **When an item lands.** It is `landing` with no hold; the workspace is
   not paused and is `green` (a repair item lands on a red one); the
   policy still requires Outpost's three checks (on GitHub, or a weak
-  policy is accepted); no other item holds the workspace's landing (a
+  policy is accepted; on GitLab a weak policy is accepted and the project
+  still merges with merge commits, else the workspace is held with that
+  reason); no other item holds the workspace's landing (a
   repair item may land while the item it repairs holds it); no item
   before it waits; no approval, `origin`, `conflict` or `policy` decision
   of its landing is open; and the default branch's sync is up to date,
@@ -1001,7 +1022,12 @@ first, then by when they moved into landing).
 - **The landing.** `outpost-release` is reported passed on the version,
   then exactly that version lands: on Parley the change's land with
   `expected_version`, polled while it runs (75 s in all); on GitHub the
-  pull request's merge of the version's sha; on Git a merge commit made
+  pull request's merge of the version's sha; on GitLab the merge request,
+  its `Draft: ` prefix removed, merged at the version's sha (a pipeline
+  still running is read again every 5 s for 60 s, then fails the attempt
+  as `pipeline still running`; 406, 409, 422 and a 405 whose merge status
+  is a conflict or a needed rebase are a conflict, 401, 403 and any other
+  405 a block); on Git a merge commit made
   and pushed by Outpost. The item is `verifying` with the landed commit.
   Each attempt is a row of `GET /api/v1/items/{n}/lands`, `[{item_number,
   version, attempt, result, reason, created_at}]`, `result` one of
@@ -1012,10 +1038,11 @@ first, then by when they moved into landing).
   `take_over`). The third failure in a row asks every Admin `origin`
   (`retry`), unless one is open; a conflict or a block ends the row. A
   landing the policy blocks holds a green workspace and asks every Admin
-  `policy` (`adopt` and `recheck` on Parley, `recheck` on GitHub and
-  Git); a repair item blocked on a red workspace waits without asking.
+  `policy` (`adopt` and `recheck` on Parley, `recheck` on GitHub, GitLab
+  and Git); a repair item blocked on a red workspace waits without asking.
   A land call whose answer is lost is followed by a read of the change
-  (Parley's change, GitHub's pull request): a change that landed is the
+  (Parley's change, GitHub's pull request, GitLab's merge request): a
+  change that landed is the
   landing.
 - **Verifying.** The health command runs on the landed commit. A pass
   moves the item to `publishing` and makes the commit the workspace's
@@ -1027,8 +1054,8 @@ first, then by when they moved into landing).
 - **Repair or revert.** A repair whose health passes turns the workspace
   green and both items go on to `publishing`. A repair whose health fails,
   or that is abandoned by any path, has the landing reverted, the
-  repair's own first: on Parley the hub's revert change, on GitHub a
-  revert commit (`git revert -m 1`) on `revert/<n>` opened as a pull
+  repair's own first: on Parley the hub's revert change, on GitHub and
+  GitLab a revert commit (`git revert -m 1`) on `revert/<n>` opened as a pull
   request and merged, on Git that commit pushed to the default branch,
   each with the three checks reported passed as `revert of item <n>`.
   The item returns to `planning` with a new plan decision holding the
@@ -1039,7 +1066,7 @@ first, then by when they moved into landing).
   tip) and the workspace stays red.
 - **Publishing.** The default branch is synced, then pushed to origin
   where the hub keeps a copy (Parley's `POST
-  .../branches/{branch}/push`, without force; GitHub and Git are origin),
+  .../branches/{branch}/push`, without force; GitHub, GitLab and Git are origin),
   and the item is `done`. Its owner gets an entry in the inbox section
   `done` and an `item_done` notification. A push that fails, a diverged
   origin or the third failed sync in a row asks every Admin `origin`
@@ -1203,7 +1230,7 @@ from an issue keeps that issue told.
   taken).
   It commits it as `Outpost <outpost@outpost.invalid>` with `docs: record
   <form> <slug>` on the branch `rule-<id>` (on Parley in the fork
-  `<repo>--r<id>`), opens a change ready for review on Parley and GitHub,
+  `<repo>--r<id>`), opens a change ready for review on Parley, GitHub and GitLab,
   and asks the answerer the decision `Record rule: <title>` (kind `rule`,
   options `approve`, `revise`, `discard`), whose body is the path and the
   text. The answer's response carries `rule` `{id, form, path, branch,
@@ -1214,7 +1241,7 @@ from an issue keeps that issue told.
 - **Approve, revise, discard.** Only the rule's author answers its
   decision (403 `only <username> can answer this rule decision`).
   `approve` lands it: on Git Outpost merges `rule-<id>` into the default
-  branch and pushes it; on Parley and GitHub it reports `outpost-gate`,
+  branch and pushes it; on Parley, GitHub and GitLab it reports `outpost-gate`,
   `outpost-review` and `outpost-release` as passed (`rule approved by
   <username>`) and lands the change, then on Parley pushes the default
   branch to origin. The rule becomes `landed` with its commit. A landing
@@ -1259,7 +1286,7 @@ from an issue keeps that issue told.
   members with tokens, most first, then by username; turns on a team key
   count in `tokens` only. 400 `days must be 1 to 90`, 404 `workspace not
   found`.
-- **Issues.** An item imported from an issue of Parley or GitHub tells it:
+- **Issues.** An item imported from an issue of Parley, GitHub or GitLab tells it:
   `Outpost item <n> plans this: change <c>` (without `: change <c>` for an
   item with no change) when its plan is approved (once per item), `Done in change <c>, commit <sha7>` when it is done, closing
   the issue, `Reverted: the health check failed on <sha7>` when its
@@ -1267,8 +1294,9 @@ from an issue keeps that issue told.
   when it is abandoned. The updates are queued and sent every 30 seconds;
   a failure is tried again 2, 5 and 10 minutes after the first attempt,
   then leaves the notice `issue <n> not updated: <reason>` on the item. On
-  GitHub the close is a comment then `state: closed`, and a failing close
-  is retried without the comment. No item waits for its issue.
+  GitHub the close is a comment then `state: closed`, on GitLab a note then
+  `state_event: close`, and a failing close is retried without the
+  comment. No item waits for its issue.
 
 ## The command line
 
@@ -1298,7 +1326,7 @@ outpost secrets list
 outpost secrets delete <NAME>
 outpost session-preview --agent claude-code|codex [--workspace <workspace>]
 outpost audit [--action A] [--actor <user id>] [--since T] [--until T] [--before <id>] [--limit N]
-outpost workspaces register <name> --hub parley|github|git --repo <repo> --default-branch <branch> \
+outpost workspaces register <name> --hub parley|github|gitlab|git --repo <repo> --default-branch <branch> \
     --health <command> --image <image> [--hub-url <url>] [--health-timeout S] [--adopt-policy] \
     [--accept-weak-policy] [--protect GLOB=APPROVER]... [--protect-block GLOB]... [--credential-file <file>]
 outpost workspaces list
@@ -1419,7 +1447,7 @@ request.
 
 A workspace is named by its id or its name. `workspaces register` reads
 the hub's credential from standard input or `--credential-file`, never from
-an argument: for Parley and GitHub an empty credential exits 2 (`no
+an argument: for Parley, GitHub and GitLab an empty credential exits 2 (`no
 credential on stdin`) before any request; for plain Git standard input is
 read only when it is not a terminal, and an empty credential sends none.
 `register` and `recheck` wait for the health command, up to its timeout

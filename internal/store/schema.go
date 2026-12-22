@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -102,7 +105,7 @@ var schema = []string{
 	`CREATE TABLE IF NOT EXISTS outpost_workspaces (
 	id TEXT NOT NULL PRIMARY KEY,
 	name TEXT NOT NULL UNIQUE,
-	hub TEXT NOT NULL CHECK (hub IN ('parley', 'github', 'git')),
+	hub TEXT NOT NULL CHECK (hub IN ('parley', 'github', 'gitlab', 'git')),
 	repo TEXT NOT NULL,
 	hub_url TEXT NOT NULL,
 	credential_user TEXT NOT NULL,
@@ -905,6 +908,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := allowTranscriptKinds(ctx, db); err != nil {
 		return err
 	}
+	if err := allowGitLabHub(ctx, db); err != nil {
+		return err
+	}
 	if err := giveProxySecrets(ctx, db); err != nil {
 		return err
 	}
@@ -948,6 +954,79 @@ func allowTranscriptKinds(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("letting the transcript hold guard and turn events: %w", err)
 		}
+	}
+	return tx.Commit()
+}
+
+// The hub checks of the workspaces' table before GitLab and since.
+const (
+	hubCheckBefore = "CHECK (hub IN ('parley', 'github', 'git'))"
+	hubCheck       = "CHECK (hub IN ('parley', 'github', 'gitlab', 'git'))"
+)
+
+// workspacesTable matches the start of the workspaces' table's statement.
+var workspacesTable = regexp.MustCompile(`^CREATE TABLE (IF NOT EXISTS )?"?outpost_workspaces"? \(`)
+
+// allowGitLabHub rebuilds a workspaces' table created before GitLab hubs,
+// whose hub check refuses them: SQLite cannot change a table's check in
+// place. The new table is the old one's own statement, its added columns
+// included, with the check widened; its rows are copied as they are. The
+// tables that reference workspaces keep their references, which name the
+// table, so foreign keys are off on the connection that rebuilds it and
+// checked before it commits.
+func allowGitLabHub(ctx context.Context, db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outpost_workspaces'`).Scan(&ddl); err != nil {
+		return fmt.Errorf("reading the workspaces' table: %w", err)
+	}
+	if strings.Contains(ddl, hubCheck) {
+		return nil
+	}
+	if !strings.Contains(ddl, hubCheckBefore) || !workspacesTable.MatchString(ddl) {
+		return errors.New("the workspaces' table has no hub check Outpost knows to widen")
+	}
+	create := workspacesTable.ReplaceAllString(strings.Replace(ddl, hubCheckBefore, hubCheck, 1), "CREATE TABLE outpost_workspaces_new (")
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); err != nil {
+			// A connection left without foreign keys goes back to no
+			// one: ErrBadConn makes the pool close it.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS outpost_workspaces_new`,
+		create,
+		`INSERT INTO outpost_workspaces_new SELECT * FROM outpost_workspaces`,
+		`DROP TABLE outpost_workspaces`,
+		`ALTER TABLE outpost_workspaces_new RENAME TO outpost_workspaces`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("letting the workspaces hold GitLab hubs: %w", err)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return err
+	}
+	broken := rows.Next()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("checking the workspaces' foreign keys: %w", err)
+	}
+	if broken {
+		return errors.New("letting the workspaces hold GitLab hubs broke a foreign key")
 	}
 	return tx.Commit()
 }

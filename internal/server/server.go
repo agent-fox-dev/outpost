@@ -70,6 +70,9 @@ type Options struct {
 	// Engine is the container engine the server runs containers on; nil
 	// means engine.Unavailable, whose every call fails as unreachable.
 	Engine engine.Engine
+	// OpenHub opens the workspaces' hubs for the workspace handlers; nil
+	// means hub.Open. Tests point it at fakes.
+	OpenHub func(hub.Spec) (hub.Hub, error)
 	// TaskCPUs and TaskMemoryMB limit each task's container; zero means 2
 	// CPUs and 4096 MiB.
 	TaskCPUs     float64
@@ -352,7 +355,11 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 	}
 	// The workspace endpoints sit behind membership; their writes need
 	// workspaces:admin and the Admin role.
-	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: hub.Open, TeamID: teamID}
+	openHub := opts.OpenHub
+	if openHub == nil {
+		openHub = hub.Open
+	}
+	ws := &workspaces.Handlers{DB: db, Vault: v, Engine: eng, OpenHub: openHub, TeamID: teamID}
 	ws.Register(api.APIGroup())
 
 	// The event stream sits behind membership and the scope team:read.

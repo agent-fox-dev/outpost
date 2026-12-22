@@ -23,6 +23,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/server"
 	"github.com/agent-fox-dev/outpost/internal/servertest"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakegithub"
+	"github.com/agent-fox-dev/outpost/internal/testutil/fakegitlab"
 	"github.com/agent-fox-dev/outpost/internal/testutil/fakeparley"
 	"github.com/agent-fox-dev/outpost/internal/testutil/gitrepo"
 )
@@ -366,6 +367,10 @@ func TestLand_PolicyChanged(t *testing.T) {
 		t.Parallel()
 		testPolicyChangedOnGitHub(t)
 	})
+	t.Run("gitlab", func(t *testing.T) {
+		t.Parallel()
+		testPolicyChangedOnGitLab(t)
+	})
 }
 
 func testPolicyChangedOnParley(t *testing.T) {
@@ -434,6 +439,27 @@ func testPolicyChangedOnGitHub(t *testing.T) {
 	})
 	if w := f.workspaceRow(t, gID); w.State != "held" {
 		t.Fatalf("the workspace is %s after a recheck of the protection lacking a check, want held", w.State)
+	}
+}
+
+// testPolicyChangedOnGitLab: a project that stopped merging with merge
+// commits after its weak policy was accepted holds the workspace with
+// that reason, before any merge.
+func testPolicyChangedOnGitLab(t *testing.T) {
+	f := newLandFixture(t)
+	l, repo, lID := f.gitlabL(t)
+	l.SetMergeMethod("grp/l", "ff")
+	n := f.landingItem(t, landing{workspace: lID, repo: repo, change: 7})
+	eventually(t, 30*time.Second, "the workspace is held", func() bool { return f.workspaceRow(t, lID).State == "held" })
+	if w := f.workspaceRow(t, lID); w.Reason != "GitLab project must use merge commits" {
+		t.Fatalf("the workspace is held for %q, want the merge method", w.Reason)
+	}
+	open := f.openAdminDecisions(t, n, "policy")
+	if len(open) != 2 || !slices.Equal(open[f.admin.ID], []string{"recheck"}) || !slices.Equal(open[f.y.ID], []string{"recheck"}) {
+		t.Fatalf("open policy decisions %v on gitlab, want one to each of X and Y offering recheck alone", open)
+	}
+	if got := l.RequestsTo(fakegitlab.RouteMergeMR); len(got) != 0 {
+		t.Fatalf("merge requests %+v while the project fast-forwards", got)
 	}
 }
 

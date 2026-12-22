@@ -72,6 +72,8 @@ func TestOpen_NamesWithoutCallingTheHub(t *testing.T) {
 		{"github with hub_url", hub.Spec{Kind: hub.KindGitHub, Repo: "acme/api", HubURL: silent.URL(), Credential: []byte("t")}, silent.URL()},
 		{"parley", hub.Spec{Kind: hub.KindParley, Repo: "docs", HubURL: silent.URL(), Credential: []byte("t")}, silent.URL()},
 		{"git", hub.Spec{Kind: hub.KindGit, Repo: silent.URL() + "/repo.git"}, silent.URL() + "/repo.git"},
+		{"gitlab without hub_url", hub.Spec{Kind: hub.KindGitLab, Repo: "grp/app", Credential: []byte("t")}, "https://gitlab.com/api/v4"},
+		{"gitlab with hub_url", hub.Spec{Kind: hub.KindGitLab, Repo: "grp/sub/app", HubURL: silent.URL() + "/api/v4", Credential: []byte("t")}, silent.URL() + "/api/v4"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,13 +86,27 @@ func TestOpen_NamesWithoutCallingTheHub(t *testing.T) {
 			_ = h.CloneEnv()
 		})
 	}
+	for _, tc := range []struct {
+		spec hub.Spec
+		want string
+	}{
+		{hub.Spec{Kind: hub.KindGitLab, Repo: "grp/app"}, "https://gitlab.com/grp/app.git"},
+		{hub.Spec{Kind: hub.KindGitLab, Repo: "grp/sub/app", HubURL: silent.URL() + "/api/v4"}, silent.URL() + "/grp/sub/app.git"},
+		{hub.Spec{Kind: hub.KindGitLab, Repo: "grp/app", HubURL: silent.URL() + "/gitlab/api/v4/"}, silent.URL() + "/gitlab/grp/app.git"},
+	} {
+		if got := open(t, tc.spec).CloneURL(); got != tc.want {
+			t.Errorf("CloneURL() of %+v = %q, want %q", tc.spec, got, tc.want)
+		}
+	}
 	time.Sleep(50 * time.Millisecond)
 	if n := silent.Connections(); n != 0 {
 		t.Fatalf("opening the hubs made %d connections", n)
 	}
 
 	for _, bad := range []hub.Spec{
-		{Kind: "gitlab", Repo: "acme/api"},
+		{Kind: "svn", Repo: "acme/api"},
+		{Kind: hub.KindGitLab, Repo: "app"},
+		{Kind: hub.KindGitLab, Repo: "/grp/app"},
 		{Kind: "", Repo: "x"},
 		{Kind: hub.KindParley, Repo: "docs"},
 		{Kind: hub.KindGitHub, Repo: "acme"},

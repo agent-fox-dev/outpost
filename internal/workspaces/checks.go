@@ -38,6 +38,10 @@ const healthLines = 20
 // GitHub repository whose branch protection the hub refused to answer.
 const ReasonProtectionUnreadable = "branch protection could not be read: "
 
+// ReasonProjectUnreadable begins the reason work items wait on a GitLab
+// project the hub refused to answer for the policy check.
+const ReasonProjectUnreadable = "GitLab project could not be read: "
+
 // ReasonPolicyLacksChecks is the reason of a Parley policy check that
 // fails: the policy's default or a rule that does not block lacks one of
 // Outpost's checks.
@@ -48,9 +52,14 @@ var ReasonPolicyLacksChecks = "the policy does not require " + strings.Join(hub.
 type CheckError struct {
 	Check  string
 	Reason string
+	// cause is the error the reason is the text of, nil for none.
+	cause error
 }
 
 func (e *CheckError) Error() string { return "check " + e.Check + " failed: " + e.Reason }
+
+// Unwrap is the error the check failed on.
+func (e *CheckError) Unwrap() error { return e.cause }
 
 // failed is err as the failure of the check: an error of a hub or engine
 // that does not answer stays as it is, any other becomes a *CheckError
@@ -59,7 +68,7 @@ func failed(check string, err error) error {
 	if err == nil || errors.Is(err, hub.ErrUnreachable) || errors.Is(err, engine.ErrUnreachable) {
 		return err
 	}
-	return &CheckError{Check: check, Reason: err.Error()}
+	return &CheckError{Check: check, Reason: err.Error(), cause: err}
 }
 
 // target is what the checks run on.
@@ -216,7 +225,10 @@ func outcome(res engine.Result, timeout time.Duration) string {
 // rule that does not block must require Outpost's checks, which
 // adoptPolicy writes there first. On GitHub the check never fails: branch
 // protection that lacks the checks only refuses work items, unless the
-// weak policy is accepted. On plain Git the policy is Outpost's own.
+// weak policy is accepted. GitLab's policy is always weak: work items are
+// allowed only with the weak policy accepted, and never on a project that
+// does not merge with merge commits. On plain Git the policy is Outpost's
+// own.
 func policy(ctx context.Context, t target) (itemsPolicy, error) {
 	allowed := itemsPolicy{allowed: true}
 	switch t.kind {
@@ -248,6 +260,19 @@ func policy(ctx context.Context, t target) (itemsPolicy, error) {
 			// What the protection requires cannot be read, so it is not
 			// known to require the checks; the hub's answer says why.
 			return itemsPolicy{allowed: false, reason: ReasonProtectionUnreadable + err.Error()}, nil
+		}
+		return itemsPolicy{allowed: false, reason: ReasonWeakPolicy}, nil
+	case hub.KindGitLab:
+		p, err := t.hub.Policy(ctx)
+		switch {
+		case errors.Is(err, hub.ErrUnreachable):
+			return itemsPolicy{}, err
+		case err != nil:
+			return itemsPolicy{allowed: false, reason: ReasonProjectUnreadable + err.Error(), weakPolicy: t.acceptWeak}, nil
+		case p.ItemsReason != "":
+			return itemsPolicy{allowed: false, reason: p.ItemsReason, weakPolicy: t.acceptWeak}, nil
+		case t.acceptWeak:
+			return itemsPolicy{allowed: true, reason: ReasonWeakPolicyAccepted, weakPolicy: true}, nil
 		}
 		return itemsPolicy{allowed: false, reason: ReasonWeakPolicy}, nil
 	}

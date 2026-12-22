@@ -32,6 +32,7 @@ import (
 	"github.com/agent-fox-dev/outpost/internal/brief"
 	"github.com/agent-fox-dev/outpost/internal/engine"
 	"github.com/agent-fox-dev/outpost/internal/engine/enginetest"
+	"github.com/agent-fox-dev/outpost/internal/hub"
 	"github.com/agent-fox-dev/outpost/internal/intercept/intercepttest"
 	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/notify"
@@ -151,6 +152,13 @@ func WithAuditPruneEvery(d time.Duration) Option {
 // server runs on a fresh enginetest.Local.
 func WithEngine(e engine.Engine) Option {
 	return func(c *config) { c.engine, c.engineSet = e, true }
+}
+
+// WithOpenHub makes fn open the workspaces' hubs in place of hub.Open, for
+// the workspace handlers: a test records the Spec a registration opens and
+// points the hub at a fake.
+func WithOpenHub(fn func(hub.Spec) (hub.Hub, error)) Option {
+	return WithOptions(func(o *server.Options) { o.OpenHub = fn })
 }
 
 // WithOptions changes the server's options after the test server set its

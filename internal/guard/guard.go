@@ -419,8 +419,12 @@ func (h *Handlers) context(ctx context.Context, n int64) (Context, error) {
 		return Context{}, err
 	}
 	allowed := append([]string(nil), defaultHosts...)
-	allowed = append(allowed, cloneHost(repo))
-	if hub == "parley" || hub == "github" {
+	if hub != "gitlab" {
+		allowed = append(allowed, cloneHost(repo))
+	}
+	if hub == "parley" || hub == "github" || hub == "gitlab" {
+		// A GitLab repo is a project path, not a URL: the workspace
+		// clones from its hub URL's host.
 		allowed = append(allowed, hostOf(hubURL))
 	}
 	if h.SessionURL != nil {

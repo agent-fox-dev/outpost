@@ -138,7 +138,7 @@ func newRegisterWorkspaceCmd() *cobra.Command {
 		},
 	}
 	f := register.Flags()
-	f.StringVar(&hubKind, "hub", "", "hub of the repository: parley, github or git")
+	f.StringVar(&hubKind, "hub", "", "hub of the repository: parley, github, gitlab or git")
 	f.StringVar(&repo, "repo", "", "the repository: a Parley workspace's slug, owner/name on GitHub, the URL of a plain Git repository")
 	f.StringVar(&hubURL, "hub-url", "", "URL of the Parley hub, or GitHub's API base URL (default https://api.github.com)")
 	f.StringVar(&branch, "default-branch", "", "the branch work lands on")
@@ -146,7 +146,7 @@ func newRegisterWorkspaceCmd() *cobra.Command {
 	f.IntVar(&healthTimeout, "health-timeout", workspaces.DefaultHealthTimeoutS, "seconds the health command may run")
 	f.StringVar(&image, "image", "", "container image the health command runs in; it must hold git and sh")
 	f.BoolVar(&adoptPolicy, "adopt-policy", false, "add Outpost's checks to the Parley hub's landing policy")
-	f.BoolVar(&acceptWeak, "accept-weak-policy", false, "register a GitHub repository whose branch protection lacks Outpost's checks")
+	f.BoolVar(&acceptWeak, "accept-weak-policy", false, "register a GitHub repository whose branch protection lacks Outpost's checks, or a GitLab project")
 	f.StringArrayVar(&protect, "protect", nil, "protect paths matching GLOB until the member APPROVER approves, as GLOB=APPROVER; repeatable")
 	f.StringArrayVar(&protectBlock, "protect-block", nil, "never land changes to paths matching GLOB; repeatable")
 	f.StringVar(&credentialFile, "credential-file", "", "read the hub's credential from this file instead of stdin")
@@ -172,11 +172,11 @@ func protectedRules(protect, block []string) ([]map[string]any, error) {
 
 // readCredential reads a hub's credential from the file when one is named,
 // else from the command's standard input, and removes one trailing "\n" or
-// "\r\n". Parley and GitHub need a credential: an empty one is refused
+// "\r\n". Parley, GitHub and GitLab need a credential: an empty one is refused
 // with exit code 2, before any request. For another hub standard input is
 // read only when it is not a terminal, and an empty credential is none.
 func readCredential(cmd *cobra.Command, hubKind, file string) (string, error) {
-	required := hubKind == "parley" || hubKind == "github"
+	required := hubKind == "parley" || hubKind == "github" || hubKind == "gitlab"
 	var raw []byte
 	var err error
 	switch {
