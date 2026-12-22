@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -993,7 +994,13 @@ func allowGitLabHub(ctx context.Context, db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		return err
 	}
-	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`) }()
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); err != nil {
+			// A connection left without foreign keys goes back to no
+			// one: ErrBadConn makes the pool close it.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1015,7 +1022,9 @@ func allowGitLabHub(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	broken := rows.Next()
-	rows.Close()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("checking the workspaces' foreign keys: %w", err)
+	}
 	if broken {
 		return errors.New("letting the workspaces hold GitLab hubs broke a foreign key")
 	}

@@ -35,6 +35,7 @@ func gitlabFixture(t *testing.T) (*fakegitlab.Hub, *gitrepo.Repo, *hub.GitLab) {
 }
 
 func TestGitLab_Reads(t *testing.T) {
+	t.Parallel()
 	f, repo, gl := gitlabFixture(t)
 	f.AddIssue("grp/app", fakegitlab.Issue{IID: 7, Title: "Fix the thing", Description: "It breaks."})
 
@@ -71,6 +72,9 @@ func TestGitLab_Reads(t *testing.T) {
 	t.Run("ref", func(t *testing.T) {
 		if sha, err := gl.ResolveRef(ctx(), "", "main"); err != nil || sha != repo.Head("main") {
 			t.Fatalf("ResolveRef(main) = %q, %v, want %q", sha, err, repo.Head("main"))
+		}
+		if got := f.RequestsTo(fakegitlab.RouteCommit); len(got) == 0 || got[0].Path != "/api/v4/projects/grp%2Fapp/repository/commits/main" {
+			t.Fatalf("ResolveRef's requests %+v, want GET .../repository/commits/main", got)
 		}
 		if _, err := gl.ResolveRef(ctx(), "", "nope"); !errors.Is(err, hub.ErrRefNotFound) {
 			t.Fatalf("ResolveRef(nope) = %v, want ErrRefNotFound", err)
@@ -152,6 +156,7 @@ func openMR(t *testing.T, f *fakegitlab.Hub, repo *gitrepo.Repo, gl *hub.GitLab,
 }
 
 func TestGitLab_MergeRequests(t *testing.T) {
+	t.Parallel()
 	f, repo, gl := gitlabFixture(t)
 	c, head := openMR(t, f, repo, gl, "item-1")
 	r := f.RequestsTo(fakegitlab.RouteCreateMR)
@@ -211,6 +216,7 @@ func TestGitLab_MergeRequests(t *testing.T) {
 }
 
 func TestGitLab_ReportCheck(t *testing.T) {
+	t.Parallel()
 	f, repo, gl := gitlabFixture(t)
 	sha := repo.Head("main")
 	for _, tc := range []struct {
@@ -237,6 +243,7 @@ func TestGitLab_ReportCheck(t *testing.T) {
 }
 
 func TestGitLab_Land(t *testing.T) {
+	t.Parallel()
 	t.Run("merged", func(t *testing.T) {
 		f, repo, gl := gitlabFixture(t)
 		c, head := openMR(t, f, repo, gl, "item-1")
@@ -352,10 +359,16 @@ func TestGitLab_Land(t *testing.T) {
 		if _, err := gl.Land(ctx(), hub.Land{Change: c.Number, SHA: head}); err == nil || err.Error() != "GitLab did not merge with a merge commit" {
 			t.Fatalf("Land without a merge commit = %v", err)
 		}
+		// The merge request merged all the same: its head, which a
+		// fast-forward makes the target's, is what landed.
+		if sha, err := gl.ChangeLanded(ctx(), c.Number); err != nil || sha != head {
+			t.Fatalf("ChangeLanded after a fast-forward = %q, %v, want the head %s", sha, err, head)
+		}
 	})
 }
 
 func TestGitLab_Issues(t *testing.T) {
+	t.Parallel()
 	f, _, gl := gitlabFixture(t)
 	f.AddIssue("grp/app", fakegitlab.Issue{IID: 7, Title: "Fix the thing"})
 	if err := gl.CommentIssue(ctx(), 7, "Outpost item 1 plans this: change 3"); err != nil {
@@ -398,6 +411,7 @@ func TestGitLab_Issues(t *testing.T) {
 }
 
 func TestGitLab_Errors(t *testing.T) {
+	t.Parallel()
 	type call struct {
 		name string
 		do   func(*testing.T, *fakegitlab.Hub, *gitrepo.Repo, *hub.GitLab) error
@@ -452,6 +466,9 @@ func TestGitLab_Errors(t *testing.T) {
 		{name: "html", setup: func(f *fakegitlab.Hub, route string) {
 			f.SetAnswer(route, 502, "  <html><body><h1>502 Bad Gateway</h1></body></html>\n", "text/html")
 		}, want: "hub answered 502: <html><body><h1>502 Bad Gateway</h1></body></html>"},
+		{name: "long html", setup: func(f *fakegitlab.Hub, route string) {
+			f.SetAnswer(route, 502, "\n  <p>"+strings.Repeat("é", 150)+"</p>\n<p>second line</p>\n", "text/html")
+		}, want: "hub answered 502: <p>" + strings.Repeat("é", 98) + "…"},
 		{name: "empty", setup: func(f *fakegitlab.Hub, route string) { f.SetAnswer(route, 503, "", "") },
 			want: "hub answered 503: Service Unavailable"},
 	}
@@ -514,6 +531,8 @@ func fewChecks(t *testing.T, n int) {
 	t.Cleanup(func() { _ = fl.Value.Set(old) })
 }
 
+// TestGitLab_ProjectPathAndPages runs serially: fewChecks sets rapid's
+// flag for the package.
 func TestGitLab_ProjectPathAndPages(t *testing.T) {
 	fewChecks(t, 20)
 	segment := rapid.StringMatching(`[a-z][a-z0-9._-]{0,10}`)

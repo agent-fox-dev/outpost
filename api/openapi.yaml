@@ -4266,7 +4266,8 @@ components:
             Empty when work items are allowed, else why not ("branch
             protection does not require Outpost's checks", "GitLab project
             must use merge commits"); "an Admin accepted the weak policy"
-            when weak_policy.
+            when weak_policy, except on a GitLab project that does not
+            merge with merge commits, which keeps that reason.
         weak_policy: { type: boolean }
         required_checks:
           type: array

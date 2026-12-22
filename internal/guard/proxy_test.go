@@ -318,7 +318,7 @@ func TestProxy_HostsAllowedElsewhere(t *testing.T) {
 func TestProxy_GitLabHosts(t *testing.T) {
 	t.Parallel()
 	g, n, c := newProxied(t)
-	if _, err := g.DB().SqlDB.Exec(`UPDATE outpost_workspaces SET hub = 'gitlab', repo = 'grp/app',
+	if _, err := g.DB().SqlDB.Exec(`UPDATE outpost_workspaces SET hub = 'gitlab', repo = 'intranet.example/app',
 		hub_url = 'https://gitlab.example.com:8443/api/v4' WHERE name = ?`, g.Workspace); err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +327,11 @@ func TestProxy_GitLabHosts(t *testing.T) {
 	if status, body := get(t, c, "http://gitlab.example.com:8443/"); status != http.StatusOK || body != "plain gitlab.example.com:8443" {
 		t.Fatalf("a gitlab workspace's hub host: %d %q", status, body)
 	}
-	if status, _ := get(t, c, "http://elsewhere.example/"); status != http.StatusForbidden {
-		t.Fatalf("another host: %d, want 403", status)
+	// The project's group is a path, not a host.
+	for _, host := range []string{"elsewhere.example", "intranet.example"} {
+		if status, _ := get(t, c, "http://"+host+"/"); status != http.StatusForbidden {
+			t.Fatalf("%s: %d, want 403", host, status)
+		}
 	}
 }
 

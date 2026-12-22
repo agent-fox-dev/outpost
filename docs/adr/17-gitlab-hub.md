@@ -15,8 +15,8 @@ specification said something else or nothing, with where it lives.
   It passes through the hubs' shared `oneLine`, which cuts at 200 bytes
   with `…`, rather than the spec's "first 200 bytes trimmed": every hub
   answers the same shape. (`gitLabMessage`, `flatten`)
-- `Policy` answers a 5xx as unreachable, so a recheck turns the workspace
-  red rather than reading a weak policy. A project whose `merge_method` is
+- `Policy` answers a 5xx as unreachable, so a registration or a recheck
+  answers 503 and stores nothing rather than reading a weak policy. A project whose `merge_method` is
   not `merge` answers `hub.Policy.ItemsReason` `GitLab project must use
   merge commits`, a field added to `hub.Policy` for it; the workspaces and
   the landing read it before the weak policy. (`internal/hub/hub.go`)
@@ -25,8 +25,11 @@ specification said something else or nothing, with where it lives.
   whose answer was lost is found as on GitHub.
 - `Land` polls a pipeline still running every 5 s for 60 s
   (`GitLabLandPoll`, `GitLabLandWait`, set by `SetLandWait` in tests). A
-  200 without `merge_commit_sha` is an error, since the landing's commit is
-  what the item verifies.
+  200 without `merge_commit_sha` is an error, as the spec says. The
+  project merged all the same (its merge method changed after the policy
+  was read), so `ChangeLanded` answers a merged request's merge commit,
+  else its squash commit, else its head, and the landing's read after a
+  failed land finds it.
 
 ## Registration
 
@@ -68,7 +71,9 @@ specification said something else or nothing, with where it lives.
 
 ## Sessions
 
-- A GitLab workspace's hub URL host, port included, is allowed through the
-  egress proxy; its clone URL has the same host. A session gets no
+- A GitLab workspace's hub URL host is allowed through the egress proxy,
+  on any port, as every hub's is; its clone URL has the same host. Its
+  repo is a project path, so its group is not taken for a host, as a
+  clone URL's host is on Git. A session gets no
   workspace token of its own: the agent pushes with whatever git credential
   its member's secrets give it. (`internal/guard/guard.go`)

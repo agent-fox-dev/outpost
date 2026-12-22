@@ -61,8 +61,9 @@ func NewGitLab(spec Spec) *GitLab {
 // gitLabMessage reads the message of GitLab's error body: message, a
 // string, an array of strings joined by "; ", or an object of fields
 // flattened as "<field>: <values joined by ', '>", fields sorted and
-// joined by "; "; else error_description; else error; else the body's
-// first maxMessage bytes trimmed of space.
+// joined by "; "; else error_description; else error; else the body,
+// which the caller's oneLine cuts to its first line of at most
+// maxMessage bytes.
 func gitLabMessage(body []byte) string {
 	var e struct {
 		Message          json.RawMessage `json:"message"`
@@ -79,9 +80,6 @@ func gitLabMessage(body []byte) string {
 		if e.Error != "" {
 			return e.Error
 		}
-	}
-	if len(body) > maxMessage {
-		body = body[:maxMessage]
 	}
 	return strings.TrimSpace(string(body))
 }
@@ -419,6 +417,8 @@ type gitLabMR struct {
 	State               string  `json:"state"`
 	WebURL              string  `json:"web_url"`
 	MergeCommitSHA      *string `json:"merge_commit_sha"`
+	SquashCommitSHA     *string `json:"squash_commit_sha"`
+	SHA                 string  `json:"sha"`
 	DetailedMergeStatus string  `json:"detailed_merge_status"`
 }
 
@@ -556,14 +556,22 @@ func (g *GitLab) Land(ctx context.Context, l Land) (Landed, error) {
 	}
 }
 
-// ChangeLanded reads the merge request: its merge commit once merged, ""
-// before.
+// ChangeLanded reads the merge request: "" before it is merged; once
+// merged, its merge commit, else its squash commit, else its head, which
+// a fast-forward made the target's. A project switched away from merge
+// commits after its policy was read still merges: Land's error then
+// leaves the landing to this answer.
 func (g *GitLab) ChangeLanded(ctx context.Context, change int) (string, error) {
 	mr, err := g.readMR(ctx, change)
-	if err != nil || mr.State != "merged" || mr.MergeCommitSHA == nil {
+	if err != nil || mr.State != "merged" {
 		return "", err
 	}
-	return *mr.MergeCommitSHA, nil
+	for _, sha := range []*string{mr.MergeCommitSHA, mr.SquashCommitSHA} {
+		if sha != nil && *sha != "" {
+			return *sha, nil
+		}
+	}
+	return mr.SHA, nil
 }
 
 // ChangeVersion answers nil: a merge request has no versions Outpost

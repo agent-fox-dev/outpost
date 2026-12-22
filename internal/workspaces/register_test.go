@@ -92,7 +92,7 @@ func TestRegister_StoresAWorkspacePerHub(t *testing.T) {
 				"name": name, "hub": reg.body["hub"], "repo": reg.body["repo"], "hub_url": reg.hubURL,
 				"default_branch": "main", "health_command": "test -f README.md", "health_timeout_s": 600.0,
 				"image": imageOf(name), "state": "green", "state_reason": "", "guarantee": reg.guarantee,
-				"items_allowed": true, "items_reason": "", "weak_policy": false, "paused": false,
+				"items_allowed": true, "items_reason": "", "weak_policy": false, "paused": false, "policy_advice": "",
 			}
 			for k, w := range want {
 				if v[k] != w {

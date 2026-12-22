@@ -204,11 +204,22 @@ const releasedWorkspaces = `CREATE TABLE outpost_workspaces (
 func TestMigrate_WorkspacesTakeGitLab(t *testing.T) {
 	ctx := context.Background()
 	db := openDatabase(t)
+	if err := store.Migrate(ctx, db.SqlDB); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	// The released table, holding a workspace that a protected path (whose
+	// reference cascades) and a task (whose reference does not) name.
 	for _, stmt := range []string{
+		`DROP TABLE outpost_workspaces`,
 		releasedWorkspaces,
 		`INSERT INTO outpost_workspaces (id, name, hub, repo, hub_url, credential_user, default_branch, health_command, health_timeout_s,
 			image, items_allowed, items_reason, weak_policy, state, state_reason, created_at)
 			VALUES ('w1', 'app', 'git', 'r', '', '', 'main', 'true', 60, 'i', 1, '', 0, 'green', '', '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO outpost_protected_paths (id, workspace_id, glob, approver_id, block, created_at)
+			VALUES ('p1', 'w1', 'docs/**', NULL, 1, '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt, owner_id, account_id,
+			state, created_at) VALUES ('t1', 1, 't', 'w1', 'main', 'outpost/1', 'claude-code', 'm', 'p', 'u', 'a', 'idle',
+			'2026-01-01T00:00:00.000Z')`,
 	} {
 		if _, err := db.SqlDB.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -233,10 +244,14 @@ func TestMigrate_WorkspacesTakeGitLab(t *testing.T) {
 		name != "app" || hosts != "[]" {
 		t.Fatalf("the workspace before the migration: %v %q %q", err, name, hosts)
 	}
-	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
-		owner_id, account_id, state, created_at) VALUES ('t1', 1, 't', 'w1', 'main', 'outpost/1', 'claude-code', 'm', 'p', 'u', 'a',
-		'idle', '2026-01-01T00:00:00.000Z')`); err != nil {
-		t.Fatalf("a task of the kept workspace: %v", err)
+	for _, q := range []string{
+		`SELECT COUNT(*) FROM outpost_protected_paths WHERE id = 'p1' AND workspace_id = 'w1'`,
+		`SELECT COUNT(*) FROM outpost_tasks WHERE id = 't1' AND workspace_id = 'w1'`,
+	} {
+		var n int
+		if err := db.SqlDB.QueryRow(q).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (%v), want the row kept", q, n, err)
+		}
 	}
 	if _, err := db.SqlDB.Exec(`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
 		owner_id, account_id, state, created_at) VALUES ('t2', 2, 't', 'nope', 'main', 'outpost/2', 'claude-code', 'm', 'p', 'u', 'a',
