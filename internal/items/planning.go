@@ -568,7 +568,7 @@ func (h *Handlers) split(ctx context.Context, it Item, res afSpecResult) error {
 			return err
 		}
 		var done bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_items WHERE parent = ?)`, it.Number).Scan(&done); err != nil || done {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outpost_items WHERE parent = ? AND parent_kind = 'item')`, it.Number).Scan(&done); err != nil || done {
 			return err
 		}
 		var made []string

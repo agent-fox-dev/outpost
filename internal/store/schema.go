@@ -665,6 +665,14 @@ var schema = []string{
 	decided_at TEXT
 )`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS outpost_offers_open ON outpost_offers (kind, ref) WHERE state = 'open'`,
+	// outpost_spawn_counts counts the children the team's tasks spawned
+	// on each UTC day (YYYY-MM-DD).
+	`CREATE TABLE IF NOT EXISTS outpost_spawn_counts (
+	team TEXT NOT NULL,
+	day TEXT NOT NULL,
+	count INTEGER NOT NULL,
+	PRIMARY KEY (team, day)
+)`,
 }
 
 // columns are the columns added to tables that released databases already
@@ -788,6 +796,12 @@ var columns = []struct{ table, column, decl string }{
 	// member waits on, and offer_plan whether it plans once accepted.
 	{"outpost_items", "offer_id", `TEXT NOT NULL DEFAULT ''`},
 	{"outpost_items", "offer_plan", `INTEGER NOT NULL DEFAULT 0`},
+	// base_sha is the commit a spawned child starts from, and result_sent
+	// whether its first result went to its parent.
+	{"outpost_tasks", "base_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_tasks", "result_sent", `INTEGER NOT NULL DEFAULT 0`},
+	{"outpost_items", "base_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"outpost_items", "result_sent", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Migrate creates every Outpost table that does not exist yet, then adds

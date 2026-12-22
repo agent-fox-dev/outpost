@@ -138,6 +138,9 @@ type Options struct {
 	// 30 s and 60 s.
 	PreviewWait  time.Duration
 	TerminalWait time.Duration
+	// SpawnsPerDay is how many children the team's tasks may spawn in a
+	// UTC day; zero means delegation.SpawnsPerDay.
+	SpawnsPerDay int
 	// ProxyGitLabHosts are the hosts of self-managed GitLab instances the
 	// egress proxy binds GITLAB_TOKEN to, besides gitlab.com.
 	ProxyGitLabHosts []string
@@ -362,6 +365,9 @@ func build(ctx context.Context, cfg *apikit.Config, db *apikit.DB, opts Options,
 		},
 	}
 	runner, taskOpts, egress := startTasks(ctx, api, db, v, ca, eng, teamID, opts, sessionURL, itemHandlers)
+	// The loop's work reaches tasks, such as a spawned item's parent,
+	// through the runner.
+	itemHandlers.Options.Context = func(ctx context.Context) context.Context { return tasks.WithRunner(ctx, runner) }
 	startItems(ctx, api, itemHandlers)
 
 	// The pruner and the sweeper start last, once nothing can fail:
@@ -526,7 +532,7 @@ func startTasks(ctx context.Context, api *apikit.Server, db *apikit.DB, v *vault
 	(&asks.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&decisions.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
 	(&mentions.Handlers{DB: db, TeamID: teamID}).Register(api.APIGroup())
-	(&delegation.Handlers{DB: db, TeamID: teamID, Logger: opts.logger()}).Register(api.APIGroup())
+	(&delegation.Handlers{DB: db, TeamID: teamID, Logger: opts.logger(), SpawnsPerDay: opts.SpawnsPerDay}).Register(api.APIGroup())
 	egress := startGuard(api, db, v, ca, eng, runner, opts, sessionURL, itemSessions)
 	if err := tasks.SweepVolumes(ctx, db.SqlDB, eng, time.Now()); err != nil {
 		slog.Warn("deleting the volumes of tasks archived long ago", "error", err)

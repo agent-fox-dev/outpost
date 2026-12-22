@@ -88,6 +88,9 @@ type Handlers struct {
 	DB     *apikit.DB
 	TeamID string
 	Logger *slog.Logger
+	// SpawnsPerDay is the team's day limit of spawns; zero means
+	// SpawnsPerDay.
+	SpawnsPerDay int
 }
 
 // Register mounts POST /tasks/:n/offer, /items/:n/offer and
@@ -98,6 +101,7 @@ func (h *Handlers) Register(api *echo.Group) {
 	api.POST("/tasks/:n/offer", h.offerTask, member)
 	api.POST("/items/:n/offer", h.offerItem, member)
 	api.POST("/offers/:id/withdraw", h.withdraw, member)
+	api.POST("/tasks/:n/spawn", h.spawn, member)
 }
 
 // work is the task or item an offer hands over, as the offer reads it.

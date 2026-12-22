@@ -156,7 +156,8 @@ type Querier interface {
 // itemColumns are an item's columns, read by scanItem, the last whether a
 // session of it runs.
 const itemColumns = `number, workspace_id, kind, title, text, state, hold, owner_id, package, package_number, branch,
-	fork_url, plan_approval, issue, COALESCE(source_task, 0), COALESCE(parent, 0), mode, failed_step, step_due,
+	fork_url, plan_approval, issue, COALESCE(source_task, 0), CASE WHEN parent_kind = 'item' THEN COALESCE(parent, 0) ELSE 0 END,
+	mode, failed_step, step_due,
 	waits_noticed, review_round, findings_count, change, base_sha, deps_checked_at_sha, deps_waiting, created_at, updated_at,
 	COALESCE(landing_at, ''), landed_sha, COALESCE(repair_of, 0), COALESCE(reverted_at, ''), land_failures, conflicts,
 	EXISTS(SELECT 1 FROM outpost_item_sessions s WHERE s.item_number = outpost_items.number AND s.state = 'running')`
@@ -461,6 +462,38 @@ func OfferDecided(ctx context.Context, tx *sql.Tx, n int64, accepted bool) error
 		return startPlanning(ctx, tx, n)
 	}
 	return nil
+}
+
+// CreateSpec is an item Create makes: a change of Title and Text in
+// Workspace (its id), owned by Owner, planning at once, a child of the
+// task Parent starting at BaseSHA.
+type CreateSpec struct {
+	Workspace, Title, Text, Owner string
+	Parent                        int64
+	BaseSHA                       string
+}
+
+// Create stores the item of the spec in tx, planning, with the notice
+// "spawned by task <parent>", and answers its number; WakeFrom has the
+// loop take it up once tx commits.
+func Create(ctx context.Context, tx *sql.Tx, spec CreateSpec) (int64, error) {
+	ni := newItem{state: StateNew, workspace: spec.Workspace, kind: KindChange, title: spec.Title, text: spec.Text,
+		plan: true, planApproval: true}
+	n, err := insert(ctx, tx, ni, spec.Owner, fmt.Sprintf("spawned by task %d", spec.Parent))
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE outpost_items SET parent_kind = 'task', parent = ?, base_sha = ? WHERE number = ?`,
+		spec.Parent, spec.BaseSHA, n)
+	return n, err
+}
+
+// WakeFrom has the loop of the item handlers ctx carries look for due
+// steps now; without them it does nothing.
+func WakeFrom(ctx context.Context) {
+	if h := handlersOf(ctx); h != nil {
+		h.Wake()
+	}
 }
 
 // offered reports whether item n waits for the member it was created

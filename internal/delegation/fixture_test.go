@@ -48,6 +48,8 @@ func newFixture(t *testing.T, opts ...servertest.Option) *fixture {
 	local.PathDirs(agenttest.Install(t))
 	f := &fixture{eng: local, clock: servertest.NewClock()}
 	f.s = servertest.New(t, append([]servertest.Option{servertest.WithEngine(local), servertest.WithClock(f.clock)}, opts...)...)
+	// The sessions, run on the host, reach the server at its own address.
+	f.s.Tasks().SetSessionURL(func() string { return f.s.URL })
 	f.admin.ID, f.admin.Key = f.s.AdminKey(t)
 	f.admin.Name = "admin"
 	for _, m := range []*member{&f.a, &f.b, &f.c} {

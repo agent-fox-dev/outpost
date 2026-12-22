@@ -3,7 +3,7 @@
   "spec_id": "14",
   "spec_name": "delegation_and_spawn",
   "schema_version": 3,
-  "updated_at": "2026-12-22T00:24:52Z",
+  "updated_at": "2026-12-22T00:39:24Z",
   "activation": {
     "profile": "full",
     "intent_hash": "0e3fbc10e9ead6b6c452a426a0fa3cfd1aa484bd022a9f15a5837f9fc6e97813",
@@ -356,7 +356,223 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "changed_after_red": "the Parley case pushes to its fork with the hub's credential, which a real session's egress proxy adds, and the fixture gives the sessions the test server's own address for MCP; every test was red on the missing route, table and rule first",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestSpawn_Child",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            },
+            {
+              "test": "./internal/mcp:TestMCP_ToolsList",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/spawn_test.go",
+              "red": "f9b162013cead65e813b18bb5524dd33a352066976d8d2195c1265a8155a7bce",
+              "green": "26345c8cab26a4d2f1234035a6e85954685201fe3b012cfa780891992368b04b"
+            },
+            {
+              "path": "internal/mcp/mcp_test.go",
+              "red": "4c5193fafb5669fd65a26bd32cd7212d6a1abbf2122710f7420ea3a9ef096985"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "changed_after_red": "the Parley case pushes to its fork with the hub's credential, which a real session's egress proxy adds, and the fixture gives the sessions the test server's own address for MCP; every test was red on the missing route, table and rule first",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestSpawn_Rejects",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/spawn_test.go",
+              "red": "f9b162013cead65e813b18bb5524dd33a352066976d8d2195c1265a8155a7bce",
+              "green": "26345c8cab26a4d2f1234035a6e85954685201fe3b012cfa780891992368b04b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "changed_after_red": "the Parley case pushes to its fork with the hub's credential, which a real session's egress proxy adds, and the fixture gives the sessions the test server's own address for MCP; every test was red on the missing route, table and rule first",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestSpawn_Mode",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/spawn_test.go",
+              "red": "f9b162013cead65e813b18bb5524dd33a352066976d8d2195c1265a8155a7bce",
+              "green": "26345c8cab26a4d2f1234035a6e85954685201fe3b012cfa780891992368b04b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "changed_after_red": "the Parley case pushes to its fork with the hub's credential, which a real session's egress proxy adds, and the fixture gives the sessions the test server's own address for MCP; every test was red on the missing route, table and rule first",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestSpawn_ResultOnce",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/spawn_test.go",
+              "red": "f9b162013cead65e813b18bb5524dd33a352066976d8d2195c1265a8155a7bce",
+              "green": "26345c8cab26a4d2f1234035a6e85954685201fe3b012cfa780891992368b04b"
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "changed_after_red": "the Parley case pushes to its fork with the hub's credential, which a real session's egress proxy adds, and the fixture gives the sessions the test server's own address for MCP; every test was red on the missing route, table and rule first",
+          "tests": [
+            {
+              "test": "./internal/delegation:TestSpawn_Limit",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            },
+            {
+              "test": "./internal/delegation:TestSpawn_DefaultLimit",
+              "failed": {
+                "at": "2026-12-22T00:30:23Z",
+                "tree": "1d13825c28c7a3bcf567b137326db8c59b1dc281",
+                "commit": "1a36b21af772e8651451b2573f5b906f5731310e",
+                "patch": "b173da752f10837771cf0bb77bf69f92a0a3e71662c02314ec1920eacd2027cd"
+              },
+              "passed": {
+                "at": "2026-12-22T00:39:16Z",
+                "tree": "829449fe0852b563b18ef188c017b063fc7623f7"
+              }
+            }
+          ],
+          "files": [
+            {
+              "path": "internal/delegation/spawn_test.go",
+              "red": "f9b162013cead65e813b18bb5524dd33a352066976d8d2195c1265a8155a7bce",
+              "green": "26345c8cab26a4d2f1234035a6e85954685201fe3b012cfa780891992368b04b"
+            }
+          ]
+        }
+      ],
+      "touched": [
+        {
+          "path": "api/openapi.yaml",
+          "sha256": "5ab258008163f5ffc1d094a8bcc77b202b5ea123aaa02b27ef480f9e14e2f44f"
+        },
+        {
+          "path": "cmd/outpost/serve.go",
+          "sha256": "7b55bfaf0a8b4e7158fd139c0f6c9d92ed9306d3a9b97aacedc4e4ca6f62d9aa"
+        },
+        {
+          "path": "internal/delegation/spawn.go",
+          "sha256": "9ecc6b30360b201d5f7c41339234fb54945a7f0741e5434a150e0aac24fb819e"
+        },
+        {
+          "path": "internal/delegation/spawn_test.go",
+          "sha256": "f9b162013cead65e813b18bb5524dd33a352066976d8d2195c1265a8155a7bce"
+        },
+        {
+          "path": "internal/items/items.go",
+          "sha256": "fc1d63b0f2d4bb2290719d06ce61e2a8c4d1402594f0601d048535bb3d41dcf0"
+        },
+        {
+          "path": "internal/items/planning.go",
+          "sha256": "aa6898076db500391622928b6c33fca1fccc4c447e775c6375f44b0a2909066c"
+        },
+        {
+          "path": "internal/items/session.go",
+          "sha256": "5a86e612fb45f455cb3e0a8ff50418c682a1da9b9921bde09845f28ac9c9c4a3"
+        },
+        {
+          "path": "internal/mcp/mcp_test.go",
+          "sha256": "4c5193fafb5669fd65a26bd32cd7212d6a1abbf2122710f7420ea3a9ef096985"
+        },
+        {
+          "path": "internal/server/server.go",
+          "sha256": "9cc7d34b1ab0c068e1c76964a9889b76284cdb9f5cce67c8fe2f8fca776c333d"
+        },
+        {
+          "path": "internal/store/schema.go",
+          "sha256": "1df46bfa0a0e5228a1782ae9408488d0060bbbc043fb7bd02876b6b421fb851e"
+        },
+        {
+          "path": "internal/tasks/hooks.go",
+          "sha256": "83ea52af64f74ed3135aa410aa33d252db4a795bc276736c91799b537d6ac3cd"
+        },
+        {
+          "path": "internal/tasks/runner.go",
+          "sha256": "7099ed511946e8ededdf120116908b9944eda43d8a88ac50ce89be3d6b9430da"
+        },
+        {
+          "path": "internal/tasks/tasks.go",
+          "sha256": "8cca8abdb5319d5bf325e41ab22540f5ed45e80606335daf6780225b8d5db840"
+        }
+      ]
     },
     {
       "id": 5,

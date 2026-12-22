@@ -170,6 +170,7 @@ var required = map[string][]string{
 	"request_human":    {"number", "kind", "question"},
 	"schedule_checkin": {"number", "note"},
 	"send_message":     {"number", "text"},
+	"spawn_task":       {"number", "brief"},
 	"wait_for_ci":      {"number", "ref"},
 	"withdraw_message": {"number", "id"},
 }
@@ -221,7 +222,7 @@ func TestMCP_ToolsList(t *testing.T) {
 	}
 	want := []string{"archive_task", "cancel_checkin", "create_item", "create_task", "get_item", "get_task", "get_workspace",
 		"list_checkins", "list_items", "list_tasks", "list_workspaces", "read_transcript", "request_human", "schedule_checkin",
-		"send_message", "wait_for_ci", "withdraw_message"}
+		"send_message", "spawn_task", "wait_for_ci", "withdraw_message"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}

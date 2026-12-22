@@ -70,6 +70,9 @@ type Options struct {
 	ItemTick time.Duration
 	// Now is the server's clock; nil means time.Now.
 	Now func() time.Time
+	// Context wraps the context of the loop's work, as the server gives
+	// it the task runner; nil leaves it.
+	Context func(context.Context) context.Context
 	// Logger is the server's logger; nil means slog.Default().
 	Logger *slog.Logger
 	// CPUs, MemoryMB and Network are those of a session's container, as
@@ -140,7 +143,11 @@ func (h *Handlers) engine() engine.Engine {
 
 // context is a context of the loop: the server's clock and no deadline.
 func (h *Handlers) context() context.Context {
-	return clock.With(context.Background(), h.Options.Now)
+	ctx := clock.With(context.Background(), h.Options.Now)
+	if h.Options.Context != nil {
+		ctx = h.Options.Context(ctx)
+	}
+	return ctx
 }
 
 // StartLoop starts the loop, which starts the due steps every ItemTick

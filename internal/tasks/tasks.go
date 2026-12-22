@@ -350,6 +350,9 @@ type task struct {
 	heldBy         string
 	resumeBy       string
 	restartDue     bool
+	baseSHA        string
+	parentKind     string
+	parent         int64
 }
 
 // taskColumns are the columns a task is read from, in the order scanTask
@@ -358,7 +361,8 @@ type task struct {
 const taskColumns = `t.id, t.number, t.title, t.workspace_id, w.name, t.base_branch, t.branch, t.agent, t.model,
 	t.prompt, t.session_id, t.agent_session_id, t.owner_id, t.account_id, t.state, t.failure, t.scripts,
 	t.container_id, t.fork_url, t.setup_done, t.prompt_sent, t.archived_at, t.files_deleted_at, t.created_at,
-	t.idle_timeout_m, t.woken_by, t.services, t.mode, t.held_by, t.resume_by, t.restart_due`
+	t.idle_timeout_m, t.woken_by, t.services, t.mode, t.held_by, t.resume_by, t.restart_due, t.base_sha,
+	COALESCE(t.parent_kind, ''), COALESCE(t.parent, 0)`
 
 const taskFrom = ` FROM outpost_tasks t JOIN outpost_workspaces w ON w.id = t.workspace_id`
 
@@ -369,7 +373,8 @@ func scanTask(row scanner) (*task, error) {
 	err := row.Scan(&t.id, &t.number, &t.title, &t.workspaceID, &t.workspaceName, &t.baseBranch, &t.branch,
 		&t.agent, &t.model, &t.prompt, &t.sessionID, &t.agentSessionID, &t.ownerID, &t.accountID, &t.state,
 		&t.failure, &t.scripts, &t.containerID, &t.forkURL, &t.setupDone, &t.promptSent, &t.archivedAt,
-		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services, &t.mode, &t.heldBy, &t.resumeBy, &t.restartDue)
+		&t.filesDeletedAt, &t.createdAt, &t.idleTimeoutM, &t.wokenBy, &t.services, &t.mode, &t.heldBy, &t.resumeBy, &t.restartDue, &t.baseSHA,
+		&t.parentKind, &t.parent)
 	if err != nil {
 		return nil, err
 	}
@@ -449,8 +454,14 @@ func bad(message string) error { return echo.NewHTTPError(http.StatusBadRequest,
 type request struct {
 	agent, model, prompt, title, baseBranch, mode string
 	forRef                                        string // the member it is created for
-	ws                                            workspaces.Session
-	account                                       accounts.Account
+	// parentKind, parent and baseSHA are a spawned child's parent and
+	// starting commit; also runs in the insert's transaction.
+	parentKind string
+	parent     int64
+	baseSHA    string
+	also       func(tx *sql.Tx, n int64) error
+	ws         workspaces.Session
+	account    accounts.Account
 }
 
 // readRequest checks the create body in the contract's order: the body,
@@ -564,7 +575,7 @@ func (h *Handlers) create(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	n, err := h.insert(ctx, me, r)
+	n, err := insertTask(ctx, h.DB.SqlDB, h.Runner.stamp(), me, r)
 	if err != nil {
 		return err
 	}
@@ -593,8 +604,8 @@ func (h *Handlers) create(c echo.Context) error {
 // taken in the insert's transaction, and returns the number. A task for
 // another member is stored offered, and offered to them in that
 // transaction.
-func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int64, error) {
-	tx, err := h.DB.SqlDB.BeginTx(ctx, nil)
+func insertTask(ctx context.Context, db *sql.DB, stamp, ownerID string, r *request) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -617,12 +628,17 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO outpost_tasks (id, number, title, workspace_id, base_branch, branch, agent, model, prompt,
-		   owner_id, account_id, state, created_at, last_client_at, mode, proxy_secret)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   owner_id, account_id, state, created_at, last_client_at, mode, proxy_secret, parent_kind, parent, base_sha)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uuid.NewString(), n, title, r.ws.ID, r.baseBranch, Branch(n), r.agent, r.model, r.prompt,
-		ownerID, r.account.ID, state, time.Now().UTC().Format(audit.TimeLayout), h.Runner.stamp(),
-		r.mode, hex.EncodeToString(secret)); err != nil {
+		ownerID, r.account.ID, state, time.Now().UTC().Format(audit.TimeLayout), stamp,
+		r.mode, hex.EncodeToString(secret), nullable(r.parentKind), nullableInt(r.parent), r.baseSHA); err != nil {
 		return 0, fmt.Errorf("storing the task: %w", err)
+	}
+	if r.also != nil {
+		if err := r.also(tx, n); err != nil {
+			return 0, err
+		}
 	}
 	if r.forRef != "" {
 		if OfferFor == nil {
@@ -638,6 +654,58 @@ func (h *Handlers) insert(ctx context.Context, ownerID string, r *request) (int6
 		return 0, err
 	}
 	return n, events.Commit(tx)
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullableInt(n int64) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+// CreateSpec is a task Create makes: a spawned child of Parent (of
+// ParentKind) starting at BaseSHA, owned by Owner, in Workspace (an id or
+// a name). Also runs in the insert's transaction with the task's number;
+// its error is Create's and stores nothing.
+type CreateSpec struct {
+	Owner, Workspace, Agent, Model, Prompt, BaseBranch, Mode string
+	ParentKind                                               string
+	Parent                                                   int64
+	BaseSHA                                                  string
+	Also                                                     func(tx *sql.Tx, n int64) error
+}
+
+// Create makes and admits the task of the spec through the runner ctx
+// carries, as POST /tasks does, and answers its number. The owner's
+// account is resolved now; none leaves the first turn to ask for one.
+func Create(ctx context.Context, spec CreateSpec) (int64, error) {
+	r := runnerOf(ctx)
+	if r == nil {
+		return 0, errNoRunner
+	}
+	ws, err := workspaces.ForSession(ctx, r.db, r.vault, spec.Workspace)
+	if err != nil {
+		return 0, err
+	}
+	req := &request{agent: spec.Agent, model: spec.Model, prompt: spec.Prompt, title: defaultTitle(spec.Prompt),
+		baseBranch: spec.BaseBranch, mode: spec.Mode, ws: ws, parentKind: spec.ParentKind, parent: spec.Parent,
+		baseSHA: spec.BaseSHA, also: spec.Also}
+	if req.account, err = accounts.Resolve(ctx, r.db, spec.Owner, spec.Agent); err != nil && !errors.Is(err, accounts.ErrNoAccount) {
+		return 0, err
+	}
+	n, err := insertTask(ctx, r.db, r.stamp(), spec.Owner, req)
+	if err != nil {
+		return 0, err
+	}
+	_, err = r.Admit(ctx, n)
+	return n, err
 }
 
 // The permission modes: in auto the guard holds a task's risky actions,

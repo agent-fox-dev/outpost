@@ -1690,6 +1690,71 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /tasks/{n}/spawn:
+    parameters:
+      - name: n
+        in: path
+        required: true
+        schema: { type: integer }
+    post:
+      operationId: spawnChild
+      summary: Spawn a child of a task from its pushed head
+      description: |
+        Only task n's own session token (MCP spawn_task); a person's
+        credential answers 403 "only a session may spawn", a spawned task
+        403 "a spawned task cannot spawn". The child starts at the head
+        task n's branch pushed, which must be a commit of its own: 409
+        "push a starting commit first" when nothing was pushed or
+        origin's base branch already holds it. On a workspace with a spec
+        root (task n's, or another of the same repository) the child is
+        an item planning the brief, titled with its first non-blank line;
+        else a task on a new branch at that commit, with task n's base
+        branch, agent and model unless given. The child is owned by task
+        n's owner. Under an auto parent a child task runs auto, and a
+        codex task or any item is refused with 409. The child's first
+        result comes to task n as a message "Result of <task|item> <m>:
+        <text>". The team may spawn `--spawns-per-day` children a UTC day
+        (default 50): past it, 429 "spawn limit reached; resets at
+        <time>".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [brief]
+              properties:
+                brief: { type: string, description: "1 to 100000 bytes." }
+                workspace: { type: string, description: "A workspace of the same repository, by id or name." }
+                agent: { type: string, enum: [claude-code, codex] }
+                model: { type: string }
+                mode: { type: string, enum: [auto, full] }
+      responses:
+        "201":
+          description: The child
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind, number, parent, owner, base_sha]
+                properties:
+                  kind: { type: string, enum: [task, item] }
+                  number: { type: integer }
+                  parent:
+                    type: object
+                    required: [kind, number]
+                    properties:
+                      kind: { type: string, enum: [task] }
+                      number: { type: integer }
+                  owner: { $ref: "#/components/schemas/Person" }
+                  base_sha: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
   /items/{n}/offer:
     parameters:
       - name: n
