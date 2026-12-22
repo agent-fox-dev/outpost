@@ -13,25 +13,45 @@ How to build Outpost, run its tests, work on the web UI and land a change.
 ## Building
 
 ```sh
-go build -o outpost ./cmd/outpost
+make build                                  # bin/outpost
+make install                                # into $GOBIN
 podman build -t outpost -f Containerfile .
 ```
 
-Go 1.27 builds the server and the CLI. The web UI's build is committed in
-`internal/web/dist` and embedded in the binary, so building the Go code needs
-no Node.
+Go 1.27 builds the server and the CLI, without cgo: the database driver is
+pure Go. The web UI's build is committed in `internal/web/dist` and embedded
+in the binary, so building the Go code needs no Node.
+
+`make build` and `make install` stamp the binary with the commit
+(`git rev-parse --short HEAD`), the build time and, when `git describe
+--tags` gives one, the version. `outpost version` prints the version and
+commit; the server's `GET /version` adds the build time. Override them with
+`make build VERSION=v1.2.0`.
 
 ## Make targets
 
+`make` alone lists the targets.
+
 | Target | Runs |
 |---|---|
+| `make build` | Builds `bin/outpost` |
+| `make install` | Installs `outpost` with `go install` |
+| `make check` | `make fmt`, `lint`, `test` and `build`; run it before committing |
 | `make test` | `go test ./... -count=1`, then the UI's vitest checks |
-| `make lint` | `go vet -tags gitlab_live ./...`, the UI's `tsc`, `eslint` and `prettier --check`, then `make ui-check` |
+| `make coverage` | The Go tests with a coverage profile in `coverage.txt`, and its summary per function |
+| `make fmt` | `gofmt -w` on every tracked Go file |
+| `make vet` | `go vet -tags gitlab_live ./...` |
+| `make lint` | `make vet`, the UI's `tsc`, `eslint` and `prettier --check`, then `make ui-check` |
+| `make doc` | Writes `go doc -all` of the public packages (`api`, `cmd/outpost`) to `docs/generated/` |
+| `make tidy` | `go mod tidy` |
+| `make clean` | Removes `bin/` and `coverage.txt` |
 | `make ui` | Rebuilds the UI into `internal/web/dist` |
 | `make ui-check` | Fails when `internal/web/dist` is not the build of `web/` as it stands; `DIST=<dir>` compares another directory |
 
-`make test` and `make lint` install the UI's packages with `npm ci` when
-`web/node_modules` is missing.
+`make test`, `make lint` and the UI targets install the UI's packages with
+`npm ci` when `web/node_modules` is missing. Run `make doc` and commit
+`docs/generated/` when a change alters an exported identifier or a package's
+doc comment.
 
 ## Tests
 

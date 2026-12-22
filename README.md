@@ -95,7 +95,7 @@ The same work is available at `http://localhost:8080/ui/`.
 Outpost needs Go 1.27 to build and Podman to run task containers.
 
 ```sh
-go build -o outpost ./cmd/outpost
+make build    # bin/outpost; make install puts it in $GOBIN
 ```
 
 Or run it with podman compose, configuration and data on a volume:
@@ -111,9 +111,10 @@ providers and what to back up.
 ## Develop
 
 ```sh
-make test   # Go tests, then the UI's checks
-make lint   # go vet, tsc, eslint, prettier, and a check that the committed UI build is current
-make ui     # rebuild the web UI into internal/web/dist
+make          # list the targets
+make check    # gofmt, lint, test and build: run it before committing
+make test     # Go tests, then the UI's checks
+make ui       # rebuild the web UI into internal/web/dist
 ```
 
 The browser tests need Chrome or Chromium; the Podman tests run under the

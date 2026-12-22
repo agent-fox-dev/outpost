@@ -33,3 +33,4 @@ go.work.sum
 # .idea/
 # .vscode/
 web/node_modules
+bin/

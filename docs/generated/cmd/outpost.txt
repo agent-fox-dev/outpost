@@ -1,0 +1,1 @@
+Command outpost is the Outpost server (`outpost serve`) and its CLI.
