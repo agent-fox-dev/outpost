@@ -178,5 +178,8 @@ func taskLimits(cmd *cobra.Command, cpus float64, memoryMB, maxAwake int, getenv
 			*s.dst = n
 		}
 	}
+	if l.spawnsPerDay < 0 {
+		return l, fmt.Errorf("spawns-per-day must be 0 (the default, 50) or more, not %d", l.spawnsPerDay)
+	}
 	return l, nil
 }

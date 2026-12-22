@@ -476,6 +476,10 @@ func recordOn(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor, actio
 	})
 }
 
+// OnReassign, when set, runs in the transaction of an Admin's reassign of
+// item n: internal/delegation withdraws the item's open offer.
+var OnReassign func(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor) error
+
 // CreateSpec is an item Create makes: a change of Title and Text in
 // Workspace (its id), owned by Owner, planning at once, a child of the
 // task Parent starting at BaseSHA.
@@ -923,6 +927,11 @@ func (h *Handlers) patch(c echo.Context) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE outpost_items SET owner_id = ?, updated_at = ? WHERE number = ?`,
 			id, format(clock.From(ctx)()), n); err != nil {
 			return err
+		}
+		if OnReassign != nil {
+			if err := OnReassign(ctx, tx, n, audit.ActorFrom(c)); err != nil {
+				return err
+			}
 		}
 		if _, err := events.Publish(ctx, tx, events.Event{Type: EventTypeReassigned, Data: marshal(map[string]any{
 			"number": n, "owner": Person{ID: id, Username: username},

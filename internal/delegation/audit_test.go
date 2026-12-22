@@ -134,6 +134,7 @@ func (f *fixture) do(t *testing.T, m member, method, p string, body any, status 
 }
 
 func TestAudit_Actions(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	n, item := f.task1, f.item1
 	task, itemID := strconv.FormatInt(n, 10), strconv.FormatInt(item, 10)
@@ -215,6 +216,7 @@ func TestAudit_Actions(t *testing.T) {
 }
 
 func TestAudit_EveryAction(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	from := f.lastAudit(t)
 	var want []logged
@@ -283,6 +285,7 @@ func TestAudit_EveryAction(t *testing.T) {
 }
 
 func TestAudit_SharedTransaction(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// refusing makes the audit log refuse the action's entries while fn
 	// runs.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -142,6 +143,28 @@ func readSpawn(c echo.Context) (spawnRequest, error) {
 	return r, nil
 }
 
+// agentOf is the child's agent and model: those asked, checked, else the
+// parent p's; a mode asked must be auto or full.
+func (r spawnRequest) agentOf(p parentTask) (string, string, error) {
+	agentName, model := p.agent, p.model
+	if r.agent != "" {
+		if !accounts.ValidAgent(r.agent) {
+			return "", "", refusal(http.StatusBadRequest, "unknown agent "+r.agent)
+		}
+		agentName = r.agent
+	}
+	if r.model != "" {
+		if utf8.RuneCountInString(r.model) > 128 {
+			return "", "", refusal(http.StatusBadRequest, tasks.MsgBadModel)
+		}
+		model = r.model
+	}
+	if r.mode != "" && r.mode != tasks.ModeAuto && r.mode != tasks.ModeFull {
+		return "", "", refusal(http.StatusBadRequest, tasks.MsgBadPermMode)
+	}
+	return agentName, model, nil
+}
+
 // spawn serves POST /tasks/:n/spawn: the session of task n makes a child
 // from the head it pushed. The checks run in order: the brief, the caller,
 // the agent and model, the workspace and whether it takes items, the
@@ -167,21 +190,9 @@ func (h *Handlers) spawn(c echo.Context) error {
 	if p.parentKind != "" {
 		return refusal(http.StatusForbidden, MsgChildSpawn)
 	}
-	agentName, model := p.agent, p.model
-	if req.agent != "" {
-		if !accounts.ValidAgent(req.agent) {
-			return refusal(http.StatusBadRequest, "unknown agent "+req.agent)
-		}
-		agentName = req.agent
-	}
-	if req.model != "" {
-		if utf8.RuneCountInString(req.model) > 128 {
-			return refusal(http.StatusBadRequest, tasks.MsgBadModel)
-		}
-		model = req.model
-	}
-	if req.mode != "" && req.mode != tasks.ModeAuto && req.mode != tasks.ModeFull {
-		return refusal(http.StatusBadRequest, tasks.MsgBadPermMode)
+	agentName, model, err := req.agentOf(p)
+	if err != nil {
+		return err
 	}
 	from, err := loadTarget(ctx, db, p.workspaceID)
 	if err != nil {
@@ -344,7 +355,18 @@ func taskResult(ctx context.Context, n int64, text string) {
 	if err != nil || parent == 0 {
 		return
 	}
-	_ = tasks.SendSystem(ctx, parent, fmt.Sprintf("Result of task %d: %s", n, text), "a child's result")
+	if err := tasks.SendSystem(ctx, parent, fmt.Sprintf("Result of task %d: %s", n, text), "a child's result"); err != nil {
+		unsent(ctx, db, "tasks", n, err)
+	}
+}
+
+// unsent logs a child's result that could not be sent to its parent and
+// marks it unsent, so that the child's next result is sent instead.
+func unsent(ctx context.Context, db *sql.DB, table string, n int64, err error) {
+	slog.Warn("sending a child's result to its parent", "child", table+" "+strconv.FormatInt(n, 10), "error", err)
+	if _, rerr := db.ExecContext(ctx, `UPDATE outpost_`+table+` SET result_sent = 0 WHERE number = ?`, n); rerr != nil {
+		slog.Warn("marking a child's result unsent", "child", table+" "+strconv.FormatInt(n, 10), "error", rerr)
+	}
 }
 
 // itemMoved hands a spawned item's move into ready, done or abandoned to
@@ -379,7 +401,9 @@ func itemResult(ctx context.Context, db *sql.DB, n int64, to string) {
 	if err != nil || parent == 0 {
 		return
 	}
-	_ = tasks.SendSystem(ctx, parent, fmt.Sprintf("Result of item %d: %s", n, to), "a child's result")
+	if err := tasks.SendSystem(ctx, parent, fmt.Sprintf("Result of item %d: %s", n, to), "a child's result"); err != nil {
+		unsent(ctx, db, "items", n, err)
+	}
 }
 
 func init() {

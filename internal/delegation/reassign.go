@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -8,8 +9,10 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/agent-fox-dev/outpost/internal/asks"
 	"github.com/agent-fox-dev/outpost/internal/audit"
 	"github.com/agent-fox-dev/outpost/internal/events"
+	"github.com/agent-fox-dev/outpost/internal/items"
 	"github.com/agent-fox-dev/outpost/internal/tasks"
 	"github.com/agent-fox-dev/outpost/internal/team"
 )
@@ -70,6 +73,9 @@ func reassign(c echo.Context, n int64, to string) error {
 		if err := tasks.HandOver(ctx, tx, n, receiver.ID); err != nil {
 			return err
 		}
+		if err := withdrawOpen(ctx, tx, KindTask, n, audit.ActorFrom(c)); err != nil {
+			return err
+		}
 		at, _ := now(ctx)
 		return audit.Record(ctx, tx, audit.Entry{
 			At: at, Actor: audit.ActorFrom(c), Action: ActionReassign, SubjectKind: SubjectTask, SubjectID: strconv.FormatInt(n, 10),
@@ -78,6 +84,34 @@ func reassign(c echo.Context, n int64, to string) error {
 	})
 }
 
+// withdrawOpen withdraws in tx the open offer of the work (kind and ref),
+// if any, by the actor: its request is cancelled, and an item made for the
+// receiver stays new with its creator.
+func withdrawOpen(ctx context.Context, tx *sql.Tx, kind string, ref int64, actor audit.Actor) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM outpost_offers WHERE kind = ? AND ref = ? AND state = ?`, kind, ref, StateOpen).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	o, err := load(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := decide(ctx, tx, o, StateWithdrawn, ActionOfferWithdraw, actor); err != nil {
+		return err
+	}
+	if err := asks.Cancel(ctx, tx, o.requestID); err != nil {
+		return err
+	}
+	return refused(ctx, tx, o)
+}
+
 func init() {
+	items.OnReassign = func(ctx context.Context, tx *sql.Tx, n int64, actor audit.Actor) error {
+		return withdrawOpen(ctx, tx, KindItem, n, actor)
+	}
 	tasks.Reassign = reassign
 }

@@ -401,3 +401,19 @@ func TestOffer_AcceptCodex(t *testing.T) {
 		t.Fatalf("the codex turn after the accept answered the credential %q, want b's", got)
 	}
 }
+
+func TestOffer_SurvivesTakeover(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	o := f.offered(t, f.a, "items", f.item1, "b")
+	if r := f.s.Do(t, http.MethodPost, path("items", f.item1, "takeover"), f.a.Key, nil); r.Status != http.StatusOK {
+		t.Fatalf("taking item %d over: %d %s", f.item1, r.Status, r.Body)
+	}
+	if state := f.offerState(t, o.ID); state != "open" {
+		t.Fatalf("the offer is %s after the takeover, want open", state)
+	}
+	f.answer(t, f.b, f.requestOf(t, o.ID), "yes")
+	if owner := f.ownerOf(t, "items", f.item1); owner != "b" {
+		t.Fatalf("item %d is owned by %s after b's yes, want b", f.item1, owner)
+	}
+}

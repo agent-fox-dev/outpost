@@ -1436,9 +1436,9 @@ func (r *Runner) takeOwnersAccount(ctx context.Context, t *task) error {
 
 // restartForOwner ends the agent and the services of task t, which
 // changed hands, so that its next turn starts the agent again, resuming
-// its session, on the new owner's account and secrets, and starts its
-// services with those secrets, the repository committing as the owner;
-// task t's lock is held.
+// its session, on the new owner's account, secrets and session token,
+// and starts its services with those secrets, the repository committing
+// as the owner; task t's lock is held.
 func (r *Runner) restartForOwner(ctx context.Context, t *task) error {
 	r.stopAgent(t.number)
 	r.mu.Lock()
@@ -1451,6 +1451,16 @@ func (r *Runner) restartForOwner(ctx context.Context, t *task) error {
 	}
 	if t.containerID == "" {
 		return nil
+	}
+	// The agent's token is the new owner's: the previous owner's may be
+	// revoked with them.
+	r.revoke(ctx, t.number)
+	token, err := sessions.Issue(context.WithoutCancel(ctx), r.db, t.ownerID, t.number, time.Now())
+	if err != nil {
+		return err
+	}
+	if err := sessions.Install(ctx, r.engine(), t.containerID, token); err != nil {
+		return failed("%s", err.Error())
 	}
 	if err := r.commitAs(ctx, t, t.containerID); err != nil {
 		return err

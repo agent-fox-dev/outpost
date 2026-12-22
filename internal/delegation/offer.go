@@ -399,6 +399,9 @@ func (h *Handlers) withdraw(c echo.Context) error {
 	return c.JSON(http.StatusOK, o)
 }
 
+// errChangedHands is an accept of work its maker no longer owns.
+var errChangedHands = errors.New("the work changed hands since the offer")
+
 // offerOf is the offer whose request is a.
 func offerOf(ctx context.Context, q querier, a asks.Ask) (Offer, bool, error) {
 	id, found := strings.CutPrefix(a.Source, SourceOffer+":")
@@ -455,6 +458,11 @@ func answered(ctx context.Context, db *sql.DB, a asks.Ask, answerer, answer stri
 		tasks.AdmitQueued(ctx)
 		return nil
 	}
+	// An offer closed, or work that changed hands, while the answer was
+	// applied is not asked about again.
+	if now, lerr := load(ctx, db, o.ID); lerr != nil || now.State != StateOpen || errors.Is(err, errChangedHands) {
+		return fmt.Errorf("offer %s not applied: %w", o.ID, err)
+	}
 	if rerr := events.WithTx(ctx, db, func(tx *sql.Tx) error {
 		return ask(ctx, tx, o.ID, o.Kind, o.Ref, o.To.ID, MsgNotApplied)
 	}); rerr != nil {
@@ -470,6 +478,13 @@ func answered(ctx context.Context, db *sql.DB, a asks.Ask, answerer, answer stri
 // offered to the receiver.
 func accept(ctx context.Context, tx *sql.Tx, o Offer, actor audit.Actor) error {
 	from, to := o.From.ID, o.To.ID
+	var owner string
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM outpost_`+o.Kind+`s WHERE number = ?`, o.Ref).Scan(&owner); err != nil {
+		return err
+	}
+	if owner != from {
+		return errChangedHands
+	}
 	switch o.Kind {
 	case KindTask:
 		if err := tasks.HandOver(ctx, tx, o.Ref, to); err != nil {
@@ -546,6 +561,7 @@ func openChildren(ctx context.Context, tx *sql.Tx, kind string, ref int64, owner
 
 func init() {
 	asks.AddresseeOnly(SourceOffer)
+	asks.KeepWhileHeld(SourceOffer)
 	asks.RegisterAnswerHandler(SourceOffer, answered)
 	asks.OnCancel(SourceOffer, cancelled)
 }

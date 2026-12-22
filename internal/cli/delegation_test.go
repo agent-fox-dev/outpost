@@ -72,6 +72,7 @@ func (f *delegationFixture) leftTask(t *testing.T) string {
 }
 
 func TestDelegationCommands(t *testing.T) {
+	// Serial: the fixture sets AK_CONFIG_DIR with t.Setenv, as the CLI reads it.
 	f := newDelegationFixture(t)
 	file := textFile(t, "Greet the reader")
 	cases := []struct {
@@ -124,6 +125,7 @@ func TestDelegationCommands(t *testing.T) {
 }
 
 func TestDelegationCommands_Errors(t *testing.T) {
+	// Serial: the fixture sets AK_CONFIG_DIR with t.Setenv, as the CLI reads it.
 	f := newDelegationFixture(t)
 	file := textFile(t, "Greet the reader")
 	task := num(f.idleTask(t, "say 1"))

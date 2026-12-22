@@ -14,9 +14,17 @@ lives.
   again`. (`internal/delegation/offer.go`: `create`, `answered`,
   `accept`)
 - Cancelling the request of an open offer (the task archived, the item
-  given up) withdraws the offer through `asks.OnCancel`, so no open offer
-  outlives its work. (`cancelled`, `internal/asks/requests.go`:
-  `OnCancel`)
+  abandoned) withdraws the offer through `asks.OnCancel`, so no open offer
+  outlives its work. An item taken over keeps its offer: the takeover
+  cancels the item's requests through `asks.CancelForHold`, which skips
+  the sources `asks.KeepWhileHeld` names. (`cancelled`,
+  `internal/asks/requests.go`: `OnCancel`, `CancelForHold`)
+- An Admin's reassign withdraws the work's open offer in its own
+  transaction, by the Admin (`withdrawOpen`; items through
+  `items.OnReassign`), and an accept refuses work its maker no longer
+  owns without asking again; nor is the receiver asked again when the
+  offer closed while the answer was applied. (`internal/delegation/reassign.go`,
+  `offer.go`: `accept`, `answered`)
 - tasks and items do not import delegation: delegation sets
   `tasks.OfferFor`, `items.OfferFor` and `tasks.Reassign` in its `init`,
   and the create and patch routes call them. (`internal/delegation/assign.go`,
@@ -29,7 +37,11 @@ lives.
   resolves its account, stops the agent, clears the cached secrets,
   resolves the new owner's account, sets `user.name` and `user.email` in
   `/outpost/repo`, restarts the services and starts the agent with
-  `--resume`. A session started later does the same at its start.
+  `--resume`; with a container, the session token is reissued to the new
+  owner, since the previous owner's may be revoked with them. A session
+  started later does the same at its start. The task reassign runs under
+  the task's lock, so no turn starts on the old owner's account between
+  its checks and its commit. (`internal/tasks/sleep.go`: `reassign`)
   (`internal/tasks/runner.go`: `restartForOwner`, `takeOwnersAccount`,
   `commitAs`)
 
@@ -62,7 +74,15 @@ lives.
   `done` or `abandoned`: `items.OnState` runs inside the moving
   transaction, so a goroutine writes `result_sent` once that transaction
   has committed and sends the message only if the item is still in that
-  state. (`taskResult`, `itemMoved`, `itemResult`)
+  state. A result that cannot be sent is logged and marked unsent, so the
+  child's next result is sent instead. (`taskResult`, `itemMoved`,
+  `itemResult`, `unsent`)
+- A spawned task whose admission fails exists and waits queued: the
+  spawn answers 201 and the failure is logged. (`internal/tasks/tasks.go`:
+  `Create`)
+- An item's checkout starts at `base_sha` only for a spawned item
+  (`parent_kind` `task`); for other items that column is the first
+  implementer's head. (`internal/items/session.go`)
 - The item loop's context carries the task runner (`items.Options.Context`,
   set by the server), so the loop's state hooks reach tasks.
   (`internal/server/server.go`)
@@ -89,3 +109,16 @@ lives.
 - `TestE2E_Spawn` pushes in the task's first turn and calls `spawn_task`
   in its second: the fake agent runs a prompt either as tool calls or as
   MCP calls.
+
+## Files beyond the plan's touches
+
+- `internal/delegation/delegation.go` holds the new package's doc.
+- `internal/items/loop.go` takes `Options.Context`, so the loop's state
+  hooks reach the task runner.
+- `internal/tasks/services.go` gains `stopServices`, which the owner's
+  restart calls before it starts them again.
+- `internal/tasks/sleep.go` holds `PATCH /tasks/:n`, where the owner
+  field enters the reassign and a session's own change of owner is
+  refused.
+- `internal/delegation/fixture_test.go` is the fixture the package's
+  tests share.

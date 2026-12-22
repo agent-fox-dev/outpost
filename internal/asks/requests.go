@@ -624,6 +624,32 @@ func init() {
 // workspace, which outlive the item.
 var workspaceKinds = []any{"policy", "main_red", "origin"}
 
+// keptWhileHeld are the sources whose requests outlive a takeover of
+// their item.
+var keptWhileHeld sync.Map
+
+// KeepWhileHeld makes the requests of the source (the prefix of
+// "<prefix>:...") stay open when their item is taken over.
+func KeepWhileHeld(prefix string) { keptWhileHeld.Store(prefix, true) }
+
+// CancelForHold is CancelForItem for an item taken over: the requests of a
+// source KeepWhileHeld names stay open, their cancel hooks not told.
+func CancelForHold(ctx context.Context, tx *sql.Tx, itemRef string) error {
+	where, args := `a.item_ref = ?`, []any{itemRef}
+	keep, keepArgs := "", []any{}
+	keptWhileHeld.Range(func(k, _ any) bool {
+		keep += ` AND source NOT LIKE ?`
+		keepArgs = append(keepArgs, k.(string)+":%")
+		return true
+	})
+	if err := tellCancelled(ctx, tx, where+strings.ReplaceAll(keep, "source", "a.source"), append(args, keepArgs...)...); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE outpost_asks SET state = ? WHERE item_ref = ? AND state = ?
+		AND kind NOT IN (?, ?, ?)`+keep, append(append([]any{StateCancelled, itemRef, StateOpen}, workspaceKinds...), keepArgs...)...)
+	return err
+}
+
 // CancelForItem cancels in tx every open request and decision of the item
 // itemRef, as an abandon does, but its decisions about the workspace
 // (policy, main_red and origin). No answer handler runs; the cancel hooks

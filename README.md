@@ -29,7 +29,7 @@ outpost serve --admin-email you@example.com --team-name acme
 | `--task-cpus` | `OUTPOST_TASK_CPUS` | The CPUs of each task's container (default 2). |
 | `--task-memory-mb` | `OUTPOST_TASK_MEMORY_MB` | The memory of each task's container in MiB (default 4096). |
 | `--max-awake` | `OUTPOST_MAX_AWAKE` | How many tasks may have a running container at once (default 40); more wait `queued`. |
-| `--spawns-per-day` | `OUTPOST_SPAWNS_PER_DAY` | How many children the team's tasks may spawn in a UTC day (default 50). |
+| `--spawns-per-day` | `OUTPOST_SPAWNS_PER_DAY` | How many children the team's tasks may spawn in a UTC day (default 50; 0 means the default, a negative value is refused). |
 | `--session-url` | `OUTPOST_SESSION_URL` | The URL task sessions reach the server at, for MCP (default `http://host.containers.internal:<port>`). |
 | `--task-network` | `OUTPOST_TASK_NETWORK` | The container network every task's container joins, created when missing; the server reaches the tasks' services on it (default `outpost`). |
 | `--notify-command` | `OUTPOST_NOTIFY_COMMAND` | A command run with `sh -c` for each workspace turning red or held and each decision, the event as one JSON line on its standard input (default none). |
@@ -551,7 +551,7 @@ being made for someone; a running task can start a child of its own.
 - **Offer.** `POST /api/v1/tasks/{n}/offer` or `/items/{n}/offer` `{to}`
   (a member's id or username), by the owner, answers 201 with the offer
   `{id, kind, ref, from: {id, username}, to: {id, username}, state:
-  "open", created_at, decided_at}`. The receiver gets a confirm request,
+  "open", created_at}`; a decided offer also has `decided_at`. The receiver gets a confirm request,
   `Accept task <n> '<title>' from <username>?`, in their inbox. Refusals
   store nothing: 400 `cannot offer to yourself`, 400 `member not found`,
   400 `to must be a member's id or username`, 403 for a session token or a
@@ -563,16 +563,16 @@ being made for someone; a running task can start a child of its own.
   child task or item the previous owner holds (a spawned task, an item's
   split child), without an open offer of its own, is offered to the
   receiver too. A turn already running finishes on the previous owner's
-  account. The next turn runs on the new owner's account and personal
-  secrets: the agent is restarted with `--resume`, the task's services are
-  restarted, and the repository's `user.name` and `user.email` become the
+  account. The next turn runs on the new owner's account, personal secrets
+  and session token: the agent is restarted with `--resume`, the task's
+  services are restarted, and the repository's `user.name` and `user.email` become the
   new owner's, so their commits carry their name. An item's next session
   uses the new owner's account. If the change cannot be applied, the
   receiver is asked again: `the offer was not applied; answer again`.
 - **Decline and withdraw.** A no declines the offer; `POST
   /api/v1/offers/{id}/withdraw`, by the member who made it, withdraws an
   open one (409 `offer is <state>` once decided). Either leaves the owner
-  as it was.
+  as it was. Taking an item over leaves its open offer open.
 - **For someone.** `POST /api/v1/tasks` and `POST /api/v1/items` take
   `for`, a member: the work is created owned by its creator and offered to
   that member in the same transaction. A task waits in state `offered`
@@ -587,7 +587,10 @@ being made for someone; a running task can start a child of its own.
   next turn as for an accept. Refusals: 403 `only an Admin can reassign`,
   409 `the owner is still a member; offer it instead`, 409 `task is
   running` while the task is `working` or `starting`. `PATCH
-  /api/v1/items/{n}` `{owner}` does the same for an item.
+  /api/v1/items/{n}` `{owner}`, by an Admin, gives an item to a member
+  whether or not its owner left (403 `only an Admin can reassign an item`,
+  409 `a session is running`). Either reassign withdraws the work's open
+  offer, recorded as `offer.withdraw` by the Admin.
 - **Spawn.** The MCP tool `spawn_task` `{number, brief, workspace?,
   agent?, model?, mode?}` sends `POST /api/v1/tasks/{number}/spawn` with
   the session's own token: only a task's session may spawn (403 `only a

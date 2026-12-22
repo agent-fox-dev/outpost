@@ -87,6 +87,10 @@ func TestReassign(t *testing.T) {
 	if got, _ := f.s.Tasks().Credential(context.Background(), f.task1, "ANTHROPIC_API_KEY"); got != servertest.AccountCredential("b-key") {
 		t.Fatalf("the turn after the reassign answered the credential %q, want b's", got)
 	}
+	// The agent's session token is the new owner's: a's went with a.
+	if r := f.s.Do(t, http.MethodGet, path("tasks", f.task1), f.sessionToken(t, f.task1), nil); r.Status != http.StatusOK {
+		t.Fatalf("the session token after the reassign answers %d %s, want 200", r.Status, r.Body)
+	}
 
 	// A removed member is no owner to give.
 	wantError(t, f.reassign(t, f.admin, f.task2, "a"), http.StatusBadRequest, "member not found")
@@ -146,5 +150,34 @@ func TestReassign_Rejects(t *testing.T) {
 	}
 	if got := f.ownerOf(t, "tasks", f.task1); got != "c" {
 		t.Fatalf("task %d is owned by %s, want c", f.task1, got)
+	}
+}
+
+func TestReassign_WithdrawsOffers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	taskOffer := f.offered(t, f.a, "tasks", f.task1, "b")
+	itemOffer := f.offered(t, f.a, "items", f.item1, "b")
+	f.removeMember(t, f.a)
+
+	if r := f.reassign(t, f.admin, f.task1, "c"); r.Status != http.StatusOK {
+		t.Fatalf("reassigning task %d: %d %s", f.task1, r.Status, r.Body)
+	}
+	if r := f.s.Do(t, http.MethodPatch, path("items", f.item1), f.admin.Key, map[string]any{"owner": "c"}); r.Status != http.StatusOK {
+		t.Fatalf("reassigning item %d: %d %s", f.item1, r.Status, r.Body)
+	}
+	// b's yes after the reassign changes nothing.
+	for _, o := range []offerView{taskOffer, itemOffer} {
+		_ = f.s.Do(t, http.MethodPost, path("requests", f.requestOf(t, o.ID), "answer"), f.b.Key, map[string]any{"answer": "yes"})
+		if state := f.offerState(t, o.ID); state != "withdrawn" {
+			t.Fatalf("the offer of %s %d is %s after the reassign, want withdrawn", o.Kind, o.Ref, state)
+		}
+	}
+	if task, item := f.ownerOf(t, "tasks", f.task1), f.ownerOf(t, "items", f.item1); task != "c" || item != "c" {
+		t.Fatalf("after b's yes task %d is owned by %s and item %d by %s, want c", f.task1, task, f.item1, item)
+	}
+	withdrawn := f.auditOf(t, "offer.withdraw")
+	if len(withdrawn) != 2 || withdrawn[0].actorID != f.admin.ID || withdrawn[1].actorID != f.admin.ID {
+		t.Fatalf("audit holds the withdrawals %+v, want two by the Admin", withdrawn)
 	}
 }

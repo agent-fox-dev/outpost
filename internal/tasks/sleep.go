@@ -332,7 +332,12 @@ func (h *Handlers) reassign(c echo.Context, fields map[string]json.RawMessage) e
 	if Reassign == nil {
 		return errors.New("no reassign: internal/delegation is not linked")
 	}
-	if err := Reassign(c, n, to); err != nil {
+	// Under the task's lock, so that no turn starts on the old owner's
+	// account between the reassign's checks and its commit.
+	unlock := h.Runner.lock(n)
+	err = Reassign(c, n, to)
+	unlock()
+	if err != nil {
 		return err
 	}
 	t, err := loadTask(c.Request().Context(), h.DB.SqlDB, n)

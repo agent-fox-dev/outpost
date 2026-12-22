@@ -696,7 +696,8 @@ type CreateSpec struct {
 }
 
 // Create makes and admits the task of the spec through the runner ctx
-// carries, as POST /tasks does, and answers its number. The owner's
+// carries, as POST /tasks does, and answers its number; an admission that
+// fails is logged, the task left queued. The owner's
 // account is resolved now; none leaves the first turn to ask for one.
 func Create(ctx context.Context, spec CreateSpec) (int64, error) {
 	r := runnerOf(ctx)
@@ -717,8 +718,12 @@ func Create(ctx context.Context, spec CreateSpec) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, err = r.Admit(ctx, n)
-	return n, err
+	// The task exists from here: one not admitted now waits queued for the
+	// next admission.
+	if _, err := r.Admit(ctx, n); err != nil {
+		r.log.Warn("admitting a created task", "task", n, "error", err)
+	}
+	return n, nil
 }
 
 // The permission modes: in auto the guard holds a task's risky actions,
